@@ -26,7 +26,7 @@ Rust is pinned to stable by `rust-toolchain.toml`. Root commands build only `cor
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test                      # add -p aidm-core or -p aidm-cli to stay in your area
-cargo run -p aidm-cli           # runs `aidm` (prints its version for now)
+cargo run -p aidm-cli           # runs `aidm` (no args: prints help; see docs/cli.md)
 ```
 CI (`.github/workflows/ci.yml`, ubuntu-latest) runs the same three checks, with
 `cargo test --locked`, on every PR and push to `main`.

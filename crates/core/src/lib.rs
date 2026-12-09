@@ -1,6 +1,9 @@
 //! All logic for ai-doc-manager lives here: index, extract, classify, packs, rules,
 //! planner, apply/undo, providers, telemetry. No UI dependencies.
 
+pub mod db;
+pub mod index;
+
 /// Errors returned by the core library. Binaries wrap these with `anyhow` at the edge.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
