@@ -1,6 +1,6 @@
 # 0003 — Hosted open-weight models behind a provider trait
 
-Status: **Accepted** (provider capabilities to be confirmed in the week-1 spike)
+Status: **Accepted**, capabilities confirmed by spike #2 ([provider.md](../spikes/provider.md))
 
 ## Context
 The laptop can't run models good enough for classification, vision and tool use. The
@@ -12,7 +12,15 @@ URL and key works) behind an `LlmProvider` trait, with separate roles: `classify
 `vision`.
 
 ## Consequences
-- Document content is sent to the provider: the app says so on first run and in the status bar.
+- Document content is sent to the provider: the app says so on first run and in the status
+  bar, as "Sent to Nebius (processing location may vary; not retained when zero data
+  retention is on)". Settings tells users with their own key to turn on ZDR.
+- Nebius keeps inputs and outputs by default; zero data retention (ZDR) is opt-in per
+  account. The owner turns it on before any real document is sent.
+- Public Nebius endpoints are not pinned to the EU (Region "Global"); only dedicated
+  endpoints are, and they don't fit the budget. Accepted risk; revisit if EU-only processing
+  becomes a requirement.
 - A local provider (Ollama) can plug in later (stretch).
-- **Week-1 spike:** confirm tool calling, JSON-schema structured output and image input on
-  the chosen models, plus pricing, retention and EU region. If any is missing, adjust spec §7.
+- **Week-1 spike (done, #2):** GO with one model, `MiniMaxAI/MiniMax-M3.1-Flash`, for all
+  three roles; `Qwen/Qwen3.8-27B` (thinking off) is the fallback secondary. Spec §7, §9 and
+  §11 carry the results.

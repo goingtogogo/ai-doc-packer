@@ -134,7 +134,8 @@ Principles: minimal chrome, keyboard-first, instant. No branding work in MVP bey
 - **Keyboard:** `⌘K` focus agent input, `⌘O` add folder, `⌘↩` apply plan, `⌘Z` undo last apply,
   `↑/↓` list nav, `/` filter.
 - **Settings:** owner profile (name + aliases), provider base URL, API key (stored in macOS
-  Keychain), model per role, telemetry upload on/off (off by default).
+  Keychain), model per role, telemetry upload on/off (off by default), and a note that zero
+  data retention must be on for the user's own key (§11).
 
 Performance budgets: cold start < 500 ms to first frame; file list scroll 120 fps on 10k rows;
 index of 1,000 text PDFs (excluding model calls) < 10 s.
@@ -147,8 +148,11 @@ index → extract → classify → (plan ⇄ tools) → verify → present → a
 
 1. **Index** — walk source folders (respect hidden/system exclusions), record path, size, mtime,
    BLAKE3 hash. Exact duplicates = same hash. Incremental: skip unchanged files.
+   Also skip folders macOS marks hidden (`UF_HIDDEN`) and package folders (`.app`,
+   `.photoslibrary` and similar), which look like folders but are single items to the user.
 2. **Extract** — PDF with a text layer → text (Rust). Image or scanned PDF → vision model
    transcription (**sends the image to the provider — shown in UI**). Cache by hash.
+   The vision role may transcribe the image, or classify it straight into the §7.3 schema.
    Supported MVP types: `.pdf .png .jpg .jpeg .heic`. HEIC is converted to JPEG with macOS's
    built-in `sips` (`sips -s format jpeg in.heic --out out.jpg`) into the cache dir — no native
    Rust deps. Behind a `ImageConverter` trait so other platforms can plug in later.
@@ -165,18 +169,30 @@ index → extract → classify → (plan ⇄ tools) → verify → present → a
      "expiry_date": null,
      "period_start": "2024-04-06",
      "period_end": "2025-04-05",
-     "issuer": "HMRC",
+     "issuer": "Example Ltd",
      "evidence": "Title 'P60 End of Year Certificate', tax year 2024 to 2025"
    }
    ```
    `doc_type` enum: `passport, driving_licence, evisa, brp, right_to_rent, p60, p45, payslip,
    bank_statement, utility_bill, council_tax_bill, tenancy_agreement, employment_letter, other`.
-   Invalid JSON → one repair retry → fallback chain.
+   `issuer` is defined per document type in the classify prompt. P60 and P45: the employer,
+   not HMRC (HMRC's name is printed on the form, so without a definition the model reads
+   either one).
+   Strict `json_schema` output was always valid in the provider spike when the model had
+   enough output budget, so the repair is only a safety net: invalid JSON → one repair retry
+   → fallback chain. A response cut off at `max_tokens` (`finish_reason=length`) is not
+   repaired and skips the primary retry, since the same budget would cut it off again: it
+   goes straight to the secondary model (`fallback_level` 2) and is traced as `error_kind`
+   `length`, not `invalid_json`, so budget problems show up as budget problems.
 4. **Plan (tool use)** — an agent loop (max 8 steps) with tools:
    - `search_index(doc_types?, text?, date_range?, person?)` → candidates
    - `get_document(id)` → fields + text excerpt
    - `check_rules(doc_id, requirement_id)` → deterministic rule results
    - `propose_plan(items[])` → ends the loop
+
+   A model turn may contain several tool calls (`MiniMaxAI/MiniMax-M3.1-Flash` makes
+   parallel calls). The loop answers every one with a `role: tool` message for its
+   `tool_call_id`, or the API returns 400. The 8-step limit counts model turns, not tool calls.
 5. **Verify** — deterministic checks re-run on the proposed plan (dates vs **as-of date**, counts,
    consecutive months, person name match, no duplicate files). Failures become Plan card warnings;
    the model cannot override them.
@@ -190,13 +206,30 @@ index → extract → classify → (plan ⇄ tools) → verify → present → a
    the generated `README.txt`) and only if their hash still matches the log.
 
 ### Fallback chain
-Per call: primary model (timeout 20 s) → 1 retry with backoff → secondary smaller model →
-**heuristic classifier** (filename + keyword rules, Rust, no network). Each hop is recorded
-in the trace as `fallback_level` 0–3. The UI shows when results came from a fallback.
+Per call: primary model (`MiniMaxAI/MiniMax-M3.1-Flash`, timeout 20 s) → 1 retry with backoff →
+secondary model (`Qwen/Qwen3.8-27B`, thinking off) → **heuristic classifier** (filename +
+keyword rules, Rust, no network). Each hop is recorded in the trace as `fallback_level` 0–3.
+The UI shows when results came from a fallback.
+A call the user cancels (stop button) never triggers the retry or the fallback chain.
+
+The secondary is a different model family, not a smaller model: it covers failures of one
+model (bad JSON, a refusal, a retired model). Both models are on Nebius, so a provider
+outage falls through to the heuristic classifier.
 
 ### Providers
 - `LlmProvider` trait, OpenAI-compatible HTTP implementation (Nebius by default; any base URL +
-  key works). Roles configured separately: `classify`, `plan`, `vision`.
+  key works). Default base URL: `https://api.tokenfactory.nebius.com/v1`.
+- The HTTP side uses an OpenAI client crate (for example `async-openai`), not hand-rolled
+  `reqwest`.
+- Roles configured separately: `classify`, `plan`, `vision`. Roles may point at the same
+  model; the default config uses `MiniMaxAI/MiniMax-M3.1-Flash` for all three (provider
+  spike, `docs/spikes/provider.md`).
+- Each role sets its own `max_tokens` and optional extra request fields, for example
+  `chat_template_kwargs: {enable_thinking: false}`. Thinking models need a large enough
+  `max_tokens` or thinking turned off, or they spend the budget thinking.
+- An optional `[secondary]` table sets the fallback model the same way (model, `max_tokens`,
+  extra fields, timeout); it defaults to `Qwen/Qwen3.8-27B` with `enable_thinking: false`.
+  A `[secondary.extra]` table replaces that default, so repeat `enable_thinking = false` in it.
 - Prompts are files in `prompts/` with a version id recorded in every trace and eval run.
 
 ## 8. Architecture
@@ -238,9 +271,13 @@ Every model call produces a trace record:
 | `provider`, `model`, `prompt_version` | |
 | `input_tokens`, `output_tokens`, `cost_usd` | cost from `pricing.toml` |
 | `latency_ms`, `ttft_ms` | |
-| `status`, `error_kind` | ok / timeout / invalid_json / http_4xx / http_5xx |
+| `status`, `error_kind` | ok / timeout / invalid_json / length / http_4xx / http_5xx / network / cancelled (`length` = `finish_reason=length`; `cancelled` = user stop, left out of error rates) |
 | `fallback_level` | 0–3 |
 | `app_version`, `os` | |
+
+`pricing.toml` is built from the provider's model catalogue (`GET /models?verbose=true`),
+whose prices are $ per token. Nebius bills images as prompt tokens (`pricing.image` is 0 on
+every image model today); `pricing.toml` keeps an `image` field anyway, in case that changes.
 
 Local: stored in SQLite, viewable in a debug panel. Upload to server: opt-in, batched.
 Rust `tracing` spans wrap each step so logs and traces line up.
@@ -253,7 +290,7 @@ Harness: TypeScript + Braintrust in `evals/`, invoking the CLI. Results also wri
 ### Dataset (synthetic, versioned)
 - `fixtures/generator/` renders fake documents from templates (HTML → PDF; some rasterised to
   PNG/JPG with noise, skew, phone-photo look). Fake people, fake employers, fake numbers.
-- **v1 target:** ~60 files, 2 people, 12 doc types, including distractors: expired passport,
+- **v1 target:** ~60 files, 2 people, 13 doc types, including distractors: expired passport,
   P45 vs P60, 5-month-old bill, statement from another person, duplicates (re-download,
   scan-of-PDF), unrelated files (receipts, memes).
 - Ground truth in `evals/datasets/v1/*.json`. Dataset version is recorded in every run.
@@ -264,7 +301,7 @@ Quotable phrasings below are **templates** — never publish a number that isn't
 | suite | metric | quotable as |
 |---|---|---|
 | classify | doc-type accuracy, macro-F1 | "classification X% → Y% after Z" |
-| extract | exact-match on dates / tax year | "date extraction X% → Y%" |
+| extract | exact-match on dates / tax year / issuer (§7.3 definition; P60 → employer) | "date extraction X% → Y%" |
 | pack | pack precision / recall / exact-pack rate; rule-violation catch rate | "correct packs X% → Y%" |
 | dupes | near-duplicate pair precision / recall vs hash-only baseline | "+N pts recall over hashing" |
 | cost | $ per document, $ per pack, p50/p95 latency | "$X per document" |
@@ -292,6 +329,13 @@ direct image classify; small vs large model for classify).
 - Only folders the user adds are read. No background scanning.
 - Document content goes to the configured model provider; the app says so on first run and
   shows the provider in the status bar. Text is preferred over images where a text layer exists.
+- **Retention:** Nebius keeps inputs and outputs by default (for speculative decoding);
+  zero data retention (ZDR) is an opt-in account setting. The owner turns ZDR on before any
+  real document is sent. Settings tells users who bring their own key to turn it on too.
+- The first-run notice and status bar say: "Sent to Nebius (processing location may vary;
+  not retained when zero data retention is on)".
+- **Region:** public Nebius endpoints are "Global", not pinned to the EU; only dedicated
+  endpoints are. Accepted risk (ADR 0003); revisit if EU-only processing becomes a requirement.
 - Telemetry upload is off by default and never includes content, names, paths or filenames.
 - API keys in Keychain, never in plain files or logs.
 - File operations: copy only, no overwrite, operations log, hash-checked undo.
@@ -307,6 +351,13 @@ direct image classify; small vs large model for classify).
   `cargo test`, server tests with Postgres service, eval replay, TS typecheck.
   `core`, `cli`, `server` run on Ubuntu; the GPUI `app` crate builds and lints on a **macOS
   runner** (avoids Linux windowing/graphics deps; free for public repos).
+- The repo is private for now, so macOS minutes are billed (about 10x Linux). The macOS job
+  (`app.yml`) is path-filtered: it runs only when `crates/app/**`, `Cargo.toml`, `Cargo.lock`,
+  `rust-toolchain.toml` or the workflow itself change, or by hand. A second light macOS job
+  (`core-macos.yml`, no GPUI build) lints and tests `core`, whose macOS-only code (hidden
+  flags, Keychain, sips) Ubuntu never compiles; it runs only when `crates/core/**`, `packs/**`, the
+  same root files or its workflow change, or by hand. Neither is a required check,
+  because a required check skipped by its path filter blocks the merge.
 - Release workflow: tag → build macOS app bundle → GitHub Release artifact.
 
 ## 13. Stretch (only after MVP is done)
@@ -363,8 +414,10 @@ second pack.
 | 6 | Monthly budget? | ≤ £20 for API + hosting |
 | 7 | Weekly hours? | ~12 h |
 | 8 | Name? | ai-doc-manager (working); CLI binary `aidm` |
-| 9 | Nebius: tool calling, structured output, vision on chosen models; pricing; retention; EU region | week-1 spike |
-| 12 | HEIC + scanned-PDF rendering | **decided:** HEIC via macOS `sips`; scanned PDFs still the riskiest item |
+| 9 | Nebius: tool calling, structured output, vision on chosen models; pricing; retention; EU region | **decided:** GO, `MiniMaxAI/MiniMax-M3.1-Flash` for all roles; ZDR to be enabled by the owner before real documents (§11); no EU pinning (`docs/spikes/provider.md`) |
+| 10 | Dashboard hosting (Fly/Railway + Neon?) | decide in week 4 |
+| 11 | Rust LLM client crate vs hand-rolled `reqwest` | **decided:** an OpenAI client crate (e.g. `async-openai`), owner decision; #35 confirms it works with Nebius |
+| 12 | HEIC + scanned-PDF rendering | **decided:** HEIC via macOS `sips`; scanned PDFs: go/no-go in spike #39 |
 
 **Scope:** full MVP scope (two packs, Flow A + Flow C) is kept; Flow B is stretch. The timeline
 is a guide, not a cap — if agents move faster, pull stretch items in. If behind, use the cut
@@ -373,8 +426,6 @@ order in §14.
 **Storage, to be clear:** the desktop app uses **SQLite only**. PostgreSQL exists solely in the
 hosted `server` (traces + eval-run summaries, powering the live dashboard), to cover the
 "PostgreSQL" skill requirement. The app works fully offline from the server.
-| 10 | Dashboard hosting (Fly/Railway + Neon?) | decide in week 4 |
-| 11 | Rust LLM client crate vs hand-rolled `reqwest` | decide in week 2 spike |
 
 ## 16. Definition of done (MVP)
 

@@ -1,6 +1,7 @@
 # 0001 — GPUI + gpui-component for the desktop app
 
-Status: **Proposed**, pending the week-1 GPUI spike (spec §14).
+Status: **Accepted** after the week-1 GPUI spike (issues #3, #4; `docs/spikes/gpui.md`).
+Exact 120 fps and cold-start (500 ms) measurements are deferred to a follow-up.
 
 ## Context
 The app must feel instant: cold start < 500 ms, 120 fps scrolling over 10k rows, streaming

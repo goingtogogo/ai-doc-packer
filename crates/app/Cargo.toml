@@ -1,0 +1,16 @@
+[package]
+name = "aidm-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[[bin]]
+name = "aidm-app"
+path = "src/main.rs"
+
+[dependencies]
+# GPUI Kit bundles GPUI and gpui-component. Pinned to one commit because the API moves fast
+# (ADR 0001). GPUI itself comes in as `gpui-pre`, which gpui-kit pins to an exact version.
+gpui-kit = { git = "https://github.com/longbridge/gpui-kit", rev = "cde390f7750656299c07141b7120027febd8b79d" }

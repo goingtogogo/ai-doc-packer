@@ -6,9 +6,9 @@ decision: write a new one that supersedes it.
 
 | # | Decision | Status |
 |---|---|---|
-| [0001](0001-gpui-over-tauri.md) | GPUI + gpui-component for the desktop app | Proposed (spike) |
+| [0001](0001-gpui-over-tauri.md) | GPUI + gpui-component for the desktop app | Accepted |
 | [0002](0002-ts-eval-harness.md) | TypeScript + Braintrust eval harness calling the Rust CLI | Accepted |
-| [0003](0003-hosted-models.md) | Hosted open-weight models behind a provider trait | Accepted |
+| [0003](0003-hosted-models.md) | Hosted open-weight models behind a provider trait | Accepted, confirmed by spike #2 |
 | [0004](0004-copy-not-move.md) | Copy, never move; hash-checked undo | Accepted |
 | [0005](0005-sqlite-local-postgres-server.md) | SQLite in the app, PostgreSQL only on the server | Accepted |
 | [0006](0006-github-issues-herdr-factory.md) | GitHub Issues + herdr agents as the delivery process | Accepted |

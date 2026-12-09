@@ -1,0 +1,23 @@
+{
+  "name": "aidm-fixtures",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Synthetic document generator for ai-doc-manager evals. Fake data only.",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "generate": "tsx generator/generate.ts",
+    "test": "tsx --test generator/*.test.ts",
+    "test:determinism": "tsx --test generator/determinism.browser-test.ts"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.7",
+    "pdf-lib": "1.17.1",
+    "playwright": "1.65.2",
+    "tsx": "4.23.15",
+    "typescript": "5.9.3"
+  }
+}

@@ -1,0 +1,63 @@
+name: Core (macOS)
+
+# Core has macOS-only code (hidden-folder flags, Keychain lookup, sips) that the Ubuntu CI
+# job never compiles. This job lints and tests core on macOS. It does not build GPUI, so it
+# takes a few minutes, but macOS minutes are billed at about 10x Linux while the repo is
+# private, so it runs only when core, the packs it reads or the build setup change.
+# It is not a required check: a required check that is skipped by the path filter blocks merges.
+on:
+  pull_request:
+    # Keep these two path lists the same.
+    paths:
+      - "crates/core/**"
+      # Core tests load the shipped pack YAML.
+      - "packs/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".github/workflows/core-macos.yml"
+  push:
+    branches: [main]
+    paths:
+      - "crates/core/**"
+      # Core tests load the shipped pack YAML.
+      - "packs/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".github/workflows/core-macos.yml"
+  # Lets the owner run it by hand from the Actions tab.
+  workflow_dispatch:
+
+# The workflow only reads the repo, so the token gets no write access.
+permissions:
+  contents: read
+
+# On a PR, a newer push cancels the older run. On main every commit keeps its own result.
+concurrency:
+  group: core-macos-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  core:
+    name: Core (macOS clippy, test)
+    runs-on: macos-latest
+    # Stop a hung run instead of burning macOS minutes.
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      # rustup reads rust-toolchain.toml and installs stable with rustfmt and clippy.
+      - name: Install toolchain
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Clippy
+        run: cargo clippy --locked -p aidm-core --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test --locked -p aidm-core

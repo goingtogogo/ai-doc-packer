@@ -1,0 +1,47 @@
+{
+  "name": "classification",
+  "strict": true,
+  "schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "doc_type",
+      "confidence",
+      "person_name",
+      "issue_date",
+      "expiry_date",
+      "period_start",
+      "period_end",
+      "issuer",
+      "evidence"
+    ],
+    "properties": {
+      "doc_type": {
+        "type": "string",
+        "enum": [
+          "passport",
+          "driving_licence",
+          "evisa",
+          "brp",
+          "p60",
+          "p45",
+          "payslip",
+          "bank_statement",
+          "utility_bill",
+          "council_tax_bill",
+          "tenancy_agreement",
+          "employment_letter",
+          "other"
+        ]
+      },
+      "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+      "person_name": { "type": ["string", "null"] },
+      "issue_date": { "type": ["string", "null"], "description": "YYYY-MM-DD" },
+      "expiry_date": { "type": ["string", "null"], "description": "YYYY-MM-DD" },
+      "period_start": { "type": ["string", "null"], "description": "YYYY-MM-DD" },
+      "period_end": { "type": ["string", "null"], "description": "YYYY-MM-DD" },
+      "issuer": { "type": ["string", "null"] },
+      "evidence": { "type": "string" }
+    }
+  }
+}

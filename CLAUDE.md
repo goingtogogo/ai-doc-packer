@@ -20,7 +20,7 @@ packs/         pack definitions (YAML)       prompts/  versioned prompt files
 ## Commands
 
 Rust is pinned to stable by `rust-toolchain.toml`. Root commands build only `core` and
-`cli` (`default-members`); the macOS-only `app` crate (later) must be built with an explicit `-p`.
+`cli` (`default-members`); the macOS-only `app` crate is `aidm-app` and must be built with `-p aidm-app`.
 
 ```sh
 cargo fmt --check
@@ -29,8 +29,10 @@ cargo test                      # add -p aidm-core or -p aidm-cli to stay in you
 cargo run -p aidm-cli           # runs `aidm` (no args: prints help; see docs/cli.md)
 ```
 CI (`.github/workflows/ci.yml`, ubuntu-latest) runs the same three checks, with
-`cargo test --locked`, on every PR and push to `main`.
-TypeScript (`evals/`, `fixtures/`): `npm run typecheck` (not set up yet).
+`cargo test --locked`, on every PR and push to `main`. `app.yml` lints, builds and tests the app on macOS only
+when app paths change.
+`core-macos.yml` lints and tests `core` on macOS only when core, `packs/` or build files change.
+TypeScript: `fixtures/` has `npm run typecheck` and `npm test` (CI runs both); `evals/` not set up yet.
 
 ## Rules that never bend
 

@@ -1,0 +1,61 @@
+name: App
+
+# macOS runners cost about 10x Linux minutes while the repo is private, and a cold GPUI build
+# takes 15-25 minutes. So this runs only when something the app build depends on changes.
+# It is not a required check: a required check that is skipped by the path filter blocks merges.
+on:
+  pull_request:
+    # Keep these two path lists the same.
+    paths:
+      - "crates/app/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".github/workflows/app.yml"
+  push:
+    branches: [main]
+    paths:
+      - "crates/app/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".github/workflows/app.yml"
+  # Lets the owner run it by hand from the Actions tab.
+  workflow_dispatch:
+
+# The workflow only reads the repo, so the token gets no write access.
+permissions:
+  contents: read
+
+# On a PR, a newer push cancels the older run. On main every commit keeps its own result.
+concurrency:
+  group: app-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # The GPUI app needs macOS frameworks (Metal), so it builds on a macOS runner only.
+  # Root commands skip it (it is not in default-members), so it is named with -p here.
+  app:
+    name: App (macOS clippy, build, test)
+    runs-on: macos-latest
+    # A cold GPUI build is slow; stop a hung run instead of burning macOS minutes.
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install toolchain
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Clippy
+        run: cargo clippy --locked -p aidm-app --all-targets -- -D warnings
+
+      - name: Build
+        run: cargo build --locked -p aidm-app
+
+      - name: Test
+        run: cargo test --locked -p aidm-app
