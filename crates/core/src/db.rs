@@ -4,18 +4,20 @@
 //! The `files` table mirrors the roots of the last [`IndexDb::reindex`] call: rows for
 //! files that are no longer found there are removed. A path that could not be read this
 //! time keeps its row, so an unplugged drive or a locked folder does not wipe the index.
+//! Such a kept row is *stale*: its `last_seen` is older than the last re-index, so callers
+//! can tell it apart with [`IndexDb::current_files`] and [`IndexDb::stale_files`].
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::index::{self, IndexedFile, ScanError};
 
 /// Schema changes, applied in order. The database's `user_version` counts how many have
 /// run, so opening an older database brings it up to date. Only ever append to this list.
-const MIGRATIONS: [&str; 1] = [
+const MIGRATIONS: [&str; 2] = [
     // mtime_ns: nanoseconds since the Unix epoch, so an unchanged file compares equal
     // exactly. indexed_at: seconds since the Unix epoch.
     "CREATE TABLE files (
@@ -26,6 +28,16 @@ const MIGRATIONS: [&str; 1] = [
         indexed_at INTEGER NOT NULL
     );
     CREATE INDEX files_by_hash ON files (hash);",
+    // last_seen: the marker of the last re-index that found the file (nanoseconds since
+    // the Unix epoch). reindex_runs holds the marker of the latest re-index, one row.
+    // Rows from before this migration count as seen when they were last indexed, and
+    // with no run recorded yet no row is stale.
+    "ALTER TABLE files ADD COLUMN last_seen INTEGER NOT NULL DEFAULT 0;
+    UPDATE files SET last_seen = indexed_at * 1000000000;
+    CREATE TABLE reindex_runs (
+        id      INTEGER PRIMARY KEY CHECK (id = 1),
+        seen_at INTEGER NOT NULL
+    );",
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -42,8 +54,10 @@ pub enum DbError {
 }
 
 /// What one re-index did. `errors` lists paths that could not be read; their rows are kept.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct ReindexReport {
+    /// This run's `last_seen` marker: every row the run found now carries it.
+    pub seen_at: SystemTime,
     pub added: usize,
     pub updated: usize,
     pub unchanged: usize,
@@ -101,13 +115,36 @@ impl IndexDb {
         }
 
         let walked = index::walk(roots);
-        let mut report = ReindexReport {
-            errors: walked.errors,
-            ..ReindexReport::default()
-        };
-        let indexed_at = unix_seconds(SystemTime::now());
+        let now = SystemTime::now();
+        let indexed_at = unix_seconds(now);
 
         let tx = self.conn.transaction()?;
+
+        // The marker must grow with every run, or a stale row could look current: two runs
+        // in the same clock tick, or a clock set back, would otherwise share a value.
+        let previous_run: Option<i64> = tx
+            .query_row("SELECT seen_at FROM reindex_runs WHERE id = 1", [], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        let seen_at = match previous_run {
+            Some(previous) => unix_nanos(now).max(previous.saturating_add(1)),
+            None => unix_nanos(now),
+        };
+        tx.execute(
+            "INSERT INTO reindex_runs (id, seen_at) VALUES (1, ?1)
+             ON CONFLICT (id) DO UPDATE SET seen_at = excluded.seen_at",
+            params![seen_at],
+        )?;
+
+        let mut report = ReindexReport {
+            seen_at: from_unix_nanos(seen_at),
+            added: 0,
+            updated: 0,
+            unchanged: 0,
+            removed: 0,
+            errors: walked.errors,
+        };
 
         // Everything already indexed: path -> (size, mtime_ns).
         let mut known: HashMap<String, (i64, i64)> = HashMap::new();
@@ -137,6 +174,10 @@ impl IndexDb {
             let is_update = match known.get(&path_text) {
                 Some(&(size, mtime_ns)) => {
                     if size == size_to_db(found.size) && mtime_ns == unix_nanos(found.mtime) {
+                        tx.execute(
+                            "UPDATE files SET last_seen = ?1 WHERE path = ?2",
+                            params![seen_at, path_text],
+                        )?;
                         report.unchanged += 1;
                         continue;
                     }
@@ -147,6 +188,8 @@ impl IndexDb {
 
             let file = match index::hash_file(&found.path) {
                 Ok(file) => file,
+                // The old row (if any) keeps its old last_seen: what it stores was not
+                // confirmed this time, so it is stale until a run can read the file.
                 Err(source) => {
                     report.errors.push(ScanError::Io {
                         path: found.path,
@@ -156,19 +199,21 @@ impl IndexDb {
                 }
             };
             tx.execute(
-                "INSERT INTO files (path, size, mtime_ns, hash, indexed_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5)
+                "INSERT INTO files (path, size, mtime_ns, hash, indexed_at, last_seen)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
                  ON CONFLICT (path) DO UPDATE SET
                     size = excluded.size,
                     mtime_ns = excluded.mtime_ns,
                     hash = excluded.hash,
-                    indexed_at = excluded.indexed_at",
+                    indexed_at = excluded.indexed_at,
+                    last_seen = excluded.last_seen",
                 params![
                     path_text,
                     size_to_db(file.size),
                     unix_nanos(file.mtime),
                     file.hash,
-                    indexed_at
+                    indexed_at,
+                    seen_at
                 ],
             )?;
             if is_update {
@@ -213,11 +258,26 @@ impl IndexDb {
         Ok(report)
     }
 
-    /// Every indexed file, sorted by path.
+    /// Every indexed file, sorted by path, stale rows included.
     pub fn files(&self) -> Result<Vec<IndexedFile>, DbError> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT path, size, mtime_ns, hash FROM files ORDER BY path")?;
+        self.select_files("")
+    }
+
+    /// Files the latest re-index found, sorted by path: [`Self::files`] without stale rows.
+    pub fn current_files(&self) -> Result<Vec<IndexedFile>, DbError> {
+        self.select_files(&format!("WHERE last_seen >= {LATEST_RUN}"))
+    }
+
+    /// Rows the latest re-index kept but did not find (an unplugged drive, a locked folder
+    /// or a file it could not read), sorted by path. Their data may be out of date.
+    pub fn stale_files(&self) -> Result<Vec<IndexedFile>, DbError> {
+        self.select_files(&format!("WHERE last_seen < {LATEST_RUN}"))
+    }
+
+    /// The `files` rows matching `filter` (a fixed SQL `WHERE` clause or ""), by path.
+    fn select_files(&self, filter: &str) -> Result<Vec<IndexedFile>, DbError> {
+        let sql = format!("SELECT path, size, mtime_ns, hash FROM files {filter} ORDER BY path");
+        let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map([], |row| {
             Ok(IndexedFile {
                 path: PathBuf::from(row.get::<_, String>(0)?),
@@ -235,14 +295,20 @@ impl IndexDb {
 
     /// Groups of two or more files with the same hash (spec §7.1: exact duplicates =
     /// same hash). Sorted by hash, paths sorted inside each group. Empty files are left
-    /// out: they all share one hash but are not copies of a document.
+    /// out: they all share one hash but are not copies of a document. Stale rows are left
+    /// out too: the latest re-index did not find them, so they may be gone or changed,
+    /// and a pack decision must not rest on them.
     pub fn exact_duplicates(&self) -> Result<Vec<DuplicateGroup>, DbError> {
-        let mut stmt = self.conn.prepare(
+        let sql = format!(
             "SELECT hash, path FROM files
              WHERE size > 0
-               AND hash IN (SELECT hash FROM files GROUP BY hash HAVING COUNT(*) > 1)
-             ORDER BY hash, path",
-        )?;
+               AND last_seen >= {LATEST_RUN}
+               AND hash IN (SELECT hash FROM files
+                            WHERE last_seen >= {LATEST_RUN}
+                            GROUP BY hash HAVING COUNT(*) > 1)
+             ORDER BY hash, path"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map([], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })?;
@@ -262,6 +328,9 @@ impl IndexDb {
         Ok(groups)
     }
 }
+
+/// SQL for the latest re-index's marker; 0 before the first run, so no row is stale then.
+const LATEST_RUN: &str = "COALESCE((SELECT seen_at FROM reindex_runs WHERE id = 1), 0)";
 
 /// Run every migration the database has not seen yet, in one transaction.
 fn migrate(conn: &mut Connection) -> Result<(), DbError> {
@@ -358,12 +427,12 @@ mod tests {
         let db_path = dir.path().join("index.sqlite");
 
         let mut db = IndexDb::open(&db_path).unwrap();
-        assert_eq!(user_version(&db), 1);
+        assert_eq!(user_version(&db), 2);
         db.reindex(&[&docs]).unwrap();
         drop(db);
 
         let db = IndexDb::open(&db_path).unwrap();
-        assert_eq!(user_version(&db), 1);
+        assert_eq!(user_version(&db), 2);
         assert_eq!(db.files().unwrap().len(), 1);
     }
 
@@ -381,7 +450,7 @@ mod tests {
             result,
             Err(DbError::NewerSchema {
                 found: 99,
-                supported: 1
+                supported: 2
             })
         ));
     }
@@ -676,6 +745,25 @@ mod tests {
     }
 
     #[test]
+    fn a_stale_copy_is_not_a_duplicate() {
+        let dir = TempDir::new().unwrap();
+        let home = dir.path().join("home");
+        let drive = dir.path().join("drive");
+        write(&home, "a.pdf", b"same");
+        write(&drive, "b.pdf", b"same");
+        let mut db = IndexDb::open_in_memory().unwrap();
+        db.reindex(&[&home, &drive]).unwrap();
+        assert_eq!(db.exact_duplicates().unwrap().len(), 1);
+
+        // The drive is unplugged: its copy is kept as a stale row, but is no duplicate.
+        fs::rename(&drive, dir.path().join("elsewhere")).unwrap();
+        db.reindex(&[&home, &drive]).unwrap();
+
+        assert_eq!(db.stale_files().unwrap().len(), 1);
+        assert!(db.exact_duplicates().unwrap().is_empty());
+    }
+
+    #[test]
     fn empty_files_are_not_duplicates() {
         let dir = TempDir::new().unwrap();
         write(dir.path(), "empty1.pdf", b"");
@@ -696,6 +784,156 @@ mod tests {
         db.reindex(&[dir.path()]).unwrap();
 
         assert!(db.exact_duplicates().unwrap().is_empty());
+    }
+
+    fn paths(files: Vec<IndexedFile>) -> Vec<PathBuf> {
+        files.into_iter().map(|f| f.path).collect()
+    }
+
+    #[test]
+    fn rows_kept_for_a_missing_root_are_stale_and_the_rest_current() {
+        let dir = TempDir::new().unwrap();
+        // Named so that results, sorted by path, list a.pdf first.
+        let home = dir.path().join("a-home");
+        let drive = dir.path().join("b-drive");
+        let a = write(&home, "a.pdf", b"x");
+        let b = write(&drive, "b.pdf", b"y");
+        let mut db = IndexDb::open_in_memory().unwrap();
+        db.reindex(&[&home, &drive]).unwrap();
+        assert_eq!(paths(db.current_files().unwrap()), [a.clone(), b.clone()]);
+        assert!(db.stale_files().unwrap().is_empty());
+
+        // Unplug the drive and re-index: a.pdf is unchanged (not re-hashed) and must
+        // still count as seen, so the unchanged path has to refresh last_seen too.
+        fs::rename(&drive, dir.path().join("elsewhere")).unwrap();
+        let report = db.reindex(&[&home, &drive]).unwrap();
+
+        assert_eq!(report.unchanged, 1);
+        assert_eq!(paths(db.current_files().unwrap()), std::slice::from_ref(&a));
+        assert_eq!(paths(db.stale_files().unwrap()), std::slice::from_ref(&b));
+        assert_eq!(db.files().unwrap().len(), 2);
+
+        // Plugged back in: nothing is stale any more.
+        fs::rename(dir.path().join("elsewhere"), &drive).unwrap();
+        db.reindex(&[&home, &drive]).unwrap();
+        assert_eq!(paths(db.current_files().unwrap()), [a, b]);
+        assert!(db.stale_files().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_reindex_marker_passes_a_previous_one_from_the_future() {
+        let dir = TempDir::new().unwrap();
+        let path = write(dir.path(), "a.pdf", b"x");
+        let mut db = IndexDb::open_in_memory().unwrap();
+        // A previous run stamped one hour ahead, like a clock that was later set back.
+        // Without the guard this run would get the plain clock time, lower than the
+        // stored marker, and the file it just found would look stale.
+        let future = unix_nanos(SystemTime::now() + Duration::from_secs(3600));
+        db.conn
+            .execute(
+                "INSERT INTO reindex_runs (id, seen_at) VALUES (1, ?1)",
+                params![future],
+            )
+            .unwrap();
+
+        let report = db.reindex(&[dir.path()]).unwrap();
+
+        assert!(report.seen_at > from_unix_nanos(future));
+        assert_eq!(paths(db.current_files().unwrap()), [path]);
+        assert!(db.stale_files().unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_marker_survives_a_reopen() {
+        let dir = TempDir::new().unwrap();
+        let docs = dir.path().join("docs");
+        let drive = dir.path().join("drive");
+        write(&docs, "a.pdf", b"x");
+        let b = write(&drive, "b.pdf", b"y");
+        let (_db_dir, db_path) = temp_db();
+        let mut db = IndexDb::open(&db_path).unwrap();
+        db.reindex(&[&docs, &drive]).unwrap();
+        fs::remove_dir_all(&drive).unwrap();
+        db.reindex(&[&docs, &drive]).unwrap();
+        drop(db);
+
+        // Like the next app launch, before any re-index.
+        let db = IndexDb::open(&db_path).unwrap();
+        assert_eq!(paths(db.stale_files().unwrap()), [b]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_cannot_be_read_is_stale() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = TempDir::new().unwrap();
+        let path = write(dir.path(), "doc.pdf", b"old");
+        let mut db = IndexDb::open_in_memory().unwrap();
+        db.reindex(&[dir.path()]).unwrap();
+
+        fs::write(&path, b"new and longer").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+        if File::open(&path).is_ok() {
+            return; // running as root: the file is still readable
+        }
+
+        db.reindex(&[dir.path()]).unwrap();
+
+        // Its stored hash is from before the change, so it must not pass as current.
+        assert_eq!(paths(db.stale_files().unwrap()), [path]);
+        assert!(db.current_files().unwrap().is_empty());
+    }
+
+    #[test]
+    fn migrating_a_version_1_database_keeps_rows_and_marks_none_stale() {
+        let (_db_dir, db_path) = temp_db();
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch(MIGRATIONS[0]).unwrap();
+        conn.pragma_update(None, "user_version", 1).unwrap();
+        conn.execute(
+            "INSERT INTO files (path, size, mtime_ns, hash, indexed_at)
+             VALUES ('/docs/a.pdf', 1, 0, 'h', 1700000000)",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+
+        let db = IndexDb::open(&db_path).unwrap();
+
+        assert_eq!(user_version(&db), 2);
+        assert_eq!(
+            paths(db.current_files().unwrap()),
+            [PathBuf::from("/docs/a.pdf")]
+        );
+        assert!(db.stale_files().unwrap().is_empty());
+        let last_seen: i64 = db
+            .conn
+            .query_row("SELECT last_seen FROM files", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(last_seen, 1_700_000_000_000_000_000);
+    }
+
+    #[test]
+    fn rows_inside_a_package_folder_are_removed_on_reindex() {
+        let dir = TempDir::new().unwrap();
+        write(dir.path(), "keep.pdf", b"x");
+        write(dir.path(), "Old.photoslibrary/a.jpg", b"y");
+        let inside = dir.path().join("Old.photoslibrary/a.jpg");
+        let mut db = IndexDb::open_in_memory().unwrap();
+        // A row an older version indexed before package folders were skipped.
+        db.conn
+            .execute(
+                "INSERT INTO files (path, size, mtime_ns, hash, indexed_at, last_seen)
+                 VALUES (?1, 1, 0, 'h', 0, 0)",
+                params![inside.to_str().unwrap()],
+            )
+            .unwrap();
+
+        let report = db.reindex(&[dir.path()]).unwrap();
+
+        assert_eq!((report.added, report.removed), (1, 1));
+        assert_eq!(paths(db.files().unwrap()), [dir.path().join("keep.pdf")]);
     }
 
     #[test]

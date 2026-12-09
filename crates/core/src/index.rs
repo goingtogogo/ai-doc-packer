@@ -15,6 +15,29 @@ use walkdir::{DirEntry, WalkDir};
 /// File types the pipeline can extract (spec §7.2). Compared lower-case.
 const SUPPORTED_EXTENSIONS: [&str; 5] = ["pdf", "png", "jpg", "jpeg", "heic"];
 
+/// Folder extensions macOS shows as a single item (a "package"): apps, photo libraries,
+/// bundles. Their insides are app data, not the user's documents, so the walk does not go
+/// in. Compared lower-case. The exact answer would come from Launch Services
+/// (CoreServices), which is a native dependency we avoid, so this list covers the common
+/// kinds instead.
+const PACKAGE_EXTENSIONS: [&str; 15] = [
+    "app",
+    "bundle",
+    "fcpbundle",
+    "framework",
+    "imovielibrary",
+    "kext",
+    "logicx",
+    "musiclibrary",
+    "photoslibrary",
+    "plugin",
+    "rtfd",
+    "sparsebundle",
+    "tvlibrary",
+    "xcodeproj",
+    "xcworkspace",
+];
+
 /// One supported document found under a root.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IndexedFile {
@@ -75,7 +98,8 @@ pub struct WalkReport {
 /// Walk every root and fingerprint each supported file.
 ///
 /// Hidden and system entries are skipped (dot-files such as `.DS_Store`, dot-dirs, Office
-/// `~$` lock files). Symlinks are skipped, not followed. Files come back in
+/// `~$` lock files, anything macOS marks hidden, package folders such as `.app` and
+/// `.photoslibrary`). Symlinks are skipped, not followed. Files come back in
 /// a stable order (by root, then by name) so output is reproducible.
 pub fn scan<P: AsRef<Path>>(roots: &[P]) -> ScanReport {
     let walked = walk(roots);
@@ -107,8 +131,8 @@ pub fn walk<P: AsRef<Path>>(roots: &[P]) -> WalkReport {
             .follow_links(false)
             .sort_by_file_name()
             .into_iter()
-            // Depth 0 is the root the user chose: never filter it out, even if its own
-            // name starts with a dot.
+            // Depth 0 is the root the user chose: never filter it out, even if it is
+            // hidden or a package.
             .filter_entry(|entry| entry.depth() == 0 || !is_hidden_or_system(entry));
 
         for entry in walker {
@@ -193,7 +217,38 @@ fn open_no_follow(path: &Path) -> io::Result<File> {
 fn is_hidden_or_system(entry: &DirEntry) -> bool {
     // Compare raw bytes so names that are not valid UTF-8 are still checked.
     let name = entry.file_name().as_encoded_bytes();
-    name.starts_with(b".") || name.starts_with(b"~$")
+    if name.starts_with(b".") || name.starts_with(b"~$") {
+        return true;
+    }
+    (entry.file_type().is_dir() && is_package_name(entry.path())) || has_hidden_flag(entry)
+}
+
+/// True if the folder's extension is one of [`PACKAGE_EXTENSIONS`].
+fn is_package_name(path: &Path) -> bool {
+    match path.extension().and_then(|ext| ext.to_str()) {
+        Some(ext) => PACKAGE_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()),
+        None => false,
+    }
+}
+
+/// True if Finder hides this entry (`chflags hidden`, the UF_HIDDEN flag), like `~/Library`.
+/// Its name gives no hint, so the flag has to be read from the entry's own metadata.
+#[cfg(target_os = "macos")]
+fn has_hidden_flag(entry: &DirEntry) -> bool {
+    use std::os::macos::fs::MetadataExt;
+
+    // Not following links, so this is the entry's own lstat. If it cannot be read, keep
+    // the entry: the walk reports the real error when it tries to use it.
+    match entry.metadata() {
+        Ok(metadata) => metadata.st_flags() & libc::UF_HIDDEN != 0,
+        Err(_) => false,
+    }
+}
+
+/// Only macOS has the hidden flag.
+#[cfg(not(target_os = "macos"))]
+fn has_hidden_flag(_entry: &DirEntry) -> bool {
+    false
 }
 
 fn has_supported_extension(path: &Path) -> bool {
@@ -267,6 +322,78 @@ mod tests {
             relative_paths(&report, dir.path()),
             ["keep.pdf", "sub/keep.png"]
         );
+    }
+
+    #[test]
+    fn skips_package_folders() {
+        let dir = TempDir::new().unwrap();
+        write(dir.path(), "keep.pdf", b"x");
+        write(
+            dir.path(),
+            "Photos Library.photoslibrary/originals/a.jpg",
+            b"x",
+        );
+        write(dir.path(), "Some.APP/Contents/Resources/icon.png", b"x");
+        write(dir.path(), "sub/Notes.rtfd/scan.png", b"x");
+        // A plain folder whose name only contains a package word is kept.
+        write(dir.path(), "app/keep.png", b"x");
+
+        let report = scan(&[dir.path()]);
+
+        assert_eq!(
+            relative_paths(&report, dir.path()),
+            ["app/keep.png", "keep.pdf"]
+        );
+    }
+
+    #[test]
+    fn a_package_root_chosen_by_the_user_is_still_scanned() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().join("Scans.photoslibrary");
+        write(&root, "p60.jpg", b"x");
+
+        let report = scan(&[&root]);
+
+        assert_eq!(relative_paths(&report, &root), ["p60.jpg"]);
+    }
+
+    /// Set the macOS hidden flag the way Finder and `chflags hidden` do.
+    #[cfg(target_os = "macos")]
+    fn set_hidden_flag(path: &Path) {
+        let status = std::process::Command::new("chflags")
+            .arg("hidden")
+            .arg(path)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn skips_entries_macos_marks_hidden() {
+        let dir = TempDir::new().unwrap();
+        write(dir.path(), "keep.pdf", b"x");
+        write(dir.path(), "Library/inside.pdf", b"x");
+        let flagged_file = write(dir.path(), "flagged.pdf", b"x");
+        set_hidden_flag(&dir.path().join("Library"));
+        set_hidden_flag(&flagged_file);
+
+        let report = scan(&[dir.path()]);
+
+        assert_eq!(relative_paths(&report, dir.path()), ["keep.pdf"]);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_root_macos_marks_hidden_is_still_scanned() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().join("Library");
+        write(&root, "p60.pdf", b"x");
+        set_hidden_flag(&root);
+
+        let report = scan(&[&root]);
+
+        assert_eq!(relative_paths(&report, &root), ["p60.pdf"]);
     }
 
     #[test]

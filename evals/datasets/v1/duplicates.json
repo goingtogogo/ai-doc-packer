@@ -1,0 +1,98 @@
+{
+  "version": "v1",
+  "corpus": "fixtures/corpus/v1",
+  "as_of": "2026-12-09",
+  "note": "Duplicate groups for the dupes suite. exact: same bytes as the original; near: same document, different bytes (scan, photo, HEIC, scanned PDF).",
+  "groups": [
+    {
+      "original": "jordan/bank-statement-2026-10.pdf",
+      "copies": [
+        {
+          "file": "jordan/bank-statement-2026-10 (1).pdf",
+          "kind": "exact"
+        }
+      ]
+    },
+    {
+      "original": "jordan/driving-licence.pdf",
+      "copies": [
+        {
+          "file": "jordan/IMG_0412.HEIC",
+          "kind": "near"
+        }
+      ]
+    },
+    {
+      "original": "jordan/passport.pdf",
+      "copies": [
+        {
+          "file": "jordan/passport-photo.jpg",
+          "kind": "near"
+        }
+      ]
+    },
+    {
+      "original": "jordan/payslip-2026-10.pdf",
+      "copies": [
+        {
+          "file": "jordan/payslip-2026-10-scan.png",
+          "kind": "near"
+        }
+      ]
+    },
+    {
+      "original": "jordan/payslip-2026-11.pdf",
+      "copies": [
+        {
+          "file": "jordan/scan-2026-12-02.pdf",
+          "kind": "near"
+        }
+      ]
+    },
+    {
+      "original": "priya/bank-statement-2026-11.pdf",
+      "copies": [
+        {
+          "file": "priya/WhatsApp Image 2026-12-01.jpg",
+          "kind": "near"
+        }
+      ]
+    },
+    {
+      "original": "priya/brp.pdf",
+      "copies": [
+        {
+          "file": "priya/brp-scan.png",
+          "kind": "near"
+        }
+      ]
+    },
+    {
+      "original": "priya/p60-2025-26.pdf",
+      "copies": [
+        {
+          "file": "priya/p60-2025-26 (1).pdf",
+          "kind": "exact"
+        }
+      ]
+    },
+    {
+      "original": "priya/payslip-2026-09.pdf",
+      "copies": [
+        {
+          "file": "priya/Scan 14.pdf",
+          "kind": "near"
+        }
+      ]
+    },
+    {
+      "original": "priya/utility-bill-2026-11.pdf",
+      "copies": [
+        {
+          "file": "priya/utility-bill-photo.jpg",
+          "kind": "near"
+        }
+      ]
+    }
+  ]
+}

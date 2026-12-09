@@ -11,13 +11,18 @@ rusqlite = { version = "0.43.0", features = ["bundled"] }
 thiserror.workspace = true
 chrono.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 # Maintained fork of the deprecated serde_yaml; same API.
 serde_yaml_ng.workspace = true
+toml = "0.8"
 walkdir = "2"
 
 [dev-dependencies]
-serde_json.workspace = true
 tempfile = "3.27.0"
 
 [target."cfg(unix)".dependencies]
 libc = "0.2"
+
+# Keychain access for the provider API key (spec §11). macOS only, so core still builds on Ubuntu.
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = "3"

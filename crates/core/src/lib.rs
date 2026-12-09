@@ -4,6 +4,7 @@
 pub mod db;
 pub mod index;
 pub mod packs;
+pub mod provider;
 pub mod rules;
 pub mod types;
 

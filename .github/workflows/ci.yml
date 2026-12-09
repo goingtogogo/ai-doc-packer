@@ -39,3 +39,32 @@ jobs:
       # --locked fails the build if Cargo.lock is missing or out of date.
       - name: Test
         run: cargo test --locked
+
+  # Typechecks and tests the synthetic fixtures package. No path filter: a required check
+  # skipped by a filter blocks the merge (spec §12). The committed PDFs are checked against
+  # their manifest; Chromium is never downloaded or run here.
+  fixtures:
+    name: Fixtures (typecheck, test)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: fixtures
+    env:
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: fixtures/.nvmrc
+          cache: npm
+          cache-dependency-path: fixtures/package-lock.json
+
+      - name: Install
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Test
+        run: npm test
