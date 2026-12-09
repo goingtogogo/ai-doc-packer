@@ -1,0 +1,39 @@
+# UK visa / immigration pack (spec §5). Rule meanings are listed in spec §5.
+id: uk-visa
+name: UK visa application
+requirements:
+  - id: passport
+    label: Passport
+    doc_types: [passport]
+    count: 1
+    rules: [not_expired, most_recent]
+
+  - id: right_to_work
+    label: Right to live and work (e-visa share code or BRP)
+    doc_types: [evisa, brp]
+    count: 1
+    rules: [not_expired, most_recent]
+
+  - id: p60
+    label: P60 for the latest complete tax year
+    doc_types: [p60]
+    count: 1
+    rules: [latest_tax_year]
+
+  - id: payslips
+    label: Payslips, last 3 months
+    doc_types: [payslip]
+    count: 3
+    rules: [{ covers_last_months: 3 }, consecutive_months]
+
+  - id: bank_statements
+    label: Bank statements, last 3 months
+    doc_types: [bank_statement]
+    count: 1
+    rules: [{ covers_last_months: 3 }]
+
+  - id: proof_of_address
+    label: Proof of address (utility or council tax bill)
+    doc_types: [utility_bill, council_tax_bill]
+    count: 1
+    rules: [{ max_age_days: 90 }, name_matches_owner]

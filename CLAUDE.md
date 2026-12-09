@@ -63,6 +63,6 @@ TypeScript (`evals/`, `fixtures/`): `npm run typecheck` (not set up yet).
 - One issue = one branch `issue-<N>-<slug>` = one git worktree under
   `~/.herdr/worktrees/ai-doc-manager/`. Stay inside your issue's scope; if the work needs
   more, stop and report instead of widening it.
-- PR body starts with `Fixes #<N>` and says what, why and how it was tested.
+- PR bodies follow the `pr-description` skill (`.claude/skills/pr-description/SKILL.md`).
 - Agents never merge, approve, force-push or push to `main`. The owner merges.
 - Agent roles are herdr templates (`hc templates`): `lead`, `implementer`, `reviewer`.

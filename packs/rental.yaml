@@ -1,0 +1,40 @@
+# Rental application pack (spec §5). Rule meanings are listed in spec §5.
+id: rental
+name: Rental application
+requirements:
+  - id: photo_id
+    label: Photo ID (passport or driving licence)
+    doc_types: [passport, driving_licence]
+    count: 1
+    rules: [not_expired, most_recent]
+
+  - id: right_to_rent
+    label: Right to rent check (gov.uk share code)
+    doc_types: [right_to_rent]
+    count: 1
+    rules: [not_expired, most_recent]
+
+  - id: payslips
+    label: Payslips, last 3 months
+    doc_types: [payslip]
+    count: 3
+    rules: [{ covers_last_months: 3 }]
+
+  - id: employment_letter
+    label: Employment letter
+    doc_types: [employment_letter]
+    count: 1
+    optional: true
+    rules: [most_recent]
+
+  - id: bank_statements
+    label: Bank statements, last 3 months
+    doc_types: [bank_statement]
+    count: 1
+    rules: [{ covers_last_months: 3 }]
+
+  - id: proof_of_address
+    label: Proof of address
+    doc_types: [utility_bill, council_tax_bill]
+    count: 1
+    rules: [{ max_age_days: 90 }]

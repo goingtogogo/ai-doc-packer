@@ -3,6 +3,9 @@
 
 pub mod db;
 pub mod index;
+pub mod packs;
+pub mod rules;
+pub mod types;
 
 /// Errors returned by the core library. Binaries wrap these with `anyhow` at the edge.
 #[derive(Debug, thiserror::Error)]

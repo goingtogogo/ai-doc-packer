@@ -9,9 +9,14 @@ repository.workspace = true
 blake3 = "1.8.9"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 thiserror.workspace = true
+chrono.workspace = true
+serde.workspace = true
+# Maintained fork of the deprecated serde_yaml; same API.
+serde_yaml_ng.workspace = true
 walkdir = "2"
 
 [dev-dependencies]
+serde_json.workspace = true
 tempfile = "3.27.0"
 
 [target."cfg(unix)".dependencies]

@@ -83,7 +83,8 @@ MVP ships two:
 
 **Rental application**
 - Photo ID (passport or driving licence, valid).
-- Right to rent evidence.
+- Right to rent — the gov.uk "Prove your right to rent" share code / check result
+  (`right_to_rent`); a passport or BRP alone does not count.
 - Payslips — last 3 months. Employment letter (optional).
 - Bank statements — last 3 months.
 - Proof of address — ≤ 3 months.
@@ -98,6 +99,7 @@ requirements:
     label: Passport
     doc_types: [passport]
     count: 1
+    optional: false  # true = slot may stay empty
     rules: [not_expired, most_recent]
   - id: proof_of_address
     label: Proof of address
@@ -105,6 +107,19 @@ requirements:
     count: 1
     rules: [{ max_age_days: 90 }, name_matches_owner]
 ```
+
+Rule vocabulary (owner-approved; every rule is checked against the explicit `as_of` date, §7.5):
+
+| Rule | Form | Meaning |
+|---|---|---|
+| `not_expired` | bare | expiry date is after `as_of` |
+| `most_recent` | bare | of several candidates, take the newest |
+| `max_age_days` | `{ max_age_days: N }` | issued at most N days before `as_of` |
+| `name_matches_owner` | bare | person name matches the owner profile (name + aliases) |
+| `count` | requirement field `count: N` | the slot needs at least N distinct files (N ≥ 1) of an accepted type; more is fine; the same file twice counts once; not written in `rules` |
+| `latest_tax_year` | bare | covers the latest complete UK tax year as of `as_of` |
+| `consecutive_months` | bare | the documents' periods follow month by month, no gaps |
+| `covers_last_months` | `{ covers_last_months: N }` | only full periods (start and end both known) are checked: none may end after `as_of`; the newest ends no more than 31 days before `as_of`; together the periods cover every day of the N months back from that newest end, with no gaps (overlaps count once) |
 
 ## 6. UX
 
@@ -154,8 +169,8 @@ index → extract → classify → (plan ⇄ tools) → verify → present → a
      "evidence": "Title 'P60 End of Year Certificate', tax year 2024 to 2025"
    }
    ```
-   `doc_type` enum: `passport, driving_licence, evisa, brp, p60, p45, payslip, bank_statement,
-   utility_bill, council_tax_bill, tenancy_agreement, employment_letter, other`.
+   `doc_type` enum: `passport, driving_licence, evisa, brp, right_to_rent, p60, p45, payslip,
+   bank_statement, utility_bill, council_tax_bill, tenancy_agreement, employment_letter, other`.
    Invalid JSON → one repair retry → fallback chain.
 4. **Plan (tool use)** — an agent loop (max 8 steps) with tools:
    - `search_index(doc_types?, text?, date_range?, person?)` → candidates
