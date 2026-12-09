@@ -1,0 +1,68 @@
+# ai-doc-manager — guide for agents
+
+Native macOS desktop agent that finds, checks and assembles personal admin document packs
+(UK visa, rental). **`docs/spec.md` is the source of truth**: read the sections your task
+touches before changing anything. Decisions and their reasons live in `docs/decisions/`.
+
+## Layout (target; see spec §8)
+
+```
+crates/core    all logic: index, extract, classify, packs, rules, planner, apply/undo,
+               providers, telemetry. No UI deps.
+crates/cli     binary `aidm` (index | classify | pack | dupes, all with --json)
+crates/app     GPUI + gpui-component desktop app; thin layer over core. macOS only.
+crates/server  Axum + PostgreSQL: trace ingest + dashboard
+evals/         TypeScript + Braintrust harness; calls `aidm ... --json`
+fixtures/      synthetic document generator (TS) + generated corpus
+packs/         pack definitions (YAML)       prompts/  versioned prompt files
+```
+
+## Commands
+
+Rust is pinned to stable by `rust-toolchain.toml`. Root commands build only `core` and
+`cli` (`default-members`); the macOS-only `app` crate (later) must be built with an explicit `-p`.
+
+```sh
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test                      # add -p aidm-core or -p aidm-cli to stay in your area
+cargo run -p aidm-cli           # runs `aidm` (prints its version for now)
+```
+CI (`.github/workflows/ci.yml`, ubuntu-latest) runs the same three checks, with
+`cargo test --locked`, on every PR and push to `main`.
+TypeScript (`evals/`, `fixtures/`): `npm run typecheck` (not set up yet).
+
+## Rules that never bend
+
+- **User files:** copy, never move, rename or delete. Never overwrite (add a suffix on a
+  clash). Every apply is logged; undo removes only what the apply created, and only if the
+  hash still matches.
+- **Privacy:** read only folders the user added. Telemetry and server traces carry metadata
+  only: never document text, names, paths or filenames. API keys live in macOS Keychain,
+  never in files, logs or tests.
+- **Money:** tests and CI never call a live model provider. Use the mock provider or
+  `--replay evals/cassettes/`. Live eval runs are started by the owner only.
+- **Data:** the repo holds synthetic documents only. Never commit real personal documents.
+- **Rules are deterministic:** the model never overrides a rule check. Every rule takes an
+  explicit `as_of` date; never read the clock inside rule code.
+- **Numbers:** never write an eval number in docs or the README unless it is in `evals/results/`.
+
+## Code style
+
+- The owner is a Rust beginner–intermediate: prefer plain, readable code. No async in rules,
+  no clever generics or macros where a function will do. Comment why, not what.
+- Errors: `thiserror` in `core`, `anyhow` at binary edges. No `unwrap()` outside tests.
+- Every new behaviour gets a test: unit tests in `core`, CLI integration tests on fixtures.
+- Packs are data (YAML), not code. Prompts are files with a version id.
+
+## How work flows (the "factory")
+
+- Board: GitHub Issues on `goingtogogo/ai-doc-manager`.
+  Labels `status:ready | in-progress | review | blocked`, `area:<crate>`, `type:spike`;
+  milestones `Week 1`–`Week 4`.
+- One issue = one branch `issue-<N>-<slug>` = one git worktree under
+  `~/.herdr/worktrees/ai-doc-manager/`. Stay inside your issue's scope; if the work needs
+  more, stop and report instead of widening it.
+- PR body starts with `Fixes #<N>` and says what, why and how it was tested.
+- Agents never merge, approve, force-push or push to `main`. The owner merges.
+- Agent roles are herdr templates (`hc templates`): `lead`, `implementer`, `reviewer`.

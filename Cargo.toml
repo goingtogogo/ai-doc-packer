@@ -1,0 +1,16 @@
+[workspace]
+resolver = "3"
+members = ["crates/core", "crates/cli"]
+# Root `cargo build/test/clippy` only touch these crates. The GPUI `app` crate (added later)
+# needs macOS frameworks, so it must stay out of the default set to keep Ubuntu CI working.
+default-members = ["crates/core", "crates/cli"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/goingtogogo/ai-doc-manager"
+
+[workspace.dependencies]
+anyhow = "1"
+thiserror = "2"
