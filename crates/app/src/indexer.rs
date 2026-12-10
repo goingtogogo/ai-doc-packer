@@ -221,7 +221,7 @@ mod tests {
         let rows = read_rows(&db_path, None).unwrap();
 
         assert_eq!(rows[0].doc_type, "passport");
-        assert_eq!(rows[0].key_date, "2031-05-01");
+        assert_eq!(rows[0].key_date, "May 1, 2031");
         assert_eq!(rows[0].confidence, Confidence::Medium);
     }
 

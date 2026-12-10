@@ -1,6 +1,6 @@
 # ai-doc-manager — MVP spec
 
-> Working name. Status: **draft v0.1** (2026-12-09). Source of truth for agents and humans.
+> Working name. Status: **draft v0.2** (2026-12-10: agent-first, ADR 0007). Source of truth for agents and humans.
 > Anything marked **[DEFAULT]** was decided without explicit input and can be changed; see §15.
 
 ## 1. One-liner
@@ -24,7 +24,9 @@ a pack folder, and copies the files after you approve — with undo.
 
 ### Goals (MVP)
 - G1. Index chosen folders and classify each document into a fixed type set with extracted fields.
-- G2. Assemble a pack from a pack definition, with rule checks and a reasoned plan.
+- G2. Assemble a pack from a pack definition or a list of document types the user names,
+  with rule checks and a reasoned plan.
+- G2b. Answer questions about the user's documents in chat, with the file linked (Flow B).
 - G3. Never modify user files without explicit approval; copy by default; every apply is undoable.
 - G4. Versioned eval set + scoring; at least one documented before/after improvement.
 - G5. Per-request trace: provider, model, tokens, cost, latency, status, fallback level.
@@ -46,18 +48,19 @@ documents; a second person in the same folder exists in evals as a distractor.
 ### Flow A — Build a pack (core)
 1. User opens the app, adds one or more **source folders**.
 2. App indexes (progress visible, cancellable). File list fills with detected type + key date.
-3. User types in the agent panel: *"Build my UK visa pack into ~/Documents/Visa 2027"* or picks
-   a pack from a list.
-4. Agent runs the pipeline (§7), streams its steps, and shows a **Plan card**:
+3. User types in the chat: *"Build my UK visa pack into ~/Documents/Visa 2027"*, picks a pack
+   from a list, or names the documents: *"a pack with my passport and e-visa"* (custom pack, §5).
+4. The agent (§7) works through its tools, streams its steps, and shows a **Plan card**:
    each requirement → chosen file (+ why) or **missing** / **problem** (e.g. "bill is 5 months old").
 5. User can swap a file, drop an item, or ask follow-ups ("use the newer bank statement").
 6. User clicks **Apply** → files are copied into the target folder with normalised names
    (`01-passport.pdf`, `02-p60-2025-26.pdf`, …) plus a `README.txt` checklist.
 7. **Undo** removes exactly what was created.
 
-### Flow B — Ask about documents (stretch, §13)
-"When does my passport expire?", "Do I have a P60 for 2024-25?" — answered from the index with
-the file referenced (clickable). Not in MVP; the index and tools from Flow A make it cheap later.
+### Flow B — Ask about documents (MVP since ADR 0007)
+"When does my passport expire?", "Do I have a P60 for 2024-25?" — the same chat agent answers
+from the index with its tools, with the file linked (clickable). Dates in answers come from the
+classified fields and the explicit `as_of` date, never from the model's own sense of today.
 
 ### Flow C — Find duplicates (eval-driven feature, light UI)
 "Show duplicates" → groups of exact and near-duplicate files. Read-only in MVP.
@@ -68,8 +71,12 @@ Packs are data (YAML in `packs/`), not code. Why:
 - Adding or tweaking a pack (e.g. mortgage, school admission) needs no Rust change or rebuild.
 - Eval cases reference a pack id, so the same definition drives the app, CLI and evals.
 - The rule engine stays generic and unit-testable; packs are just inputs.
-- Opens a cheap stretch: the agent drafts a custom pack from a prompt ("I'm applying for a
-  mortgage") as structured output, validated against the same schema.
+- **Custom packs:** the user can name document types in chat ("a pack with my passport and
+  e-visa"). The agent passes them to `propose_pack` as a list; each becomes a slot with
+  `count: 1` and that type's **default rules** from `packs/doc-types.yaml` **[DEFAULT]**
+  (e.g. passport: `not_expired, most_recent, name_matches_owner`). Named packs add their
+  stricter rules on top. Something we don't classify (a gym contract) can still be found by
+  search, but the agent says it can't be checked.
 
 MVP ships two:
 
@@ -128,8 +135,9 @@ Principles: minimal chrome, keyboard-first, instant. No branding work in MVP bey
 - **Single window, two regions:** file list (left, ~60%) + agent panel (right).
 - **File list:** virtualised; columns name, detected type, key date (issue/expiry/period),
   confidence dot, folder. Type-to-filter. `Space` = quick preview (first page / text).
-- **Agent panel:** streaming markdown; step indicators (indexing → classifying → planning →
-  verifying); Plan card with per-item status and Apply / Undo.
+- **Chat panel:** one conversation per app session (nothing kept after quit); streaming
+  markdown; each tool call shown as a step; Plan card with per-item status and Apply / Undo;
+  answers link to files.
 - **Status bar:** model in use, fallback indicator, session cost, last request latency.
 - **Keyboard:** `⌘K` focus agent input, `⌘O` add folder, `⌘↩` apply plan, `⌘Z` undo last apply,
   `↑/↓` list nav, `/` filter.
@@ -140,11 +148,19 @@ Principles: minimal chrome, keyboard-first, instant. No branding work in MVP bey
 Performance budgets: cold start < 500 ms to first frame; file list scroll 120 fps on 10k rows;
 index of 1,000 text PDFs (excluding model calls) < 10 s.
 
-## 7. AI pipeline
+## 7. AI pipeline and agent
+
+> **Own your control flow** doesn't mean a fixed pipeline. It means we own the loop, the tools,
+> the limits and the approvals, and the model chooses the path inside them. (ADR 0007)
 
 ```
-index → extract → classify → (plan ⇄ tools) → verify → present → apply/undo
+background, plain code:  index → extract → classify          (steps 1–3)
+chat agent (rig):        user message ⇄ tools → answer or Plan card   (step 4)
+always after the agent:  verify (deterministic) → present → [user clicks Apply] → apply/undo
 ```
+
+Indexing, extraction and classification stay plain code that runs when folders are added or
+change: documents are labelled up front, so search and answers are fast.
 
 1. **Index** — walk source folders (respect hidden/system exclusions), record path, size, mtime,
    BLAKE3 hash. Exact duplicates = same hash. Incremental: skip unchanged files.
@@ -194,15 +210,26 @@ index → extract → classify → (plan ⇄ tools) → verify → present → a
    repaired and skips the primary retry, since the same budget would cut it off again: it
    goes straight to the secondary model (`fallback_level` 2) and is traced as `error_kind`
    `length`, not `invalid_json`, so budget problems show up as budget problems.
-4. **Plan (tool use)** — an agent loop (max 8 steps) with tools:
-   - `search_index(doc_types?, text?, date_range?, person?)` → candidates
-   - `get_document(id)` → fields + text excerpt
-   - `check_rules(doc_id, requirement_id)` → deterministic rule results
-   - `propose_plan(items[])` → ends the loop
+4. **Chat agent (tool use)** — one agent, built with the `rig` crate (`rig-core`), drives
+   both pack building and questions. We own the harness: the tools, the system prompt
+   (a versioned file in `prompts/`), the step limit, the approvals and the traces; rig runs
+   the loop. Tools are plain functions in `core` with JSON schemas:
+   - `search_documents(doc_types?, text?, date_range?, person?)` → candidates with fields
+   - `read_document(id)` → fields + text excerpt
+   - `classify_document(id)` → classifies again when a label looks wrong or unsure
+   - `check_pack(pack_id | doc_types[])` → deterministic rule results for each slot
+   - `propose_pack(pack_id | doc_types[], items[], target?)` → shows the Plan card
+   - `undo_last_apply()` → only after the user confirms in chat
 
-   A model turn may contain several tool calls (`MiniMaxAI/MiniMax-M3.1-Flash` makes
-   parallel calls). The loop answers every one with a `role: tool` message for its
-   `tool_call_id`, or the API returns 400. The 8-step limit counts model turns, not tool calls.
+   There is no tool that copies files: Apply is a button, so copying always needs the
+   user's click. **Limits [DEFAULT]:** at most 10 model turns per user message; a run that
+   hits it stops with a clear message. Every model call is traced (§9, `step` = `agent`).
+   A model turn may contain several tool calls; each gets its own answer.
+
+   **CLI and evals:** `aidm pack` runs the agent with a task message for the pack (or
+   `--types passport,evisa` for a custom pack) and prints the plan; `aidm ask "<question>"
+   --json` asks one question and prints the answer with the document ids it used. The pack
+   and Q&A eval suites call these.
 5. **Verify** — deterministic checks re-run on the proposed plan (dates vs **as-of date**, counts,
    consecutive months, person name match, no duplicate files). Failures become Plan card warnings;
    the model cannot override them.
@@ -219,11 +246,10 @@ index → extract → classify → (plan ⇄ tools) → verify → present → a
    and reported; the undo goes on. Kept files are reported with the reason (ADR 0004).
 
 ### Fallback chain
-The chain applies to classify and vision calls only. A plan turn (§7.4) is not retried and
-has no secondary model. A failed, cut-off, plan-less (no `propose_plan` call) or
-turn-limited planner run ends with a clear error, and the caller falls back to the
-rules-only picker (as in `aidm pack`) with a warning that the plan was not made by the
-model. A cancel or a replay miss ends the run with its own
+The chain applies to classify and vision calls only. An agent turn (§7.4) is not retried and
+has no secondary model. A failed, cut-off or turn-limited agent run ends with a clear error.
+For a pack request the caller then falls back to the rules-only picker (as in `aidm pack`)
+with a warning that the plan was not made by the model. A cancel or a replay miss ends the run with its own
 error and no fallback, not even the rules-only picker.
 
 Per call: primary model (`MiniMaxAI/MiniMax-M3.1-Flash`, timeout 20 s) → 1 retry with backoff →
@@ -239,10 +265,14 @@ model (bad JSON, a refusal, a retired model). Both models are on Nebius, so a pr
 outage falls through to the heuristic classifier.
 
 ### Providers
-- `LlmProvider` trait, OpenAI-compatible HTTP implementation (Nebius by default; any base URL +
-  key works). Default base URL: `https://api.tokenfactory.nebius.com/v1`.
-- The HTTP side uses an OpenAI client crate (for example `async-openai`), not hand-rolled
-  `reqwest`.
+- `rig-core` with its OpenAI-compatible client (Nebius by default; any base URL + key works)
+  for every model call: the agent, classify and vision. **[to confirm]** in the first rig
+  ticket, against Nebius, before classify or vision move over: Chat Completions (not the
+  Responses API), strict `json_schema` output, image input, extra fields such as
+  `chat_template_kwargs`, per-role `max_tokens`, token usage for cost, streaming and cancel. It replaces our own `LlmProvider`
+  trait, loop and `async-openai` client (ADR 0007). Default base URL:
+  `https://api.tokenfactory.nebius.com/v1`. The mock and the record/replay layer (§10) wrap
+  rig's model so tests never call the network.
 - Roles configured separately: `classify`, `plan`, `vision`. Roles may point at the same
   model; the default config uses `MiniMaxAI/MiniMax-M3.1-Flash` for all three (provider
   spike, `docs/spikes/provider.md`).
@@ -260,9 +290,9 @@ Cargo workspace + a TS eval package + a small server.
 
 ```
 crates/
-  core/     # library: index, extract, classify, packs, rules, planner, apply/undo,
-            # providers, telemetry. No UI deps. All logic lives here.
-  cli/      # binary `aidm`: index | classify | pack | apply | undo | dupes (all support --json)
+  core/     # library: index, extract, classify, packs, rules, agent (tools + rig setup),
+            # apply/undo, telemetry. No UI deps. All logic lives here.
+  cli/      # binary `aidm`: index | classify | pack | ask | apply | undo | dupes (all --json)
   app/      # GPUI + gpui-component desktop app; thin layer over core
   server/   # Axum + PostgreSQL: trace ingest + dashboard pages
 evals/      # TypeScript + Braintrust; calls `aidm ... --json`
@@ -290,7 +320,7 @@ Every model call produces a trace record:
 |---|---|
 | `call_id` | this call's id |
 | `request_id`, `parent_id` | pipeline run, and the id of the step (or call) this call nests under |
-| `step` | extract / classify / plan / verify |
+| `step` | extract / classify / agent / verify |
 | `provider`, `model`, `prompt_version` | |
 | `input_tokens`, `output_tokens`, `cost_usd` | cost from `pricing.toml` |
 | `usage_estimated` | bool; true when the provider sent no usage (a stopped stream) and the token counts are our estimate |
@@ -353,6 +383,13 @@ direct image classify; small vs large model for classify).
   pipeline regressions. Interface: `aidm ... --record <dir>` writes responses keyed by
   (model, prompt version, input hash); `--replay <dir>` serves them and fails on a cache miss.
   The cache lives in `evals/cassettes/` and is committed.
+- **Replay uses a fixed date.** Requests carry the `as_of` date (and the owner profile), so
+  a recording made with today's date missed the next day. Eval cases already pin `as_of`.
+  For runs with no date given (the app's demo mode, a bare CLI run), each cassette folder
+  stores a default `as_of` and owner, and replay uses those instead of today. An explicit
+  `--as-of` or a case's pinned date always wins. Changing a prompt without bumping its
+  version still misses, on purpose. Moving to rig changes the
+  request shape, so cassettes are recorded once more after the switch.
 - Live run against the real provider: **manual only** (`workflow_dispatch`), never scheduled —
   I pay for every call. Results posted as a job summary.
 
@@ -394,7 +431,6 @@ direct image classify; small vs large model for classify).
 
 ## 13. Stretch (only after MVP is done)
 
-0. **Ask about documents** (Flow B).
 1. **Reorganise suggestions** — group documents (by type / person / year) and propose a structure;
    eval with pairwise F1 against ground-truth groups.
 2. Local provider (Ollama) behind the same trait, with an eval comparison.
@@ -450,8 +486,10 @@ second pack.
 | 10 | Dashboard hosting (Fly/Railway + Neon?) | decide in week 4 |
 | 11 | Rust LLM client crate vs hand-rolled `reqwest` | **decided:** an OpenAI client crate (e.g. `async-openai`), owner decision; #35 confirms it works with Nebius |
 | 12 | HEIC + scanned-PDF rendering | **decided:** HEIC via macOS `sips`; scanned PDFs via CoreGraphics (spike #39, GO); pdfium not needed |
+| 13 | Agent shape (2026-12-10, owner) | **decided:** one chat agent with the whole harness, on `rig-core`; classify stays up front; custom packs from a list of types; replay keeps the hash and uses the recording's date (ADR 0007) |
 
-**Scope:** full MVP scope (two packs, Flow A + Flow C) is kept; Flow B is stretch. The timeline
+**Scope:** full MVP scope (two packs, Flow A + Flow C) is kept; Flow B joined the MVP with the
+agent-first design (ADR 0007). The timeline
 is a guide, not a cap — if agents move faster, pull stretch items in. If behind, use the cut
 order in §14.
 

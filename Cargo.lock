@@ -232,6 +232,7 @@ dependencies = [
  "dirs 7.0.0",
  "gpui-kit",
  "serde",
+ "serde_json",
  "tempfile",
  "toml 0.8.23",
 ]

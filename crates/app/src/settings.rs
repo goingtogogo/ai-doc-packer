@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 /// Folder inside the platform data folder (`~/Library/Application Support` on macOS).
 /// Same name as the CLI's, so both use one index database.
-const APP_DIR_NAME: &str = "ai-doc-manager";
+pub const APP_DIR_NAME: &str = "ai-doc-manager";
 const SETTINGS_FILE_NAME: &str = "app.toml";
 const DB_FILE_NAME: &str = "index.sqlite";
 
@@ -25,6 +25,9 @@ pub struct Settings {
     pub owner_name: String,
     /// Other spellings of the owner's name (maiden name, short first name).
     pub owner_aliases: Vec<String>,
+    /// The user has seen and accepted the first-run notice that documents are sent to the
+    /// model provider (spec §11), so it is not shown again.
+    pub provider_notice_acknowledged: bool,
 }
 
 impl Settings {
@@ -96,6 +99,7 @@ mod tests {
             folders: vec![PathBuf::from("/tmp/a"), PathBuf::from("/tmp/b")],
             owner_name: "Alex Example".into(),
             owner_aliases: vec!["Alex Ex".into(), "Alexandra Example".into()],
+            provider_notice_acknowledged: true,
         };
 
         settings.save(&path).unwrap();
@@ -117,6 +121,8 @@ mod tests {
         assert_eq!(settings.owner_name, "Alex Example");
         assert!(settings.folders.is_empty());
         assert!(settings.owner_aliases.is_empty());
+        // An older file has no answer stored: the notice shows.
+        assert!(!settings.provider_notice_acknowledged);
     }
 
     #[test]

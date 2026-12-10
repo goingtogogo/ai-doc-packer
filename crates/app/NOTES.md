@@ -16,8 +16,21 @@ CLI indexed from other folders are dropped on the app's next run.
 - `src/rows.rs`: what each row shows (type, key date, confidence dot, folder), filtering
   and selection.
 - `src/settings.rs`: `app.toml` (folders, owner name and aliases).
-- `src/agent_panel.rs`, `src/stream.rs`: the spike's streaming markdown panel.
-  `AIDM_STREAM_REPEAT=N` plays each fake reply N times.
+- `src/agent_panel.rs`: pack buttons, step indicators, streamed text, the image notice
+  and the Plan card.
+- `src/pipeline.rs`: index → classify → plan → verify on a background thread, using
+  core directly. Only unclassified files are sent to the model. In live mode, the first
+  model call waits for the first-run notice (`NoticeGate`); accepting it is stored in
+  `app.toml` (`provider_notice_acknowledged`), so it shows once.
+
+Environment variables:
+
+- `AIDM_REPLAY_DIR=<dir>`: replay recorded replies (e.g. `evals/cassettes/v1`) instead of
+  the live provider. No key, no network, no cost. A request with no recording fails.
+- `AIDM_AS_OF=YYYY-MM-DD`: replay mode only, the date the rules judge against (a recorded
+  plan reply matches only the date it was recorded on). Live runs always use today.
+- `AIDM_PACKS_DIR=<dir>`: where pack YAML files are read; default the repo's `packs/`.
+- `AIDM_KEYCHAIN_SERVICE=<name>`: the Keychain item the live key is read from.
 
 Every module but `main.rs` and `agent_panel.rs` holds no GPUI types, so it tests without
 a window.

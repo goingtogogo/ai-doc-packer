@@ -23,7 +23,7 @@ use crate::db::{DbError, IndexDb};
 use crate::extract::{Page, extraction_version};
 use crate::packs::Pack;
 use crate::pricing::Pricing;
-use crate::provider::{ErrorKind, LlmProvider, Message, ProviderError, RoleConfig};
+use crate::provider::{ErrorKind, LlmProvider, Message, ProviderError, RoleConfig, sorted_json};
 use crate::rules::OwnerProfile;
 use crate::telemetry::{Step, TraceContext, step_span, traced_chat};
 use crate::types::DocumentFields;
@@ -149,6 +149,7 @@ impl Planner<'_> {
             as_of: input.as_of,
             owner: input.owner,
         };
+        let scope = cassette_scope(input.owner, input.pack, input.as_of);
         let mut messages = vec![
             Message::system(PLAN_PROMPT),
             Message::user(task_message(input.pack, input.as_of)),
@@ -158,6 +159,7 @@ impl Planner<'_> {
             let mut request = self.role.request(messages.clone());
             request.tools = tool_defs();
             request.prompt_version = Some(PLAN_PROMPT_VERSION.to_string());
+            request.cassette_scope = Some(scope.clone());
 
             let (outcome, record) =
                 traced_chat(self.provider, &request, on_token, trace, self.pricing);
@@ -209,6 +211,33 @@ impl Planner<'_> {
     }
 }
 
+/// What a planner cassette scope is hashed from. A struct, not a `json!` map: its fields
+/// always serialize in this order, whatever serde_json features the build turns on.
+#[derive(serde::Serialize)]
+struct ScopeInput<'a> {
+    owner_name: &'a str,
+    owner_aliases: &'a [String],
+    pack_id: &'a str,
+    as_of: NaiveDate,
+}
+
+/// Keeps one run's cassettes apart from another's. The owner name is never sent, so two
+/// owners of the same pack send an identical first turn; without a scope the second
+/// recording would be skipped as "already there" and replay would hand them the first
+/// owner's reply. Hashed, so no name ever lands in a cassette file. Built from JSON, not by
+/// gluing strings, so ("ab", "c") and ("a", "bc") can't collide.
+fn cassette_scope(owner: &OwnerProfile, pack: &Pack, as_of: NaiveDate) -> String {
+    let input = ScopeInput {
+        owner_name: &owner.name,
+        owner_aliases: &owner.aliases,
+        pack_id: &pack.id,
+        as_of,
+    };
+    // Strings and a date always serialize; the empty fallback can't happen.
+    let json = serde_json::to_string(&input).unwrap_or_default();
+    blake3::hash(json.as_bytes()).to_hex().to_string()
+}
+
 /// The first user message: the pack's requirements and the as-of date. Ids, labels, types
 /// and rule names only. The owner profile (name and aliases) is never sent: the rules
 /// engine checks names. Documents' own `person_name` fields do reach the model, through
@@ -233,6 +262,9 @@ fn task_message(pack: &Pack, as_of: NaiveDate) -> String {
         "as_of": as_of,
         "requirements": requirements,
     });
+    // Sorted, so this text (part of the cassette key) is the same in every build: see
+    // `sorted_json`.
+    let task = sorted_json(&task);
     format!("Build this pack. Call propose_plan when done.\n\n{task:#}")
 }
 
@@ -579,6 +611,92 @@ mod tests {
             assert!(task.contains("covers_last_months"), "{task}");
             assert!(task.contains("2026-04-10"), "{task}");
             assert!(!format!("{request:?}").contains("Owner Alias Only"));
+        }
+    }
+
+    #[test]
+    fn the_cassette_scope_changes_with_owner_aliases_pack_and_date_only() {
+        let base = cassette_scope(&owner(), &pack(), as_of());
+        assert_eq!(base, cassette_scope(&owner(), &pack(), as_of()));
+        // A hash, so the name never lands in a cassette file.
+        assert_eq!(base.len(), 64);
+        assert!(!base.contains("Alex"));
+
+        let mut renamed = owner();
+        renamed.name = "Sam Sample".into();
+        let mut aliased = owner();
+        aliased.aliases = vec!["A. Example".into()];
+        let mut other_pack = pack();
+        other_pack.id = "other".into();
+        let later = as_of().succ_opt().unwrap();
+        for changed in [
+            cassette_scope(&renamed, &pack(), as_of()),
+            cassette_scope(&aliased, &pack(), as_of()),
+            cassette_scope(&owner(), &other_pack, as_of()),
+            cassette_scope(&owner(), &pack(), later),
+        ] {
+            assert_ne!(changed, base);
+        }
+    }
+
+    #[test]
+    fn two_owners_with_one_first_request_record_and_replay_their_own_runs() {
+        use crate::provider::{CassetteKey, RecordingProvider};
+
+        // The owner name is never sent, so both owners' first turn is the same request.
+        // Each owner's model run goes its own way from there.
+        let alex = Setup::new();
+        let mut sam = Setup::new();
+        sam.owner.name = "Sam Sample".into();
+        let sam_plan = GOOD_PLAN.replace("Valid passport.", "Sam's passport.");
+        let alex_script = vec![
+            turn("", vec![search("call_a", r#""passport""#)]),
+            turn("", vec![propose("call_b", GOOD_PLAN)]),
+        ];
+        let sam_script = vec![turn("", vec![propose("call_c", &sam_plan)])];
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let alex_recorder =
+            RecordingProvider::new(Box::new(MockProvider::new(alex_script)), dir.path());
+        let alex_live = alex.run_with(&alex_recorder, &mut |_| ControlFlow::Continue(()));
+        let sam_recorder =
+            RecordingProvider::new(Box::new(MockProvider::new(sam_script)), dir.path());
+        let sam_live = sam.run_with(&sam_recorder, &mut |_| ControlFlow::Continue(()));
+        let (alex_live, sam_live) = (alex_live.unwrap(), sam_live.unwrap());
+        assert_eq!(sam_live.items[0].rationale, "Sam's passport.");
+        // Before scopes, Sam's first reply was skipped as "already there".
+        assert_eq!(alex_recorder.skipped(), 0);
+        assert_eq!(sam_recorder.skipped(), 0);
+
+        // Two of the three cassettes share an input hash and differ only by scope: the
+        // requests really were the same, and the scope alone keeps them apart.
+        let keys: Vec<CassetteKey> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| {
+                let text = std::fs::read_to_string(entry.unwrap().path()).unwrap();
+                serde_json::from_str(&text).unwrap()
+            })
+            .collect();
+        assert_eq!(keys.len(), 3);
+        let shared: Vec<&CassetteKey> = keys
+            .iter()
+            .filter(|key| {
+                keys.iter()
+                    .filter(|k| k.input_hash == key.input_hash)
+                    .count()
+                    == 2
+            })
+            .collect();
+        assert_eq!(shared.len(), 2);
+        assert_ne!(shared[0].scope, shared[1].scope);
+
+        for (setup, live) in [(&alex, &alex_live), (&sam, &sam_live)] {
+            let replay = ReplayProvider::new(dir.path());
+            let replayed = setup
+                .run_with(&replay, &mut |_| ControlFlow::Continue(()))
+                .unwrap();
+            assert_eq!(&replayed, live);
+            assert!(replay.misses().is_empty());
         }
     }
 

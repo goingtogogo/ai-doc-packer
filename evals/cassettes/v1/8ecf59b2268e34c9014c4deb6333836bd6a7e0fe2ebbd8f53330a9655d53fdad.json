@@ -1,0 +1,39 @@
+{
+  "model": "MiniMaxAI/MiniMax-M3.1-Flash",
+  "prompt_version": "plan-v1",
+  "input_hash": "f963df17ae7e78da0d5e97100f1e59bd08174cf1ca7771eb1b07915f67a58b55",
+  "scope": "7271d481b2e407fee4eee5d8790c2bcd43f4240e66a0be7d02edcfc68f4a6e59",
+  "response": {
+    "content": "I'll start by searching for candidate documents for each requirement.",
+    "tool_calls": [
+      {
+        "id": "call_b2af04cb7bd4477eb4b4d8b6",
+        "name": "search_index",
+        "arguments": "{\"doc_types\": [\"passport\"]}"
+      },
+      {
+        "id": "call_f96f33c2a9f147ffbaefb7f0",
+        "name": "search_index",
+        "arguments": "{\"doc_types\": [\"evisa\", \"brp\"]}"
+      },
+      {
+        "id": "call_b73b34e498f84310bb2bc4b3",
+        "name": "search_index",
+        "arguments": "{\"doc_types\": [\"p60\"]}"
+      },
+      {
+        "id": "call_fa571d070c38434685e46a36",
+        "name": "search_index",
+        "arguments": "{\"doc_types\": [\"payslip\"]}"
+      }
+    ],
+    "usage": {
+      "input_tokens": 1839,
+      "output_tokens": 155,
+      "estimated": false
+    },
+    "finish_reason": "tool_calls",
+    "latency_ms": 952,
+    "ttft_ms": 529
+  }
+}

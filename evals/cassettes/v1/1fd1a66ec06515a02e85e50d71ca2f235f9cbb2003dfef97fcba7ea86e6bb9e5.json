@@ -1,0 +1,44 @@
+{
+  "model": "MiniMaxAI/MiniMax-M3.1-Flash",
+  "prompt_version": "plan-v1",
+  "input_hash": "8494a0bc086f33bfb69bf15a58c5158f0bb8231815f57be16042a07642d6cd6b",
+  "scope": "be6fcf07a38e9f657331d48d29043a74be16b8f29254881c57d155e2854b3d5b",
+  "response": {
+    "content": "I'll start by searching for the relevant document types.",
+    "tool_calls": [
+      {
+        "id": "call_fbfc96c19267489790557d5c",
+        "name": "search_index",
+        "arguments": "{\"doc_types\": [\"passport\", \"driving_licence\"]}"
+      },
+      {
+        "id": "call_6d8e3fd241bc4c6bb397956c",
+        "name": "search_index",
+        "arguments": "{\"doc_types\": [\"right_to_rent\"]}"
+      },
+      {
+        "id": "call_c77a809df35b4d20967a0cbd",
+        "name": "search_index",
+        "arguments": "{\"doc_types\": [\"payslip\"]}"
+      },
+      {
+        "id": "call_e7573ac729804c1b9e1548af",
+        "name": "search_index",
+        "arguments": "{\"doc_types\": [\"bank_statement\", \"utility_bill\", \"council_tax_bill\"]}"
+      },
+      {
+        "id": "call_6b06ce56c07149d293cf2023",
+        "name": "search_index",
+        "arguments": "{\"doc_types\": [\"employment_letter\"]}"
+      }
+    ],
+    "usage": {
+      "input_tokens": 1828,
+      "output_tokens": 217,
+      "estimated": false
+    },
+    "finish_reason": "tool_calls",
+    "latency_ms": 862,
+    "ttft_ms": 424
+  }
+}

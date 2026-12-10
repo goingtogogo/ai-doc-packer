@@ -1,0 +1,34 @@
+{
+  "model": "MiniMaxAI/MiniMax-M3.1-Flash",
+  "prompt_version": "plan-v1",
+  "input_hash": "53dc5b30cec39907d033e694904fdf37229da9ccb6c2f5503ba7e3a8737cf793",
+  "scope": "7271d481b2e407fee4eee5d8790c2bcd43f4240e66a0be7d02edcfc68f4a6e59",
+  "response": {
+    "content": "",
+    "tool_calls": [
+      {
+        "id": "call_cf85a31bfdb943ac9faa2eb2",
+        "name": "search_index",
+        "arguments": "{\"doc_types\": [\"bank_statement\"]}"
+      },
+      {
+        "id": "call_615e43dec7044b72bccb1916",
+        "name": "search_index",
+        "arguments": "{\"doc_types\": [\"utility_bill\", \"council_tax_bill\"]}"
+      },
+      {
+        "id": "call_9799d0cb4f804fb5a659964e",
+        "name": "search_index",
+        "arguments": "{}"
+      }
+    ],
+    "usage": {
+      "input_tokens": 3467,
+      "output_tokens": 187,
+      "estimated": false
+    },
+    "finish_reason": "tool_calls",
+    "latency_ms": 2616,
+    "ttft_ms": 2385
+  }
+}

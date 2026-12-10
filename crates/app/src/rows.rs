@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use aidm_core::classify::Classification;
 use aidm_core::index::IndexedFile;
 use aidm_core::types::{DocType, DocumentFields};
+use chrono::NaiveDate;
 
 /// How sure the classifier was, as the colour of the dot in the list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,11 +30,14 @@ pub struct Row {
     pub name: String,
     /// "bank statement", or "—" when the file is not classified yet.
     pub doc_type: String,
-    /// `YYYY-MM-DD`, or "—" when there is no date to show.
+    /// "Dec 15, 2025", or "—" when there is no date to show.
     pub key_date: String,
+    /// "312 KB" or "1.4 MB": the size stored in the index.
+    pub size: String,
     pub confidence: Confidence,
-    /// The file's folder, with the home folder shown as `~`.
-    pub folder: String,
+    /// The file's folder, with the home folder shown as `~`. Not a column any more (the
+    /// tree shows it), but still searched, so "rent" finds everything in a rent folder.
+    folder: String,
     /// The full path, so a status line can count the files under one added folder.
     pub path: PathBuf,
     /// Name, type and folder in lower case, so filtering does not redo it on every key.
@@ -71,6 +75,7 @@ pub fn make_row(
         name,
         doc_type,
         key_date,
+        size: size_label(file.size),
         confidence,
         folder,
         path: file.path.clone(),
@@ -96,11 +101,31 @@ pub fn key_date(fields: &DocumentFields) -> Option<String> {
     } else {
         [fields.period_end, fields.issue_date, fields.expiry_date]
     };
-    preferred
-        .into_iter()
-        .flatten()
-        .next()
-        .map(|d| d.to_string())
+    preferred.into_iter().flatten().next().map(date_label)
+}
+
+/// "Dec 15, 2025": easier to read at a glance than 2025-12-15.
+pub fn date_label(date: NaiveDate) -> String {
+    date.format("%b %-d, %Y").to_string()
+}
+
+/// "312 KB", "1.4 MB", "2.0 GB". Uses 1000 per step, as Finder does, so the numbers match
+/// what the user sees there. KB is a whole number (a decimal adds nothing at that size);
+/// MB and GB keep one decimal place. A non-empty file never shows as "0 KB".
+pub fn size_label(bytes: u64) -> String {
+    const KB: f64 = 1000.0;
+    const MB: f64 = 1000.0 * KB;
+    const GB: f64 = 1000.0 * MB;
+    let b = bytes as f64;
+    // Thresholds are just below each unit, so 999,999 bytes shows as "1.0 MB", not "1000 KB".
+    if b < 999.5 * KB {
+        let kb = (b / KB).round().max(if bytes > 0 { 1.0 } else { 0.0 });
+        format!("{kb:.0} KB")
+    } else if b < 999.95 * MB {
+        format!("{:.1} MB", b / MB)
+    } else {
+        format!("{:.1} GB", b / GB)
+    }
 }
 
 pub fn confidence_of(confidence: f64) -> Confidence {
@@ -183,14 +208,13 @@ pub fn select_prev(current: Option<usize>, len: usize) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::NaiveDate;
     use std::path::PathBuf;
     use std::time::SystemTime;
 
     fn file(path: &str) -> IndexedFile {
         IndexedFile {
             path: PathBuf::from(path),
-            size: 1,
+            size: 312_000,
             mtime: SystemTime::UNIX_EPOCH,
             hash: "0".repeat(64),
         }
@@ -230,6 +254,7 @@ mod tests {
         assert_eq!(row.folder, "/Users/alex/Docs");
         assert_eq!(row.doc_type, "—");
         assert_eq!(row.key_date, "—");
+        assert_eq!(row.size, "312 KB");
         assert_eq!(row.confidence, Confidence::Unclassified);
     }
 
@@ -239,7 +264,7 @@ mod tests {
         f.period_end = date("2026-10-31");
         let row = make_row(&file("/d/statement.pdf"), Some(&classified(f)), None);
         assert_eq!(row.doc_type, "bank statement");
-        assert_eq!(row.key_date, "2026-10-31");
+        assert_eq!(row.key_date, "Oct 31, 2026");
         assert_eq!(row.confidence, Confidence::High);
     }
 
@@ -260,16 +285,36 @@ mod tests {
         let mut f = fields(DocType::Passport, 0.9);
         f.issue_date = date("2020-01-01");
         f.expiry_date = date("2030-01-01");
-        assert_eq!(key_date(&f).as_deref(), Some("2030-01-01"));
+        assert_eq!(key_date(&f).as_deref(), Some("Jan 1, 2030"));
     }
 
     #[test]
     fn statements_show_the_period_end_then_the_issue_date() {
         let mut f = fields(DocType::Payslip, 0.9);
         f.issue_date = date("2026-11-28");
-        assert_eq!(key_date(&f).as_deref(), Some("2026-11-28"));
+        assert_eq!(key_date(&f).as_deref(), Some("Nov 28, 2026"));
         f.period_end = date("2026-11-30");
-        assert_eq!(key_date(&f).as_deref(), Some("2026-11-30"));
+        assert_eq!(key_date(&f).as_deref(), Some("Nov 30, 2026"));
+    }
+
+    #[test]
+    fn dates_read_as_short_month_day_year() {
+        assert_eq!(date_label("2025-12-15".parse().unwrap()), "Dec 15, 2025");
+        assert_eq!(date_label("2026-03-05".parse().unwrap()), "Mar 5, 2026");
+    }
+
+    #[test]
+    fn sizes_use_kb_mb_or_gb() {
+        assert_eq!(size_label(0), "0 KB");
+        // A tiny file is still something, so it never reads as empty.
+        assert_eq!(size_label(120), "1 KB");
+        assert_eq!(size_label(312_000), "312 KB");
+        assert_eq!(size_label(312_499), "312 KB");
+        // Just under 1 MB rounds up to the next unit, not to "1000 KB".
+        assert_eq!(size_label(999_700), "1.0 MB");
+        assert_eq!(size_label(1_400_000), "1.4 MB");
+        assert_eq!(size_label(999_990_000), "1.0 GB");
+        assert_eq!(size_label(2_345_000_000), "2.3 GB");
     }
 
     #[test]

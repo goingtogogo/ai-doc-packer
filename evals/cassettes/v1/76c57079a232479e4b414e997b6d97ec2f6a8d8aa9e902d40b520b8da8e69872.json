@@ -1,0 +1,49 @@
+{
+  "model": "MiniMaxAI/MiniMax-M3.1-Flash",
+  "prompt_version": "plan-v1",
+  "input_hash": "d3c938f9298bc5ab17d2bd3fe0a11933e2e19643cb670ca0a292664eafd61028",
+  "scope": "aa4bd822b24ac6335cd6962085d236fe8da07a4622b5e01065d18657d560e990",
+  "response": {
+    "content": "",
+    "tool_calls": [
+      {
+        "id": "call_dd3366d9147647f7ae1e9503",
+        "name": "check_rules",
+        "arguments": "{\"doc_id\": \"d16\", \"requirement_id\": \"payslips\"}"
+      },
+      {
+        "id": "call_e2763979ac74496cbcb8bd91",
+        "name": "check_rules",
+        "arguments": "{\"doc_id\": \"d17\", \"requirement_id\": \"payslips\"}"
+      },
+      {
+        "id": "call_a7090146d3894b7baa0eb16f",
+        "name": "check_rules",
+        "arguments": "{\"doc_id\": \"d19\", \"requirement_id\": \"payslips\"}"
+      },
+      {
+        "id": "call_80bb664a1cc04384b4a89915",
+        "name": "check_rules",
+        "arguments": "{\"doc_id\": \"d4\", \"requirement_id\": \"bank_statements\"}"
+      },
+      {
+        "id": "call_4e713265fd4846c880d39ba2",
+        "name": "check_rules",
+        "arguments": "{\"doc_id\": \"d26\", \"requirement_id\": \"proof_of_address\"}"
+      },
+      {
+        "id": "call_ce6a61de6d7b4107b6f79566",
+        "name": "check_rules",
+        "arguments": "{\"doc_id\": \"d6\", \"requirement_id\": \"proof_of_address\"}"
+      }
+    ],
+    "usage": {
+      "input_tokens": 5492,
+      "output_tokens": 436,
+      "estimated": false
+    },
+    "finish_reason": "tool_calls",
+    "latency_ms": 1536,
+    "ttft_ms": 1117
+  }
+}
