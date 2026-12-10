@@ -1,0 +1,17 @@
+{
+  "model": "MiniMaxAI/MiniMax-M3.1-Flash",
+  "prompt_version": "classify-v1",
+  "input_hash": "0e2f534db9d024ff25a1816c4a7032b273cabac239b2846186656661ba5b2b78",
+  "response": {
+    "content": "{\"confidence\": 0.99, \"doc_type\": \"payslip\", \"evidence\": \"Title 'Payslip', pay period 1 October 2026 to 31 October 2026 with PAYE and National Insurance deductions\", \"expiry_date\": null, \"issue_date\": \"2026-10-28\", \"issuer\": \"Brightwater Widgets Ltd\", \"period_end\": \"2026-10-31\", \"period_start\": \"2026-10-01\", \"person_name\": \"Jordan Fixture\"}",
+    "tool_calls": [],
+    "usage": {
+      "input_tokens": 1157,
+      "output_tokens": 111,
+      "estimated": false
+    },
+    "finish_reason": "stop",
+    "latency_ms": 926,
+    "ttft_ms": 440
+  }
+}

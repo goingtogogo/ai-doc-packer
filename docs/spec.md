@@ -100,7 +100,7 @@ requirements:
     doc_types: [passport]
     count: 1
     optional: false  # true = slot may stay empty
-    rules: [not_expired, most_recent]
+    rules: [not_expired, most_recent, name_matches_owner]
   - id: proof_of_address
     label: Proof of address
     doc_types: [utility_bill, council_tax_bill]
@@ -213,9 +213,19 @@ index → extract → classify → (plan ⇄ tools) → verify → present → a
 6. **Present** — Plan card + short rationale per item.
 7. **Apply / undo** — copy into target, write `README.txt` checklist, append to operations log.
    Never overwrite; on name clash add suffix. Undo deletes only files the apply created (copies and
-   the generated `README.txt`) and only if their hash still matches the log.
+   the generated `README.txt`) and only if their hash still matches the log and the file is
+   the one the apply made (same device and inode). Undo keeps a copy whose source is gone or
+   changed, so it never removes the last copy of a document. A file it cannot delete is kept
+   and reported; the undo goes on. Kept files are reported with the reason (ADR 0004).
 
 ### Fallback chain
+The chain applies to classify and vision calls only. A plan turn (§7.4) is not retried and
+has no secondary model. A failed, cut-off, plan-less (no `propose_plan` call) or
+turn-limited planner run ends with a clear error, and the caller falls back to the
+rules-only picker (as in `aidm pack`) with a warning that the plan was not made by the
+model. A cancel or a replay miss ends the run with its own
+error and no fallback, not even the rules-only picker.
+
 Per call: primary model (`MiniMaxAI/MiniMax-M3.1-Flash`, timeout 20 s) → 1 retry with backoff →
 secondary model (`Qwen/Qwen3.8-27B`, thinking off) → **heuristic classifier** (filename +
 keyword rules, Rust, no network). Each hop is recorded in the trace as `fallback_level` 0–3.
@@ -252,7 +262,7 @@ Cargo workspace + a TS eval package + a small server.
 crates/
   core/     # library: index, extract, classify, packs, rules, planner, apply/undo,
             # providers, telemetry. No UI deps. All logic lives here.
-  cli/      # binary `aidm`: index | classify | pack | dupes  (all support --json)
+  cli/      # binary `aidm`: index | classify | pack | apply | undo | dupes (all support --json)
   app/      # GPUI + gpui-component desktop app; thin layer over core
   server/   # Axum + PostgreSQL: trace ingest + dashboard pages
 evals/      # TypeScript + Braintrust; calls `aidm ... --json`

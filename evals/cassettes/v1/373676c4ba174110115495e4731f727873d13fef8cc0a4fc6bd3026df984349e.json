@@ -1,0 +1,17 @@
+{
+  "model": "MiniMaxAI/MiniMax-M3.1-Flash",
+  "prompt_version": "classify-v1",
+  "input_hash": "fc3044c73fb610f9820fcec0185f78fe5ff1148944ca5a38812cefca7e3f2dc7",
+  "response": {
+    "content": "{\"confidence\": 0.98, \"doc_type\": \"employment_letter\", \"evidence\": \"\\\"Confirmation of employment\\\" letter from employer confirming role, salary and start date\", \"expiry_date\": null, \"issue_date\": \"2026-11-20\", \"issuer\": \"Brightwater Widgets Ltd (fictional)\", \"period_end\": null, \"period_start\": null, \"person_name\": \"Jordan Fixture\"}",
+    "tool_calls": [],
+    "usage": {
+      "input_tokens": 1137,
+      "output_tokens": 89,
+      "estimated": false
+    },
+    "finish_reason": "stop",
+    "latency_ms": 1191,
+    "ttft_ms": 509
+  }
+}

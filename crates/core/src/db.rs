@@ -19,12 +19,14 @@ use crate::classify::Classification;
 use crate::extract::Page;
 use crate::index::{self, IndexedFile, ScanError};
 use crate::provider::ErrorKind;
+use crate::rules::Outcome;
 use crate::telemetry::{Step, TraceRecord, is_uuid};
 use crate::types::{DocType, DocumentFields};
+use crate::verify::{ItemStatus, VerifiedItem, VerifiedPlan, Warning};
 
 /// Schema changes, applied in order. The database's `user_version` counts how many have
 /// run, so opening an older database brings it up to date. Only ever append to this list.
-const MIGRATIONS: [&str; 5] = [
+const MIGRATIONS: [&str; 7] = [
     // 1. mtime_ns: nanoseconds since the Unix epoch, so an unchanged file compares equal
     // exactly. indexed_at: seconds since the Unix epoch.
     "CREATE TABLE files (
@@ -116,6 +118,60 @@ const MIGRATIONS: [&str; 5] = [
         prompt_version TEXT,
         created_at     INTEGER NOT NULL
     );",
+    // 6. The operations log (spec §7.7, ADR 0004): one `operations` row per apply, and one
+    // `operation_files` row per file that apply created (copies and the README), with the
+    // hash of the bytes it wrote. Undo deletes a file only if its hash still matches.
+    // dev and ino name the file itself (device and inode), so undo can tell our file from
+    // one with the same bytes written at the same path later; stored as the bits of the
+    // u64, since SQLite integers are signed. source_path is NULL for the README. state is `created` (still there, as far as we
+    // know), `removed` (undo deleted it) or `missing` (undo found it already gone); a file
+    // undo kept because it changed stays `created`, so a later undo looks at it again.
+    // Paths stay in this local database only, like `files`. created_at: seconds since the
+    // Unix epoch.
+    "CREATE TABLE operations (
+        id         INTEGER PRIMARY KEY,
+        kind       TEXT NOT NULL,
+        target_dir TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+    );
+    CREATE TABLE operation_files (
+        operation_id INTEGER NOT NULL REFERENCES operations (id),
+        path         TEXT NOT NULL,
+        source_path  TEXT,
+        hash         TEXT NOT NULL,
+        dev          INTEGER NOT NULL,
+        ino          INTEGER NOT NULL,
+        state        TEXT NOT NULL,
+        PRIMARY KEY (operation_id, path)
+    );
+    CREATE INDEX operation_files_by_path ON operation_files (path);",
+    // 7. Saved plans (spec §7.5, §8): one `plans` row per verified plan, and one
+    // `plan_items` row per requirement of the pack, in the pack's order (position from 1).
+    // as_of is the ISO date every rule was judged on. status is `ok`, `missing` or
+    // `problem` (no CHECK, as for traces: the Rust enum decides). hashes is a JSON array
+    // of the proposed files' BLAKE3 hashes, never paths. rationale is the model's reason,
+    // NULL when the plan had no item for the requirement; it is model output, so it may
+    // hold names, dates or document text. warnings is a JSON array of
+    // `{check, outcome, reason, file}`, file being the place in hashes (from 1) or null
+    // for a check on the whole set; reasons may hold document dates. Both stay in this
+    // local database only, like `classifications`, and are never copied into a trace or
+    // into eval output. created_at: seconds since the Unix epoch.
+    "CREATE TABLE plans (
+        id         INTEGER PRIMARY KEY,
+        pack_id    TEXT NOT NULL,
+        as_of      TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+    );
+    CREATE TABLE plan_items (
+        plan_id        INTEGER NOT NULL REFERENCES plans (id),
+        position       INTEGER NOT NULL CHECK (position >= 1),
+        requirement_id TEXT NOT NULL,
+        status         TEXT NOT NULL,
+        hashes         TEXT NOT NULL,
+        rationale      TEXT,
+        warnings       TEXT NOT NULL,
+        PRIMARY KEY (plan_id, position)
+    );",
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -141,6 +197,38 @@ pub enum DbError {
     /// a malformed date). Names the column only, never the value.
     #[error("stored classification has an unreadable {column}")]
     BadClassification { column: &'static str },
+    /// An `operation_files` row holds a `state` this version does not know.
+    #[error("operations log has an unknown file state")]
+    UnknownOperationState,
+    /// A saved plan item holds a value this version cannot read (an unknown status or
+    /// outcome, malformed JSON or date). Names the column only, never the value.
+    #[error("saved plan has an unreadable {column}")]
+    BadPlan { column: &'static str },
+    /// The caller's progress callback asked to stop. The run's transaction was rolled
+    /// back, so the index is exactly as it was before the run.
+    #[error("re-index stopped before it finished")]
+    Stopped,
+}
+
+/// How far a re-index has got, passed to the callback of
+/// [`IndexDb::reindex_with_progress`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReindexProgress {
+    /// True while the folders are still being listed. `total` then counts the files found
+    /// so far and `done` is 0.
+    pub walking: bool,
+    /// Files dealt with so far (unchanged, hashed or failed to read).
+    pub done: usize,
+    /// Supported files the walk found under all roots.
+    pub total: usize,
+}
+
+/// What the progress callback wants the re-index to do next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReindexStep {
+    Continue,
+    /// Stop now and roll back: nothing from this run is stored.
+    Stop,
 }
 
 /// The stored traces, for the debug panel (spec §9).
@@ -205,6 +293,22 @@ impl IndexDb {
     /// folders the user added: rows outside them are removed, so `reindex(&[])` empties
     /// the table.
     pub fn reindex<P: AsRef<Path>>(&mut self, roots: &[P]) -> Result<ReindexReport, DbError> {
+        self.reindex_with_progress(roots, |_| ReindexStep::Continue)
+    }
+
+    /// [`Self::reindex`], reporting progress to `on_progress` so a UI can show it and stop
+    /// the run.
+    ///
+    /// `on_progress` is called for each entry the walk visits (`walking` true), once after
+    /// the walk (`done` 0, so the caller learns the total) and then after each file. If it returns [`ReindexStep::Stop`], the run's
+    /// transaction is rolled back and the call returns [`DbError::Stopped`]: the index is
+    /// left exactly as it was. Hashing is the slow part, so stopping between files keeps
+    /// the wait after a stop short.
+    pub fn reindex_with_progress<P: AsRef<Path>>(
+        &mut self,
+        roots: &[P],
+        mut on_progress: impl FnMut(ReindexProgress) -> ReindexStep,
+    ) -> Result<ReindexReport, DbError> {
         for root in roots {
             let root = root.as_ref();
             if !root.is_absolute() {
@@ -214,7 +318,19 @@ impl IndexDb {
             }
         }
 
-        let walked = index::walk(roots);
+        // Listing a large tree takes a while too, so Stop is checked during the walk as
+        // well. Nothing has been written yet, so there is nothing to roll back.
+        let walked = index::walk_until(roots, |found| {
+            let progress = ReindexProgress {
+                walking: true,
+                done: 0,
+                total: found,
+            };
+            on_progress(progress) == ReindexStep::Stop
+        });
+        let Some(walked) = walked else {
+            return Err(DbError::Stopped);
+        };
         let now = SystemTime::now();
         let indexed_at = unix_seconds(now);
 
@@ -257,8 +373,25 @@ impl IndexDb {
             }
         }
 
+        // Dropping `tx` without commit rolls it back, so each early `return` below undoes
+        // the whole run, the `reindex_runs` marker included.
+        let mut progress = ReindexProgress {
+            walking: false,
+            done: 0,
+            total: walked.files.len(),
+        };
+        if on_progress(progress) == ReindexStep::Stop {
+            return Err(DbError::Stopped);
+        }
+
         let mut seen: HashSet<String> = HashSet::new();
         for found in walked.files {
+            // The body below has several `continue`s (unchanged, unreadable, seen twice), so
+            // the previous file is reported here at the top, and the last one after the loop.
+            if progress.done > 0 && on_progress(progress) == ReindexStep::Stop {
+                return Err(DbError::Stopped);
+            }
+            progress.done += 1;
             let Some(path_text) = found.path.to_str() else {
                 report.errors.push(ScanError::NotUtf8 { path: found.path });
                 continue;
@@ -321,6 +454,11 @@ impl IndexDb {
             } else {
                 report.added += 1;
             }
+        }
+
+        // Report the last file (the loop reports each one when the next starts).
+        if progress.done > 0 && on_progress(progress) == ReindexStep::Stop {
+            return Err(DbError::Stopped);
         }
 
         // Paths we could not read this time. Rows at or under them are kept: we cannot
@@ -727,6 +865,297 @@ fn check_trace_id(field: &'static str, id: Option<&str>) -> Result<(), DbError> 
     }
 }
 
+/// Where a file an apply created stands, as the operations log records it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoggedFileState {
+    /// Created by the apply and not yet removed by an undo.
+    Created,
+    /// Deleted by an undo.
+    Removed,
+    /// An undo found it already gone (the user deleted or moved it).
+    Missing,
+}
+
+impl LoggedFileState {
+    fn as_str(self) -> &'static str {
+        match self {
+            LoggedFileState::Created => "created",
+            LoggedFileState::Removed => "removed",
+            LoggedFileState::Missing => "missing",
+        }
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        match text {
+            "created" => Some(LoggedFileState::Created),
+            "removed" => Some(LoggedFileState::Removed),
+            "missing" => Some(LoggedFileState::Missing),
+            _ => None,
+        }
+    }
+}
+
+/// One file an apply created, as logged in `operation_files`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoggedFile {
+    pub path: PathBuf,
+    /// The file it was copied from; `None` for the generated `README.txt`.
+    pub source: Option<PathBuf>,
+    /// BLAKE3 hex digest of the bytes the apply wrote.
+    pub hash: String,
+    /// The device and inode of the file the apply created (0 where the OS has none).
+    pub dev: u64,
+    pub ino: u64,
+    pub state: LoggedFileState,
+}
+
+/// The operations log (spec §7.7). Only the apply module writes it; paths are passed as
+/// text because the caller has already refused paths that are not UTF-8.
+impl IndexDb {
+    /// Start a new apply into `target_dir` and return its operation id.
+    pub(crate) fn start_apply(&self, target_dir: &str) -> Result<i64, DbError> {
+        self.conn.execute(
+            "INSERT INTO operations (kind, target_dir, created_at) VALUES ('apply', ?1, ?2)",
+            params![target_dir, unix_seconds(SystemTime::now())],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Log one file the apply has just created. Called right after each file is written,
+    /// so a run that fails part-way still leaves every file it made undoable.
+    pub(crate) fn log_created_file(
+        &self,
+        operation_id: i64,
+        path: &str,
+        source: Option<&str>,
+        hash: &str,
+        (dev, ino): (u64, u64),
+    ) -> Result<(), DbError> {
+        self.conn.execute(
+            "INSERT INTO operation_files (operation_id, path, source_path, hash, dev, ino,
+                                          state)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                operation_id,
+                path,
+                source,
+                hash,
+                // Bit casts, read back with `as u64`: only equality matters.
+                dev as i64,
+                ino as i64,
+                LoggedFileState::Created.as_str()
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// The files operation `operation_id` created, in the order it made them, or `None`
+    /// if there is no such operation.
+    pub fn operation_files(&self, operation_id: i64) -> Result<Option<Vec<LoggedFile>>, DbError> {
+        let exists = self
+            .conn
+            .query_row(
+                "SELECT 1 FROM operations WHERE id = ?1",
+                params![operation_id],
+                |_| Ok(()),
+            )
+            .optional()?;
+        if exists.is_none() {
+            return Ok(None);
+        }
+
+        let mut stmt = self.conn.prepare(
+            "SELECT path, source_path, hash, dev, ino, state FROM operation_files
+             WHERE operation_id = ?1 ORDER BY rowid",
+        )?;
+        let rows = stmt.query_map(params![operation_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, i64>(3)?,
+                row.get::<_, i64>(4)?,
+                row.get::<_, String>(5)?,
+            ))
+        })?;
+        let mut files = Vec::new();
+        for row in rows {
+            let (path, source, hash, dev, ino, state) = row?;
+            let state = LoggedFileState::parse(&state).ok_or(DbError::UnknownOperationState)?;
+            files.push(LoggedFile {
+                path: PathBuf::from(path),
+                source: source.map(PathBuf::from),
+                hash,
+                dev: dev as u64,
+                ino: ino as u64,
+                state,
+            });
+        }
+        Ok(Some(files))
+    }
+
+    /// Record what an undo did with one logged file.
+    pub(crate) fn set_file_state(
+        &self,
+        operation_id: i64,
+        path: &str,
+        state: LoggedFileState,
+    ) -> Result<(), DbError> {
+        self.conn.execute(
+            "UPDATE operation_files SET state = ?3 WHERE operation_id = ?1 AND path = ?2",
+            params![operation_id, path, state.as_str()],
+        )?;
+        Ok(())
+    }
+
+    /// True if an apply after `operation_id` also created `path` and has not had it
+    /// removed: the file there now belongs to that later apply, so an undo of the earlier
+    /// one must leave it alone, even if the bytes match.
+    pub(crate) fn path_owned_by_later_apply(
+        &self,
+        operation_id: i64,
+        path: &str,
+    ) -> Result<bool, DbError> {
+        let found = self
+            .conn
+            .query_row(
+                "SELECT 1 FROM operation_files
+                 WHERE path = ?1 AND operation_id > ?2 AND state = ?3 LIMIT 1",
+                params![path, operation_id, LoggedFileState::Created.as_str()],
+                |_| Ok(()),
+            )
+            .optional()?;
+        Ok(found.is_some())
+    }
+}
+
+/// Saved plans (spec §7.5): a verified plan, kept so the Plan card can be shown again
+/// and applied later without asking the model again.
+impl IndexDb {
+    /// Store a verified plan and return its id. One transaction, so a plan is never
+    /// stored without some of its items.
+    pub fn save_plan(&mut self, plan: &VerifiedPlan) -> Result<i64, DbError> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "INSERT INTO plans (pack_id, as_of, created_at) VALUES (?1, ?2, ?3)",
+            params![
+                plan.pack_id,
+                plan.as_of.to_string(),
+                unix_seconds(SystemTime::now())
+            ],
+        )?;
+        let plan_id = tx.last_insert_rowid();
+        for (i, item) in plan.items.iter().enumerate() {
+            let warnings: Vec<_> = item
+                .warnings
+                .iter()
+                .map(|w| {
+                    serde_json::json!({
+                        "check": w.check,
+                        "outcome": w.outcome.name(),
+                        "reason": w.reason,
+                        "file": w.file,
+                    })
+                })
+                .collect();
+            tx.execute(
+                "INSERT INTO plan_items (plan_id, position, requirement_id, status, hashes,
+                                         rationale, warnings)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    plan_id,
+                    (i + 1) as i64,
+                    item.requirement_id,
+                    item.status.as_str(),
+                    serde_json::json!(item.hashes).to_string(),
+                    item.rationale,
+                    serde_json::Value::Array(warnings).to_string(),
+                ],
+            )?;
+        }
+        tx.commit()?;
+        Ok(plan_id)
+    }
+
+    /// The saved plan with `plan_id`, items in the pack's order, or `None` if there is
+    /// no such plan.
+    pub fn saved_plan(&self, plan_id: i64) -> Result<Option<VerifiedPlan>, DbError> {
+        let header = self
+            .conn
+            .query_row(
+                "SELECT pack_id, as_of FROM plans WHERE id = ?1",
+                params![plan_id],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            )
+            .optional()?;
+        let Some((pack_id, as_of)) = header else {
+            return Ok(None);
+        };
+        let as_of = as_of
+            .parse::<NaiveDate>()
+            .map_err(|_| DbError::BadPlan { column: "as_of" })?;
+
+        let mut stmt = self.conn.prepare(
+            "SELECT requirement_id, status, hashes, rationale, warnings FROM plan_items
+             WHERE plan_id = ?1 ORDER BY position",
+        )?;
+        let rows = stmt.query_map(params![plan_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, Option<String>>(3)?,
+                row.get::<_, String>(4)?,
+            ))
+        })?;
+        let mut items = Vec::new();
+        for row in rows {
+            let (requirement_id, status, hashes, rationale, warnings) = row?;
+            let status = ItemStatus::parse(&status).ok_or(DbError::BadPlan { column: "status" })?;
+            let hashes: Vec<String> =
+                serde_json::from_str(&hashes).map_err(|_| DbError::BadPlan { column: "hashes" })?;
+            items.push(VerifiedItem {
+                requirement_id,
+                status,
+                hashes,
+                rationale,
+                warnings: warnings_from_db(&warnings)?,
+            });
+        }
+        Ok(Some(VerifiedPlan {
+            pack_id,
+            as_of,
+            items,
+        }))
+    }
+}
+
+/// A stored warning, as `save_plan` writes it.
+#[derive(serde::Deserialize)]
+struct StoredWarning {
+    check: String,
+    outcome: String,
+    reason: String,
+    file: Option<usize>,
+}
+
+/// Reads the `warnings` JSON of a plan item back.
+fn warnings_from_db(text: &str) -> Result<Vec<Warning>, DbError> {
+    let stored: Vec<StoredWarning> =
+        serde_json::from_str(text).map_err(|_| DbError::BadPlan { column: "warnings" })?;
+    let mut warnings = Vec::new();
+    for w in stored {
+        let outcome = Outcome::parse(&w.outcome).ok_or(DbError::BadPlan { column: "warnings" })?;
+        warnings.push(Warning {
+            check: w.check,
+            outcome,
+            reason: w.reason,
+            file: w.file,
+        });
+    }
+    Ok(warnings)
+}
+
 /// Reads an ISO date column back; a malformed one is an error naming the column.
 fn date_from_db(column: &'static str, text: Option<String>) -> Result<Option<NaiveDate>, DbError> {
     match text {
@@ -852,6 +1281,154 @@ mod tests {
         let db = IndexDb::open(&db_path).unwrap();
         assert_eq!(user_version(&db), MIGRATIONS.len() as i64);
         assert_eq!(db.files().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn progress_reports_the_total_then_each_file() {
+        let dir = TempDir::new().unwrap();
+        write(dir.path(), "a.pdf", b"a");
+        write(dir.path(), "b.pdf", b"b");
+        write(dir.path(), "c.png", b"c");
+        let mut db = IndexDb::open_in_memory().unwrap();
+
+        let mut seen = Vec::new();
+        let report = db
+            .reindex_with_progress(&[dir.path()], |p| {
+                if !p.walking {
+                    seen.push((p.done, p.total));
+                }
+                ReindexStep::Continue
+            })
+            .unwrap();
+
+        assert_eq!(seen, vec![(0, 3), (1, 3), (2, 3), (3, 3)]);
+        assert_eq!(report.added, 3);
+        assert_eq!(db.files().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn progress_on_an_empty_root_reports_zero_once() {
+        let dir = TempDir::new().unwrap();
+        let mut db = IndexDb::open_in_memory().unwrap();
+
+        let mut seen = Vec::new();
+        db.reindex_with_progress(&[dir.path()], |p| {
+            if !p.walking {
+                seen.push((p.done, p.total));
+            }
+            ReindexStep::Continue
+        })
+        .unwrap();
+
+        assert_eq!(seen, vec![(0, 0)]);
+    }
+
+    #[test]
+    fn stop_rolls_back_the_whole_run() {
+        let dir = TempDir::new().unwrap();
+        let old = write(dir.path(), "old.pdf", b"old");
+        let mut db = IndexDb::open_in_memory().unwrap();
+        db.reindex(&[dir.path()]).unwrap();
+        let before = db.files().unwrap();
+
+        // A second run that would add two files, change one and remove one.
+        fs::write(&old, b"changed").unwrap();
+        write(dir.path(), "new1.pdf", b"1");
+        write(dir.path(), "new2.pdf", b"2");
+        let other = TempDir::new().unwrap();
+
+        let result = db.reindex_with_progress(&[dir.path(), other.path()], |p| {
+            // Stop after the first file was stored inside the transaction.
+            if p.done == 1 {
+                ReindexStep::Stop
+            } else {
+                ReindexStep::Continue
+            }
+        });
+
+        assert!(matches!(result, Err(DbError::Stopped)));
+        assert_eq!(db.files().unwrap(), before);
+        assert!(db.stale_files().unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_walk_reports_files_found_so_far() {
+        let dir = TempDir::new().unwrap();
+        write(dir.path(), "a.pdf", b"a");
+        write(dir.path(), "b.pdf", b"b");
+        let mut db = IndexDb::open_in_memory().unwrap();
+
+        let mut found = Vec::new();
+        db.reindex_with_progress(&[dir.path()], |p| {
+            if p.walking {
+                assert_eq!(p.done, 0);
+                found.push(p.total);
+            }
+            ReindexStep::Continue
+        })
+        .unwrap();
+
+        // Never goes down, and reaches 1 before the walk sees the second file.
+        assert!(found.windows(2).all(|w| w[0] <= w[1]));
+        assert!(found.contains(&1));
+    }
+
+    #[test]
+    fn stop_during_the_walk_leaves_the_index_untouched() {
+        let dir = TempDir::new().unwrap();
+        write(dir.path(), "a.pdf", b"a");
+        let mut db = IndexDb::open_in_memory().unwrap();
+        db.reindex(&[dir.path()]).unwrap();
+        let before = db.files().unwrap();
+        write(dir.path(), "b.pdf", b"b");
+
+        let mut hashing_started = false;
+        let result = db.reindex_with_progress(&[dir.path()], |p| {
+            if p.walking {
+                ReindexStep::Stop
+            } else {
+                hashing_started = true;
+                ReindexStep::Continue
+            }
+        });
+
+        assert!(matches!(result, Err(DbError::Stopped)));
+        assert!(!hashing_started);
+        assert_eq!(db.files().unwrap(), before);
+    }
+
+    #[test]
+    fn stop_before_any_file_leaves_the_index_untouched() {
+        let dir = TempDir::new().unwrap();
+        write(dir.path(), "a.pdf", b"a");
+        let mut db = IndexDb::open_in_memory().unwrap();
+        db.reindex(&[dir.path()]).unwrap();
+        let before = db.files().unwrap();
+
+        // Stopping a run over no roots would otherwise empty the table.
+        let empty: [&Path; 0] = [];
+        let result = db.reindex_with_progress(&empty, |_| ReindexStep::Stop);
+
+        assert!(matches!(result, Err(DbError::Stopped)));
+        assert_eq!(db.files().unwrap(), before);
+    }
+
+    #[test]
+    fn plain_reindex_matches_reindex_with_progress() {
+        let dir = TempDir::new().unwrap();
+        write(dir.path(), "a.pdf", b"a");
+        write(dir.path(), "sub/b.jpg", b"b");
+
+        let mut plain = IndexDb::open_in_memory().unwrap();
+        let plain_report = plain.reindex(&[dir.path()]).unwrap();
+        let mut with_progress = IndexDb::open_in_memory().unwrap();
+        let progress_report = with_progress
+            .reindex_with_progress(&[dir.path()], |_| ReindexStep::Continue)
+            .unwrap();
+
+        assert_eq!(plain.files().unwrap(), with_progress.files().unwrap());
+        assert_eq!(plain_report.added, progress_report.added);
+        assert_eq!(plain_report.added, 2);
     }
 
     #[test]
@@ -1401,6 +1978,203 @@ mod tests {
             Some(vec![Page::Text("kept".into())])
         );
         assert_eq!(db.classification("h").unwrap(), None);
+    }
+
+    #[test]
+    fn migrating_a_version_5_database_keeps_classifications_and_adds_the_operations_log() {
+        let (_db_dir, db_path) = temp_db();
+        let conn = Connection::open(&db_path).unwrap();
+        for sql in &MIGRATIONS[..5] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 5).unwrap();
+        conn.execute(
+            "INSERT INTO classifications (hash, doc_type, confidence, fallback_level, model,
+                                          created_at)
+             VALUES ('h', 'p60', 0.5, 3, 'heuristic', 0)",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+
+        let db = IndexDb::open(&db_path).unwrap();
+
+        assert_eq!(user_version(&db), MIGRATIONS.len() as i64);
+        assert!(db.classification("h").unwrap().is_some());
+        assert_eq!(db.operation_files(1).unwrap(), None);
+    }
+
+    #[test]
+    fn migrating_a_version_6_database_keeps_the_operations_log_and_adds_plans() {
+        let (_db_dir, db_path) = temp_db();
+        let conn = Connection::open(&db_path).unwrap();
+        for sql in &MIGRATIONS[..6] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 6).unwrap();
+        conn.execute(
+            "INSERT INTO operations (kind, target_dir, created_at) VALUES ('apply', '/out', 0)",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+
+        let db = IndexDb::open(&db_path).unwrap();
+
+        assert_eq!(user_version(&db), MIGRATIONS.len() as i64);
+        assert_eq!(db.operation_files(1).unwrap(), Some(Vec::new()));
+        assert_eq!(db.saved_plan(1).unwrap(), None);
+    }
+
+    fn verified_plan() -> VerifiedPlan {
+        VerifiedPlan {
+            pack_id: "uk-visa".into(),
+            as_of: NaiveDate::from_ymd_opt(2026, 4, 10).unwrap(),
+            items: vec![
+                VerifiedItem {
+                    requirement_id: "passport".into(),
+                    status: ItemStatus::Problem,
+                    hashes: vec!["h1".into()],
+                    rationale: Some("Valid passport.".into()),
+                    warnings: vec![Warning {
+                        check: "not_expired".into(),
+                        outcome: Outcome::Fail,
+                        reason: "expired 2026-03-01, before the as-of date 2026-04-10".into(),
+                        file: Some(1),
+                    }],
+                },
+                VerifiedItem {
+                    requirement_id: "payslips".into(),
+                    status: ItemStatus::Missing,
+                    hashes: Vec::new(),
+                    rationale: None,
+                    warnings: vec![Warning {
+                        check: "count".into(),
+                        outcome: Outcome::Fail,
+                        reason: "0 usable file(s), needs at least 3".into(),
+                        file: None,
+                    }],
+                },
+                VerifiedItem {
+                    requirement_id: "p60".into(),
+                    status: ItemStatus::Ok,
+                    hashes: vec!["h2".into(), "h3".into()],
+                    rationale: Some("Latest tax year.".into()),
+                    warnings: vec![Warning {
+                        check: "name_matches_owner".into(),
+                        outcome: Outcome::Unknown,
+                        reason: "no name found".into(),
+                        file: Some(2),
+                    }],
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn a_saved_plan_reads_back_as_it_was_stored() {
+        let mut db = IndexDb::open_in_memory().unwrap();
+        let plan = verified_plan();
+
+        let first = db.save_plan(&plan).unwrap();
+        let second = db.save_plan(&plan).unwrap();
+
+        assert_ne!(first, second);
+        assert_eq!(db.saved_plan(first).unwrap(), Some(plan.clone()));
+        assert_eq!(db.saved_plan(second).unwrap(), Some(plan));
+        assert_eq!(db.saved_plan(second + 1).unwrap(), None);
+    }
+
+    #[test]
+    fn a_saved_plan_item_with_an_unknown_status_is_an_error_naming_the_column() {
+        let mut db = IndexDb::open_in_memory().unwrap();
+        let id = db.save_plan(&verified_plan()).unwrap();
+        db.conn
+            .execute(
+                "UPDATE plan_items SET status = 'done' WHERE position = 1",
+                [],
+            )
+            .unwrap();
+
+        let error = db.saved_plan(id).unwrap_err();
+
+        assert!(matches!(error, DbError::BadPlan { column: "status" }));
+    }
+
+    #[test]
+    fn a_saved_plan_with_unreadable_warnings_is_an_error_naming_the_column() {
+        let mut db = IndexDb::open_in_memory().unwrap();
+        let id = db.save_plan(&verified_plan()).unwrap();
+        db.conn
+            .execute(
+                "UPDATE plan_items SET warnings = '[{\"check\": \"count\", \"outcome\": \"maybe\", \"reason\": \"\", \"file\": null}]'",
+                [],
+            )
+            .unwrap();
+
+        let error = db.saved_plan(id).unwrap_err();
+
+        assert!(matches!(error, DbError::BadPlan { column: "warnings" }));
+    }
+
+    #[test]
+    fn the_operations_log_keeps_files_in_order_with_their_state() {
+        let db = IndexDb::open_in_memory().unwrap();
+        let op = db.start_apply("/out").unwrap();
+        db.log_created_file(
+            op,
+            "/out/01-a.pdf",
+            Some("/docs/a.pdf"),
+            "h1",
+            (1, u64::MAX),
+        )
+        .unwrap();
+        db.log_created_file(op, "/out/README.txt", None, "h2", (1, 2))
+            .unwrap();
+        db.set_file_state(op, "/out/README.txt", LoggedFileState::Removed)
+            .unwrap();
+
+        let files = db.operation_files(op).unwrap().unwrap();
+
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[0].path, PathBuf::from("/out/01-a.pdf"));
+        assert_eq!(files[0].source, Some(PathBuf::from("/docs/a.pdf")));
+        assert_eq!(files[0].state, LoggedFileState::Created);
+        // A u64 above i64::MAX survives the signed column.
+        assert_eq!(files[0].ino, u64::MAX);
+        assert_eq!(files[1].source, None);
+        assert_eq!(files[1].state, LoggedFileState::Removed);
+    }
+
+    #[test]
+    fn a_path_is_owned_by_a_later_apply_only_while_that_apply_keeps_it() {
+        let db = IndexDb::open_in_memory().unwrap();
+        let first = db.start_apply("/out").unwrap();
+        db.log_created_file(first, "/out/01-a.pdf", None, "h", (1, 2))
+            .unwrap();
+        assert!(
+            !db.path_owned_by_later_apply(first, "/out/01-a.pdf")
+                .unwrap()
+        );
+
+        let second = db.start_apply("/out").unwrap();
+        db.log_created_file(second, "/out/01-a.pdf", None, "h", (1, 2))
+            .unwrap();
+        assert!(
+            db.path_owned_by_later_apply(first, "/out/01-a.pdf")
+                .unwrap()
+        );
+        assert!(
+            !db.path_owned_by_later_apply(second, "/out/01-a.pdf")
+                .unwrap()
+        );
+
+        db.set_file_state(second, "/out/01-a.pdf", LoggedFileState::Removed)
+            .unwrap();
+        assert!(
+            !db.path_owned_by_later_apply(first, "/out/01-a.pdf")
+                .unwrap()
+        );
     }
 
     fn sample_classification(level: u8) -> Classification {

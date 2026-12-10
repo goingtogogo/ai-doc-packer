@@ -659,7 +659,7 @@ requirements:
                     &[Passport],
                     1,
                     false,
-                    &[Rule::NotExpired, Rule::MostRecent],
+                    &[Rule::NotExpired, Rule::MostRecent, Rule::NameMatchesOwner],
                 ),
                 req(
                     "right_to_work",
@@ -667,7 +667,7 @@ requirements:
                     &[Evisa, Brp],
                     1,
                     false,
-                    &[Rule::NotExpired, Rule::MostRecent],
+                    &[Rule::NotExpired, Rule::MostRecent, Rule::NameMatchesOwner],
                 ),
                 req(
                     "p60",
@@ -675,7 +675,7 @@ requirements:
                     &[P60],
                     1,
                     false,
-                    &[Rule::LatestTaxYear],
+                    &[Rule::LatestTaxYear, Rule::NameMatchesOwner],
                 ),
                 req(
                     "payslips",
@@ -683,7 +683,11 @@ requirements:
                     &[Payslip],
                     3,
                     false,
-                    &[Rule::CoversLastMonths(3), Rule::ConsecutiveMonths],
+                    &[
+                        Rule::CoversLastMonths(3),
+                        Rule::ConsecutiveMonths,
+                        Rule::NameMatchesOwner,
+                    ],
                 ),
                 req(
                     "bank_statements",
@@ -691,7 +695,7 @@ requirements:
                     &[BankStatement],
                     1,
                     false,
-                    &[Rule::CoversLastMonths(3)],
+                    &[Rule::CoversLastMonths(3), Rule::NameMatchesOwner],
                 ),
                 req(
                     "proof_of_address",
@@ -719,7 +723,7 @@ requirements:
                     &[Passport, DrivingLicence],
                     1,
                     false,
-                    &[Rule::NotExpired, Rule::MostRecent],
+                    &[Rule::NotExpired, Rule::MostRecent, Rule::NameMatchesOwner],
                 ),
                 req(
                     "right_to_rent",
@@ -727,7 +731,7 @@ requirements:
                     &[RightToRent],
                     1,
                     false,
-                    &[Rule::NotExpired, Rule::MostRecent],
+                    &[Rule::NotExpired, Rule::MostRecent, Rule::NameMatchesOwner],
                 ),
                 req(
                     "payslips",
@@ -735,7 +739,7 @@ requirements:
                     &[Payslip],
                     3,
                     false,
-                    &[Rule::CoversLastMonths(3)],
+                    &[Rule::CoversLastMonths(3), Rule::NameMatchesOwner],
                 ),
                 req(
                     "employment_letter",
@@ -743,7 +747,7 @@ requirements:
                     &[EmploymentLetter],
                     1,
                     true,
-                    &[Rule::MostRecent],
+                    &[Rule::MostRecent, Rule::NameMatchesOwner],
                 ),
                 req(
                     "bank_statements",
@@ -751,7 +755,7 @@ requirements:
                     &[BankStatement],
                     1,
                     false,
-                    &[Rule::CoversLastMonths(3)],
+                    &[Rule::CoversLastMonths(3), Rule::NameMatchesOwner],
                 ),
                 req(
                     "proof_of_address",
@@ -759,7 +763,7 @@ requirements:
                     &[UtilityBill, CouncilTaxBill],
                     1,
                     false,
-                    &[Rule::MaxAgeDays(90)],
+                    &[Rule::MaxAgeDays(90), Rule::NameMatchesOwner],
                 ),
             ],
         };

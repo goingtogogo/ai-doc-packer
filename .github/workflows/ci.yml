@@ -68,3 +68,45 @@ jobs:
 
       - name: Test
         run: npm test
+
+  # Runs the eval suites on the committed cassettes (spec §10): no live provider and no
+  # Braintrust key, so it costs nothing. A replay miss fails the job. No path filter, for
+  # the same reason as above. Results go to a temp folder: only the owner commits results.
+  evals:
+    name: Evals (typecheck, test, replay)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install toolchain
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+
+      # The harness runs target/debug/aidm.
+      - name: Build aidm
+        run: cargo build --locked -p aidm-cli
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: evals/.nvmrc
+          cache: npm
+          cache-dependency-path: evals/package-lock.json
+
+      - name: Install
+        working-directory: evals
+        run: npm ci
+
+      - name: Typecheck
+        working-directory: evals
+        run: npm run typecheck
+
+      - name: Test
+        working-directory: evals
+        run: npm test
+
+      # Off macOS, the HEIC file and the two scanned PDFs cannot be read (no sips, no
+      # CoreGraphics), so CI scores 49 of the 52 documents; any other error fails the job.
+      - name: Eval suites on replay
+        working-directory: evals
+        run: npm run eval -- --out "$RUNNER_TEMP/eval-results"

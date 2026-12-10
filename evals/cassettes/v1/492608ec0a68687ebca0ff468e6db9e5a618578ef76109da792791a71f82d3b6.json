@@ -1,0 +1,17 @@
+{
+  "model": "MiniMaxAI/MiniMax-M3.1-Flash",
+  "prompt_version": "classify-v1",
+  "input_hash": "22542c4723f4ac5ce9f72ee5f24873d81777553c64906f36d0b6e68796903226",
+  "response": {
+    "content": "{\"confidence\": 0.99, \"doc_type\": \"passport\", \"evidence\": \"Title 'PASSPORT', 'personal data page', Type P, Passport No. field\", \"expiry_date\": \"2032-05-31\", \"issue_date\": \"2022-06-01\", \"issuer\": \"Federation of Testovia Passport Authority\", \"period_end\": null, \"period_start\": null, \"person_name\": \"PRIYA SAMPLETON\"}",
+    "tool_calls": [],
+    "usage": {
+      "input_tokens": 1112,
+      "output_tokens": 99,
+      "estimated": false
+    },
+    "finish_reason": "stop",
+    "latency_ms": 824,
+    "ttft_ms": 247
+  }
+}

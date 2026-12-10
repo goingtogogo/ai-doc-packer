@@ -96,14 +96,14 @@ struct JsonStats {
 
 /// The provider for this run. The recording and replay wrappers are kept as their own
 /// types so their counters can be read after the run.
-enum Backend {
+pub(crate) enum Backend {
     Plain(Box<dyn LlmProvider>),
     Record(RecordingProvider),
     Replay(ReplayProvider),
 }
 
 impl Backend {
-    fn provider(&self) -> &dyn LlmProvider {
+    pub(crate) fn provider(&self) -> &dyn LlmProvider {
         match self {
             Backend::Plain(provider) => provider.as_ref(),
             Backend::Record(provider) => provider,
@@ -136,6 +136,7 @@ pub fn run(args: ClassifyArgs) -> anyhow::Result<()> {
     let pricing = Pricing::bundled()?;
     let cache_dir = app_cache_dir()?;
 
+    let provider_label = provider_label(args.provider, args.replay.is_some());
     let backend = make_backend(
         args.provider,
         args.mock_script.as_deref(),
@@ -168,6 +169,9 @@ pub fn run(args: ClassifyArgs) -> anyhow::Result<()> {
     // Stale rows are left out: the latest index run did not find them, so their file may
     // be gone or changed.
     let files = db.current_files().context("cannot read the index")?;
+    // A live run can take minutes with no output, which looks hung. One line on stderr
+    // (stdout stays the one JSON document) says it has started.
+    eprintln!("{}", start_line(files.len(), provider_label));
     let mut output = JsonOutput {
         files: Vec::new(),
         errors: Vec::new(),
@@ -255,6 +259,22 @@ fn classify_one(
     }
 }
 
+/// Which provider answers, for the start line: `mock`, `live` or `replay`.
+fn provider_label(provider: Option<ProviderChoice>, replay: bool) -> &'static str {
+    match (replay, provider) {
+        (true, _) => "replay",
+        (false, Some(ProviderChoice::Live)) => "live",
+        // `Mock`, or no provider at all, which `make_backend` refuses anyway.
+        (false, _) => "mock",
+    }
+}
+
+/// The one line printed when the run starts. Counts only: never a file name, path or
+/// document text (CLAUDE.md "Privacy").
+fn start_line(file_count: usize, provider_label: &str) -> String {
+    format!("classify: {file_count} files, provider {provider_label}, this may take a few minutes")
+}
+
 /// The text of every page that has some, in page order.
 fn joined_text(pages: &[Page]) -> String {
     let texts: Vec<&str> = pages
@@ -270,7 +290,7 @@ fn joined_text(pages: &[Page]) -> String {
 
 /// Builds the provider from the flags. clap has already refused the combinations that
 /// make no sense (`--replay` with `--record`, `--provider` or `--mock-script`).
-fn make_backend(
+pub(crate) fn make_backend(
     provider: Option<ProviderChoice>,
     mock_script: Option<&Path>,
     record: Option<PathBuf>,
@@ -324,7 +344,7 @@ fn live_key_source() -> KeychainKeySource {
 /// After the run: a replay miss or an unsaved cassette fails the command, so CI notices
 /// stale or missing cassettes. Only counts are printed: a cassette error's I/O text is
 /// not ours to vouch for.
-fn finish_backend(backend: &Backend) -> anyhow::Result<()> {
+pub(crate) fn finish_backend(backend: &Backend) -> anyhow::Result<()> {
     match backend {
         Backend::Plain(_) => Ok(()),
         Backend::Record(recorder) => {
@@ -388,7 +408,7 @@ fn path_text(path: &Path) -> String {
 }
 
 /// The platform data folder for the app, where `provider.toml` lives.
-fn app_data_dir() -> anyhow::Result<PathBuf> {
+pub(crate) fn app_data_dir() -> anyhow::Result<PathBuf> {
     let data_dir = dirs::data_dir().context("cannot find the app data folder; pass --config")?;
     Ok(data_dir.join(APP_DIR_NAME))
 }
@@ -415,6 +435,21 @@ mod tests {
             },
         ];
         assert_eq!(joined_text(&pages), "one\n\ntwo");
+    }
+
+    #[test]
+    fn start_line_holds_counts_and_provider_only() {
+        assert_eq!(
+            start_line(52, "live"),
+            "classify: 52 files, provider live, this may take a few minutes"
+        );
+    }
+
+    #[test]
+    fn provider_label_names_replay_first() {
+        assert_eq!(provider_label(None, true), "replay");
+        assert_eq!(provider_label(Some(ProviderChoice::Live), false), "live");
+        assert_eq!(provider_label(Some(ProviderChoice::Mock), false), "mock");
     }
 
     #[test]

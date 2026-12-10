@@ -3,7 +3,9 @@
 //! The `--json` output of every subcommand is a contract the eval harness relies on
 //! (ADR 0002). It is documented in `docs/cli.md`; change both together.
 
+mod apply_cmd;
 mod classify_cmd;
+mod dupes_cmd;
 mod index_cmd;
 mod pack_cmd;
 
@@ -12,8 +14,9 @@ use std::path::PathBuf;
 use chrono::NaiveDate;
 use clap::{Parser, Subcommand};
 
+use apply_cmd::ApplyArgs;
 use classify_cmd::{ClassifyArgs, ProviderChoice};
-use pack_cmd::PackArgs;
+use pack_cmd::{PackArgs, PlannerArgs};
 
 /// Finds, checks and assembles personal admin document packs.
 // `name` is set so `--version` prints "aidm 0.1.0", not the package name "aidm-cli".
@@ -63,8 +66,8 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Pick files for each requirement of a pack and check them with the rules.
-    /// Reads the classifications stored by `aidm classify`; calls no model.
+    /// Choose files for each requirement of a pack, check them with the rules and save
+    /// the result as a plan. The planner model chooses unless `--no-planner` is given.
     Pack {
         /// Pack id: `uk-visa` or `rental`.
         id: String,
@@ -80,6 +83,63 @@ enum Command {
         /// Folder of pack YAML files; the pack is `<dir>/<id>.yaml`.
         #[arg(long, default_value = "packs")]
         packs_dir: PathBuf,
+        /// Index database file. Default: `index.sqlite` in the app data folder.
+        #[arg(long)]
+        db: Option<PathBuf>,
+        /// Pick with the rules only; call no model.
+        #[arg(long, conflicts_with_all = ["config", "provider", "mock_script", "record", "replay"])]
+        no_planner: bool,
+        /// Provider config file. Default: `provider.toml` in the app data folder.
+        #[arg(long)]
+        config: Option<PathBuf>,
+        /// Who answers the planner's model calls, as for `classify`. `live` costs money.
+        #[arg(long, value_enum, required_unless_present_any = ["replay", "no_planner"])]
+        provider: Option<ProviderChoice>,
+        /// JSON file of scripted replies for `--provider mock`.
+        #[arg(long, required_if_eq("provider", "mock"))]
+        mock_script: Option<PathBuf>,
+        /// Save every model reply as a cassette in this folder.
+        #[arg(long, conflicts_with = "replay")]
+        record: Option<PathBuf>,
+        /// Serve model replies from the cassettes in this folder; no network.
+        #[arg(long, conflicts_with_all = ["provider", "mock_script"])]
+        replay: Option<PathBuf>,
+        /// Print the result as JSON (the shape is documented in docs/cli.md).
+        #[arg(long)]
+        json: bool,
+    },
+    /// Copy the files of a plan saved by `aidm pack` into a folder, with a README.txt.
+    /// Never moves or overwrites a file.
+    Apply {
+        /// The plan id `aidm pack` printed.
+        plan_id: i64,
+        /// The folder to copy into. Created if missing.
+        #[arg(long)]
+        to: PathBuf,
+        /// Folder of pack YAML files, for the README's labels.
+        #[arg(long, default_value = "packs")]
+        packs_dir: PathBuf,
+        /// Index database file. Default: `index.sqlite` in the app data folder.
+        #[arg(long)]
+        db: Option<PathBuf>,
+        /// Print the result as JSON (the shape is documented in docs/cli.md).
+        #[arg(long)]
+        json: bool,
+    },
+    /// Remove the copies an `aidm apply` made, where they are unchanged.
+    Undo {
+        /// The operation id `aidm apply` printed.
+        operation_id: i64,
+        /// Index database file. Default: `index.sqlite` in the app data folder.
+        #[arg(long)]
+        db: Option<PathBuf>,
+        /// Print the result as JSON (the shape is documented in docs/cli.md).
+        #[arg(long)]
+        json: bool,
+    },
+    /// List groups of exact and near-duplicate files in the index. Read-only.
+    /// Near duplicates need `aidm classify` first; calls no model.
+    Dupes {
         /// Index database file. Default: `index.sqlite` in the app data folder.
         #[arg(long)]
         db: Option<PathBuf>,
@@ -119,6 +179,12 @@ fn main() -> anyhow::Result<()> {
             owner_aliases,
             packs_dir,
             db,
+            no_planner,
+            config,
+            provider,
+            mock_script,
+            record,
+            replay,
             json,
         } => pack_cmd::run(PackArgs {
             pack_id: id,
@@ -129,7 +195,33 @@ fn main() -> anyhow::Result<()> {
             owner,
             owner_aliases,
             db,
+            planner: (!no_planner).then_some(PlannerArgs {
+                config,
+                provider,
+                mock_script,
+                record,
+                replay,
+            }),
             json,
         }),
+        Command::Apply {
+            plan_id,
+            to,
+            packs_dir,
+            db,
+            json,
+        } => apply_cmd::run_apply(ApplyArgs {
+            plan_id,
+            to,
+            packs_dir,
+            db,
+            json,
+        }),
+        Command::Undo {
+            operation_id,
+            db,
+            json,
+        } => apply_cmd::run_undo(operation_id, db, json),
+        Command::Dupes { db, json } => dupes_cmd::run(db, json),
     }
 }

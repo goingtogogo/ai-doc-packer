@@ -14,3 +14,14 @@ path = "src/main.rs"
 # GPUI Kit bundles GPUI and gpui-component. Pinned to one commit because the API moves fast
 # (ADR 0001). GPUI itself comes in as `gpui-pre`, which gpui-kit pins to an exact version.
 gpui-kit = { git = "https://github.com/longbridge/gpui-kit", rev = "cde390f7750656299c07141b7120027febd8b79d" }
+aidm-core = { path = "../core" }
+anyhow.workspace = true
+# Same data folder lookup as the CLI, so app and CLI share one index database.
+dirs = "7.0.0"
+serde.workspace = true
+# The app's own settings file (folders, owner profile).
+toml = "0.8"
+
+[dev-dependencies]
+chrono.workspace = true
+tempfile = "3.27.0"

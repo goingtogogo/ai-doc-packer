@@ -1,0 +1,17 @@
+{
+  "model": "MiniMaxAI/MiniMax-M3.1-Flash",
+  "prompt_version": "classify-v1",
+  "input_hash": "3eb7a14842ebbb4e907b69823a405ff0575bb55a5e0d8338f23b7d613a01ddfc",
+  "response": {
+    "content": "{\"confidence\": 0.98, \"doc_type\": \"other\", \"evidence\": \"Groceries till receipt from 'Sample Grocers' listing items and total £6.60, card payment; not a statement, bill or listed ID document\", \"expiry_date\": null, \"issue_date\": \"2026-11-14\", \"issuer\": \"Sample Grocers\", \"period_end\": null, \"period_start\": null, \"person_name\": null}",
+    "tool_calls": [],
+    "usage": {
+      "input_tokens": 1244,
+      "output_tokens": 98,
+      "estimated": false
+    },
+    "finish_reason": "stop",
+    "latency_ms": 2496,
+    "ttft_ms": 1779
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "model": "MiniMaxAI/MiniMax-M3.1-Flash",
+  "prompt_version": "classify-v1",
+  "input_hash": "7fbb0ebe98f91c2bb0451070788585eda78ea7db1b2f8b0115cb6778d0f2df1b",
+  "response": {
+    "content": "{\n  \"confidence\": 0.82,\n  \"doc_type\": \"other\",\n  \"evidence\": \"Itemised shop receipt from 'SAMPLE GROCERS' with TOTAL £6.60 and card payment line; not a bill for a utility supplier\",\n  \"expiry_date\": null,\n  \"issue_date\": \"2026-11-14\",\n  \"issuer\": \"SAMPLE GROCERS\",\n  \"period_end\": null,\n  \"period_start\": null,\n  \"person_name\": null\n}",
+    "tool_calls": [],
+    "usage": {
+      "input_tokens": 1082,
+      "output_tokens": 109,
+      "estimated": false
+    },
+    "finish_reason": "stop",
+    "latency_ms": 880,
+    "ttft_ms": 269
+  }
+}

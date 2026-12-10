@@ -1,0 +1,17 @@
+{
+  "model": "MiniMaxAI/MiniMax-M3.1-Flash",
+  "prompt_version": "classify-v1",
+  "input_hash": "81747554e4adeb2550d43426478d163d90d08885ca4241dec0f359795ff99cfb",
+  "response": {
+    "content": "{\"confidence\": 0.99, \"doc_type\": \"bank_statement\", \"evidence\": \"Title 'Current account statement', statement period 1 November 2026 to 30 November 2026\", \"expiry_date\": null, \"issue_date\": null, \"issuer\": \"Crestline Sample Building Society\", \"period_end\": \"2026-11-30\", \"period_start\": \"2026-11-01\", \"person_name\": \"Priya Sampleton\"}",
+    "tool_calls": [],
+    "usage": {
+      "input_tokens": 1289,
+      "output_tokens": 102,
+      "estimated": false
+    },
+    "finish_reason": "stop",
+    "latency_ms": 939,
+    "ttft_ms": 454
+  }
+}

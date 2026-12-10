@@ -1,0 +1,17 @@
+{
+  "model": "MiniMaxAI/MiniMax-M3.1-Flash",
+  "prompt_version": "classify-v1",
+  "input_hash": "2a141b27f6ca4745c9a57278d62fca5a0677a4f53a6e1b2a4d5ff4c3fd8dd405",
+  "response": {
+    "content": "{\n  \"confidence\": 0.97,\n  \"doc_type\": \"utility_bill\",\n  \"evidence\": \"Title 'Your energy bill' with electricity and gas usage and standing charges\",\n  \"expiry_date\": null,\n  \"issue_date\": \"2026-11-16\",\n  \"issuer\": \"Riverbend Water & Power Test Ltd\",\n  \"period_end\": \"2026-11-14\",\n  \"period_start\": \"2026-10-15\",\n  \"person_name\": \"Priya Sampleton\"\n}",
+    "tool_calls": [],
+    "usage": {
+      "input_tokens": 1133,
+      "output_tokens": 114,
+      "estimated": false
+    },
+    "finish_reason": "stop",
+    "latency_ms": 1031,
+    "ttft_ms": 549
+  }
+}

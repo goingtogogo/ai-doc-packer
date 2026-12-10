@@ -1,0 +1,17 @@
+{
+  "model": "MiniMaxAI/MiniMax-M3.1-Flash",
+  "prompt_version": "classify-v1",
+  "input_hash": "febd5eaca610e168d0e11234c90691cc397f650607b482b29d9417e1ae957a1a",
+  "response": {
+    "content": "{\n  \"confidence\": 0.99,\n  \"doc_type\": \"council_tax_bill\",\n  \"evidence\": \"Title 'Council Tax bill 2026/27', annual charge and monthly instalments\",\n  \"expiry_date\": null,\n  \"issue_date\": \"2026-03-09\",\n  \"issuer\": \"Exampleford Borough Council\",\n  \"period_end\": \"2027-03-31\",\n  \"period_start\": \"2026-04-01\",\n  \"person_name\": \"Jordan Fixture\"\n}",
+    "tool_calls": [],
+    "usage": {
+      "input_tokens": 1138,
+      "output_tokens": 113,
+      "estimated": false
+    },
+    "finish_reason": "stop",
+    "latency_ms": 692,
+    "ttft_ms": 215
+  }
+}

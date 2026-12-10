@@ -1,0 +1,17 @@
+{
+  "model": "MiniMaxAI/MiniMax-M3.1-Flash",
+  "prompt_version": "classify-v1",
+  "input_hash": "dffe39caa0499160d10b5ea959b52abb99619d32602abb6afbbf38689bff22b6",
+  "response": {
+    "content": "{\n  \"confidence\": 0.9,\n  \"doc_type\": \"brp\",\n  \"evidence\": \"Biometric Residence Permit card, card number ZX9000034, 'Type of permit: RESIDENCE PERMIT'\",\n  \"expiry_date\": \"2029-08-31\",\n  \"issue_date\": \"2021-03-15\",\n  \"issuer\": \"Home Office\",\n  \"period_end\": null,\n  \"period_start\": null,\n  \"person_name\": \"PRIYA SAMPLETON\"\n}",
+    "tool_calls": [],
+    "usage": {
+      "input_tokens": 1125,
+      "output_tokens": 112,
+      "estimated": false
+    },
+    "finish_reason": "stop",
+    "latency_ms": 1570,
+    "ttft_ms": 232
+  }
+}

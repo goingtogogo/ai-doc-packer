@@ -1,0 +1,17 @@
+{
+  "model": "MiniMaxAI/MiniMax-M3.1-Flash",
+  "prompt_version": "classify-v1",
+  "input_hash": "312105c02ac687e8e40711ce23a6e6b72d19b7d5a95b8601ed5493094edbf465",
+  "response": {
+    "content": "{\n  \"confidence\": 0.97,\n  \"doc_type\": \"utility_bill\",\n  \"evidence\": \"Title \\\"Your energy bill\\\" from Riverbend Water & Power Test Ltd with electricity and gas usage and standing charges.\",\n  \"expiry_date\": null,\n  \"issue_date\": \"2026-11-16\",\n  \"issuer\": \"Riverbend Water & Power Test Ltd\",\n  \"period_end\": \"2026-11-14\",\n  \"period_start\": \"2026-10-15\",\n  \"person_name\": \"Priya Sampleton\"\n}",
+    "tool_calls": [],
+    "usage": {
+      "input_tokens": 1130,
+      "output_tokens": 122,
+      "estimated": false
+    },
+    "finish_reason": "stop",
+    "latency_ms": 1219,
+    "ttft_ms": 517
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "model": "MiniMaxAI/MiniMax-M3.1-Flash",
+  "prompt_version": "transcribe-v1",
+  "input_hash": "b8f09c6007e27d001a37bbadb6194751763900e7ece6db07b3953a6642eb34d4",
+  "response": {
+    "content": "Crestline Sample Building Society\nPriya Sampleton\n27 Placeholder Road\nSampleton\nZZ99 4DD\nCurrent account statement\n\nStatement period | 1 November 2026 to 30 November 2026\nSort code | 99-00-02\nAccount number | 00067890\nOpening balance | £5,563.68\nClosing balance | £7,145.52\n\nTransactions\n\nDate | Description | Paid out | Paid in | Balance\n1 November 2026 | Rent A. Notreal (fictional landlord) | £1,180.00 | | £4,383.68\n3 November 2026 | Card: Sample Grocers | £64.18 | | £4,319.50\n9 November 2026 | Direct debit Riverbend Water & Power Test Ltd | £88.40 | | £4,231.10\n12 November 2026 | Direct debit Sampleton District Council (fictional) | £142.00 | | £4,089.10\n17 November 2026 | Card: Testline Rail | £23.60 | | £4,065.50\n21 November 2026 | Card: Example Pharmacy | £9.99 | | £4,055.51\n27 November 2026 | Salary Quillfeather Analytics plc (fictional) | | £3,090.01 | £7,145.52\n\nSYNTHETIC\n\nCrestline Sample Building Society is a fictional bank used for software testing.\n\nSYNTHETIC TEST DOCUMENT: fake person, fake organisation, fake numbers. Not a real document.",
+    "tool_calls": [],
+    "usage": {
+      "input_tokens": 3866,
+      "output_tokens": 1019,
+      "estimated": false
+    },
+    "finish_reason": "stop",
+    "latency_ms": 5304,
+    "ttft_ms": 4232
+  }
+}

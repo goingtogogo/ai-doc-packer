@@ -1,0 +1,17 @@
+{
+  "model": "MiniMaxAI/MiniMax-M3.1-Flash",
+  "prompt_version": "classify-v1",
+  "input_hash": "9282fcbb50bf6b31ae43c17445eb13aa8fe0ee5684fbe04af5753eb68a312f57",
+  "response": {
+    "content": "{\n  \"confidence\": 0.9,\n  \"doc_type\": \"other\",\n  \"evidence\": \"No document title or structure present; text reads 'SYNTHETIC TEST DOCUMENT: fake person, fake organisation, fake numbers.'\"\n  ,\n  \"expiry_date\": null,\n  \"issue_date\": null,\n  \"issuer\": null,\n  \"period_end\": null,\n  \"period_start\": null,\n  \"person_name\": null\n}",
+    "tool_calls": [],
+    "usage": {
+      "input_tokens": 997,
+      "output_tokens": 96,
+      "estimated": false
+    },
+    "finish_reason": "stop",
+    "latency_ms": 958,
+    "ttft_ms": 312
+  }
+}

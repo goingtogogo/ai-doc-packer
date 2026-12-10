@@ -1,0 +1,17 @@
+{
+  "model": "MiniMaxAI/MiniMax-M3.1-Flash",
+  "prompt_version": "transcribe-v1",
+  "input_hash": "4a2fa0b2ed010b1aa292837b2a04a6d890979583113ba2d88edf62b77b3eea68",
+  "response": {
+    "content": "SAMPLE GROCERS\nFictional shop, 5 Market Lane,\nExampleford ZZ99 9JJ\nOat milk 1L | £1.65\nBananas (6) | £0.95\nSourdough loaf | £2.80\nWashing-up liquid | £1.20\nTOTAL | £6.60\nCARD ************0000\n14/11/2026 18:42\nThank you for shopping!\nSYNTHETIC\nSYNTHETIC TEST DOCUMENT: fake person, fake organisation, fake numbers.\nNot a real document.",
+    "tool_calls": [],
+    "usage": {
+      "input_tokens": 1283,
+      "output_tokens": 759,
+      "estimated": false
+    },
+    "finish_reason": "stop",
+    "latency_ms": 5186,
+    "ttft_ms": 4764
+  }
+}

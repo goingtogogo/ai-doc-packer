@@ -1,0 +1,17 @@
+{
+  "model": "MiniMaxAI/MiniMax-M3.1-Flash",
+  "prompt_version": "classify-v1",
+  "input_hash": "4d2a6bb77911e3a17db37d868db1797a4fead56cc579dc326cb3b61ae0863456",
+  "response": {
+    "content": "{\"confidence\": 0.98, \"doc_type\": \"council_tax_bill\", \"evidence\": \"Title 'Council Tax bill 2026/27', annual charge £1,704.00 with 10 monthly instalments\", \"expiry_date\": null, \"issue_date\": \"2026-03-09\", \"issuer\": \"Sampleton District Council\", \"period_end\": \"2027-03-31\", \"period_start\": \"2026-04-01\", \"person_name\": \"Priya Sampleton\"}",
+    "tool_calls": [],
+    "usage": {
+      "input_tokens": 1135,
+      "output_tokens": 114,
+      "estimated": false
+    },
+    "finish_reason": "stop",
+    "latency_ms": 795,
+    "ttft_ms": 316
+  }
+}
