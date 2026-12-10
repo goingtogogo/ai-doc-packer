@@ -1,9 +1,10 @@
 name: Core (macOS)
 
-# Core has macOS-only code (hidden-folder flags, Keychain lookup, sips) that the Ubuntu CI
-# job never compiles. This job lints and tests core on macOS. It does not build GPUI, so it
-# takes a few minutes, but macOS minutes are billed at about 10x Linux while the repo is
-# private, so it runs only when core, the packs it reads or the build setup change.
+# Core has macOS-only code (hidden-folder flags, Keychain lookup, sips, CoreGraphics PDF
+# rendering) that the Ubuntu CI job never compiles. This job lints and tests core on macOS.
+# It does not build GPUI, so it takes a few minutes, but macOS minutes are billed at about
+# 10x Linux while the repo is private, so it runs only when core, the files it reads or
+# builds in (packs, fixtures, prompts, pricing) or the build setup change.
 # It is not a required check: a required check that is skipped by the path filter blocks merges.
 on:
   pull_request:
@@ -12,6 +13,11 @@ on:
       - "crates/core/**"
       # Core tests load the shipped pack YAML.
       - "packs/**"
+      # Core tests read fixture files (the render test's sample scan, the corpus), and
+      # core builds in the prompt files and pricing table with include_str!.
+      - "fixtures/**"
+      - "prompts/**"
+      - "pricing.toml"
       - "Cargo.toml"
       - "Cargo.lock"
       - "rust-toolchain.toml"
@@ -22,6 +28,11 @@ on:
       - "crates/core/**"
       # Core tests load the shipped pack YAML.
       - "packs/**"
+      # Core tests read fixture files (the render test's sample scan, the corpus), and
+      # core builds in the prompt files and pricing table with include_str!.
+      - "fixtures/**"
+      - "prompts/**"
+      - "pricing.toml"
       - "Cargo.toml"
       - "Cargo.lock"
       - "rust-toolchain.toml"

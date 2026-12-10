@@ -1,0 +1,23 @@
+# Model prices for trace cost (spec §9), in US dollars per token.
+#
+# Source: the provider's model catalogue, `GET /models?verbose=true`, whose `pricing` fields
+# are $ per token. Values from the catalogue on 2026-12-09 (docs/spikes/provider.md).
+# Update this file when the catalogue changes; a model missing here gets no cost in its
+# trace (stored as NULL, never as 0).
+#
+# Model ids must be quoted: unquoted, the `.` and `/` would split them into nested tables.
+#
+# prompt     = $ per input token
+# completion = $ per output token
+# image      = $ per image sent. Nebius bills images as prompt tokens, so this is 0 on every
+#              image model today; the field is kept in case that changes.
+
+[models."MiniMaxAI/MiniMax-M3.1-Flash"]
+prompt = 0.00000015
+completion = 0.0000006
+image = 0.0
+
+[models."Qwen/Qwen3.8-27B"]
+prompt = 0.00000045
+completion = 0.000003
+image = 0.0

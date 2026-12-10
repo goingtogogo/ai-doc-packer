@@ -8,7 +8,7 @@ use std::sync::{Mutex, PoisonError};
 
 use serde::{Deserialize, Serialize};
 
-use super::{ChatRequest, ChatResponse, LlmProvider, ProviderError, Usage};
+use super::{ChatRequest, ChatResponse, LlmProvider, ProviderError, play_back};
 
 /// One scripted answer: what the next call returns.
 ///
@@ -87,7 +87,7 @@ impl LlmProvider for MockProvider {
         "mock"
     }
 
-    fn chat(
+    fn send(
         &self,
         request: &ChatRequest,
         on_token: &mut dyn FnMut(&str) -> ControlFlow<()>,
@@ -104,24 +104,7 @@ impl LlmProvider for MockProvider {
             .pop_front();
 
         match step {
-            Some(MockStep::Reply(response)) => {
-                // Stream word by word (each piece keeps its trailing space) so callers
-                // exercise the same token path a real streaming provider drives.
-                for (sent, piece) in response.content.split_inclusive(' ').enumerate() {
-                    if on_token(piece).is_break() {
-                        // The prompt was read in full; output stops at the pieces sent
-                        // so far (one piece counts as one token in the mock).
-                        return Err(ProviderError::Cancelled {
-                            usage: Usage {
-                                input_tokens: response.usage.input_tokens,
-                                output_tokens: sent as u32 + 1,
-                            },
-                            latency_ms: response.latency_ms,
-                        });
-                    }
-                }
-                Ok(response)
-            }
+            Some(MockStep::Reply(response)) => play_back(response, on_token),
             Some(MockStep::Timeout) => Err(ProviderError::Timeout),
             Some(MockStep::Http { status, message }) => {
                 Err(ProviderError::Http { status, message })
@@ -140,7 +123,7 @@ impl LlmProvider for MockProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::provider::{FinishReason, Message, Role, ToolCall};
+    use crate::provider::{FinishReason, Message, Role, ToolCall, Usage};
 
     fn text_reply(content: &str) -> MockStep {
         MockStep::Reply(ChatResponse {
@@ -149,6 +132,7 @@ mod tests {
             usage: Usage {
                 input_tokens: 10,
                 output_tokens: 3,
+                estimated: false,
             },
             finish_reason: FinishReason::Stop,
             latency_ms: 0,
@@ -231,6 +215,7 @@ mod tests {
                 usage: Usage {
                     input_tokens: 10,
                     output_tokens: 2,
+                    estimated: true,
                 },
                 latency_ms: 0,
             })
@@ -246,6 +231,32 @@ mod tests {
         assert_eq!(
             mock.chat(&request(), &mut |_| ControlFlow::Continue(())),
             Err(ProviderError::Network("connection refused".into()))
+        );
+    }
+
+    #[test]
+    fn scripted_tool_arguments_are_normalised_like_live_ones() {
+        // The shared step in `LlmProvider::chat` runs for every provider, so a planner
+        // tested on the mock sees the same `doc_type` names as one on the live API.
+        let call = ToolCall {
+            id: "call_a".into(),
+            name: "search_index".into(),
+            arguments: r#"{"doc_types": ["P60", "Bank Statement"]}"#.into(),
+        };
+        let mock = MockProvider::new(vec![MockStep::Reply(ChatResponse {
+            content: String::new(),
+            tool_calls: vec![call],
+            usage: Usage::default(),
+            finish_reason: FinishReason::ToolCalls,
+            latency_ms: 0,
+            ttft_ms: None,
+        })]);
+        let turn = mock
+            .chat(&request(), &mut |_| ControlFlow::Continue(()))
+            .unwrap();
+        assert_eq!(
+            turn.tool_calls[0].arguments,
+            r#"{"doc_types":["p60","bank_statement"]}"#
         );
     }
 

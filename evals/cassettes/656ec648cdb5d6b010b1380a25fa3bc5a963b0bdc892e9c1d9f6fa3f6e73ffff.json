@@ -1,0 +1,23 @@
+{
+  "model": "mock-model",
+  "prompt_version": "example-plan-v0",
+  "input_hash": "d938ce04437cffdf3dc66453a3ceb5def92fc3664f499b54d9201ed1e8f35c5d",
+  "response": {
+    "content": "",
+    "tool_calls": [
+      {
+        "id": "call_1",
+        "name": "search_index",
+        "arguments": "{\"doc_types\":[\"p60\"]}"
+      }
+    ],
+    "usage": {
+      "input_tokens": 20,
+      "output_tokens": 4,
+      "estimated": false
+    },
+    "finish_reason": "tool_calls",
+    "latency_ms": 150,
+    "ttft_ms": 40
+  }
+}

@@ -1,0 +1,13 @@
+[package]
+name = "rust-render"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Its own workspace, so the repo's root `cargo build/test/clippy` never builds this spike.
+[workspace]
+
+[dependencies]
+objc2-core-foundation = "0.3"
+objc2-core-graphics = { version = "0.3", features = ["CGPDFDocument", "CGPDFPage", "CGContext", "CGBitmapContext", "CGColorSpace", "CGImage", "CGGeometry", "CGAffineTransform", "CGDataProvider"] }
+objc2-image-io = "0.3"

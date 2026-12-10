@@ -1,11 +1,15 @@
 //! All logic for ai-doc-manager lives here: index, extract, classify, packs, rules,
 //! planner, apply/undo, providers, telemetry. No UI dependencies.
 
+pub mod classify;
 pub mod db;
+pub mod extract;
 pub mod index;
 pub mod packs;
+pub mod pricing;
 pub mod provider;
 pub mod rules;
+pub mod telemetry;
 pub mod types;
 
 /// Errors returned by the core library. Binaries wrap these with `anyhow` at the edge.

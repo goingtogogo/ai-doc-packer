@@ -10,7 +10,7 @@ use anyhow::Context;
 use serde::Serialize;
 
 /// Folder inside the platform data folder (`~/Library/Application Support` on macOS).
-const APP_DIR_NAME: &str = "ai-doc-manager";
+pub(crate) const APP_DIR_NAME: &str = "ai-doc-manager";
 const DB_FILE_NAME: &str = "index.sqlite";
 
 /// The whole `--json` document. Field names and types are part of the contract.
@@ -77,7 +77,7 @@ pub fn run(dirs: &[PathBuf], db: Option<PathBuf>, json: bool) -> anyhow::Result<
 }
 
 /// `index.sqlite` in the platform data folder, creating the folder if needed.
-fn default_db_path() -> anyhow::Result<PathBuf> {
+pub(crate) fn default_db_path() -> anyhow::Result<PathBuf> {
     let data_dir = dirs::data_dir().context("cannot find the app data folder; pass --db")?;
     let app_dir = data_dir.join(APP_DIR_NAME);
     std::fs::create_dir_all(&app_dir)
