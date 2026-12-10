@@ -1,0 +1,17 @@
+{
+  "model": "MiniMaxAI/MiniMax-M3.1-Flash",
+  "prompt_version": "transcribe-v1",
+  "input_hash": "0fa71b4ce17b022af9dec3eb0f090699fad6e1170f4eb21d90f8febf599bbfab",
+  "response": {
+    "content": "PASSPORT\nFederation of Testovia: personal data page (fictional country)\nType | P\nPassport No. | 990000856\nSurname | SAMPLETON\nGiven names | PRIYA\nNationality | Federation of Testovia\nDate of birth | 2 November 1987\nDate of issue | 1 June 2012\nDate of expiry | 31 May 2022\nAuthority | Federation of Testovia Passport Authority (fictional)\nP<XXXSAMPLETON<<PRIYA<<<<<<<<<<<<<\n990000856<0XXX<SYNTHETIC<<<<<<<<<<<<\nSYNTHETIC\nSYNTHETIC TEST DOCUMENT: fake person, fake organisation, fake numbers. Not a real document.",
+    "tool_calls": [],
+    "usage": {
+      "input_tokens": 3866,
+      "output_tokens": 2683,
+      "estimated": false
+    },
+    "finish_reason": "stop",
+    "latency_ms": 19635,
+    "ttft_ms": 19207
+  }
+}

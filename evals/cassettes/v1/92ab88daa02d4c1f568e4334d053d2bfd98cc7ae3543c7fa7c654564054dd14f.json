@@ -1,0 +1,17 @@
+{
+  "model": "MiniMaxAI/MiniMax-M3.1-Flash",
+  "prompt_version": "classify-v1",
+  "input_hash": "8cee34013f2ed1ac48dd4eb575f52f92ce45210033c39f52c96487acd4a24284",
+  "response": {
+    "content": "{\"confidence\": 0.99, \"doc_type\": \"passport\", \"evidence\": \"Title 'PASSPORT', 'personal data page', with Passport No., Date of issue and Date of expiry fields\", \"expiry_date\": \"2032-05-31\", \"issue_date\": \"2022-06-01\", \"issuer\": \"Republic of Exampleland Passport Authority\", \"period_end\": null, \"period_start\": null, \"person_name\": \"JORDAN FIXTURE\"}",
+    "tool_calls": [],
+    "usage": {
+      "input_tokens": 1111,
+      "output_tokens": 105,
+      "estimated": false
+    },
+    "finish_reason": "stop",
+    "latency_ms": 814,
+    "ttft_ms": 292
+  }
+}

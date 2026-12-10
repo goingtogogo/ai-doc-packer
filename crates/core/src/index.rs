@@ -124,6 +124,20 @@ pub fn scan<P: AsRef<Path>>(roots: &[P]) -> ScanReport {
 /// Walk every root and list each supported file with its size and mtime, without reading
 /// its content. Same skipping rules and order as [`scan`].
 pub fn walk<P: AsRef<Path>>(roots: &[P]) -> WalkReport {
+    // A walk that is never asked to stop always returns `Some`.
+    walk_until(roots, |_| false).unwrap_or_default()
+}
+
+/// [`walk`] that can be stopped part-way, for a UI's Cancel button.
+///
+/// `should_stop` is called before each entry the walk visits, with the number of supported
+/// files found so far. Once it returns true the walk ends and returns `None`. A large
+/// folder tree can take a while to list even before any file is hashed, so the check runs
+/// per entry, not per root.
+pub fn walk_until<P: AsRef<Path>>(
+    roots: &[P],
+    mut should_stop: impl FnMut(usize) -> bool,
+) -> Option<WalkReport> {
     let mut report = WalkReport::default();
 
     for root in roots {
@@ -136,6 +150,9 @@ pub fn walk<P: AsRef<Path>>(roots: &[P]) -> WalkReport {
             .filter_entry(|entry| entry.depth() == 0 || !is_hidden_or_system(entry));
 
         for entry in walker {
+            if should_stop(report.files.len()) {
+                return None;
+            }
             let entry = match entry {
                 Ok(entry) => entry,
                 Err(err) => {
@@ -169,7 +186,7 @@ pub fn walk<P: AsRef<Path>>(roots: &[P]) -> WalkReport {
         }
     }
 
-    report
+    Some(report)
 }
 
 /// Read one file's metadata and hash its content.
@@ -405,6 +422,22 @@ mod tests {
         let report = scan(&[&root]);
 
         assert_eq!(relative_paths(&report, &root), ["p60.pdf"]);
+    }
+
+    #[test]
+    fn walk_until_stops_when_asked() {
+        let dir = TempDir::new().unwrap();
+        for name in ["a.pdf", "b.pdf", "c.pdf"] {
+            fs::write(dir.path().join(name), name).unwrap();
+        }
+
+        // Stop as soon as one file has been found.
+        let stopped = walk_until(&[dir.path()], |found| found >= 1);
+        assert!(stopped.is_none());
+
+        let full = walk_until(&[dir.path()], |_| false).unwrap();
+        assert_eq!(full.files.len(), 3);
+        assert_eq!(full.files, walk(&[dir.path()]).files);
     }
 
     #[test]

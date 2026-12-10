@@ -110,6 +110,11 @@ prompt or model always takes effect.
 environment variable `AIDM_KEYCHAIN_SERVICE` names another service instead; tests set it
 to a service that holds no key, so a test can never read the real key.
 
+**Start line:** when the run starts, stderr gets one line such as
+`classify: 52 files, provider live, this may take a few minutes` (provider is `mock`,
+`live` or `replay`), so a long live run does not look hung. It holds counts only, never a
+file name, path or document text; stdout still holds only the result.
+
 **Partial success:** a file that cannot be extracted (unreadable, locked PDF, changed
 since indexing, a scanned page that cannot be rendered or transcribed) or has no text at
 all is reported on
@@ -179,31 +184,60 @@ that never holds document text.
 `stats`: `classified` and `errors` count the two lists; `fallback_levels` has four
 counts, files answered at level 0, 1, 2 and 3.
 
-## `aidm pack <id> --owner <name> [--as-of <date>] [options] [--json]`
+## `aidm pack <id> --owner <name> --provider mock|live | --replay <dir> | --no-planner [options] [--json]`
 
-Picks files for each requirement of a pack from the classifications stored by the last
-`aidm classify` run, and checks them with the deterministic rules (spec §5, §7.5). It
-calls no model and reads no document. This picker is rules only; the Week 3 planner will
-choose files with a model and fill the `rationale` fields, which are always `null` now.
+Chooses files for each requirement of a pack from the classifications stored by the last
+`aidm classify` run, checks them with the deterministic rules (spec §5, §7.5), and saves
+the result as a plan for `aidm apply`.
+
+By default the **planner** chooses (spec §7.4): a model picks documents through tools and
+gives one reason per requirement (`rationale`). The verify step then re-runs every rule
+on its choice: the status of each requirement comes from the rules alone, never from the
+model. With `--no-planner` the **rules-only picker** below chooses, and no model is
+called.
 
 | Argument | Meaning |
 |---|---|
 | `<id>` | The pack to build, read from `<packs-dir>/<id>.yaml` on every run, so an edited or new pack needs no rebuild (spec §5). Only `a-z`, `0-9` and `-` are accepted. The file's `id:` must equal `<id>`. An unknown id fails with exit `1` and lists the packs in the folder. |
 | `--as-of <date>` | `YYYY-MM-DD`. Default: today (local date). Every rule is checked against this date; the CLI reads the clock once, only to fill the default, and the JSON echoes the date used. Eval cases always pass it. A bad date is exit `2`. |
 | `--packs-dir <dir>` | Folder of pack YAML files. Default: `packs`, relative to the working folder (the repo root). The eval harness passes it. |
-| `--owner <name>` | The owner's name, for `name_matches_owner`. Required. |
+| `--owner <name>` | The owner's name, for `name_matches_owner`. Required. Never sent to the model. |
 | `--owner-alias <name>` | Another spelling of the owner's name (maiden name, short first name). Repeat for more. |
 | `--db <path>` | Index database file, as for `aidm index`. It must exist, or the command fails with exit `1`. |
+| `--no-planner` | Rules only; call no model. Cannot be combined with the five provider flags below (exit `2`). |
+| `--provider mock\|live`, `--mock-script <path>`, `--record <dir>`, `--replay <dir>`, `--config <path>` | Who answers the planner's model calls, exactly as for `aidm classify` (same rules, same Keychain key, same exit `2` combinations). One of `--provider`, `--replay` or `--no-planner` is required, so a forgotten flag never starts paid calls. A `--mock-script` holds the planner's turns only: `aidm pack` classifies nothing. |
 | `--json` | Print the result as JSON (shape below) instead of a short report. |
 
-**How files are picked**, per requirement, in pack order:
+**When the planner fails** (the model call fails, its reply is cut off at `max_tokens`,
+it stops without calling `propose_plan`, or it uses up its 8 turns), the files are
+picked by the rules-only picker instead, `planned_by` is `rules`, and `warnings` holds a
+`planner_failed` entry (also printed on stderr). The exit code stays `0`. The warning
+holds the planner's own fixed message, never the provider's text.
+**A replay miss** (no cassette for a plan call) is not a failure to fall back from: the
+command exits `1` with an empty stdout, so stale cassettes fail CI. If no file has a
+classification, the model is not called: `planner_skipped` is warned instead.
+
+**Record and replay** work as for `aidm classify`: the result is printed first, then a
+cassette that could not be written fails the command with exit `1`.
+
+**The plan is saved** in the index database on every run, whichever picker chose, and
+`plan_id` names it. Each run saves a new plan.
+
+**How the rules-only picker picks files**, per requirement, in pack order:
 
 1. Every current file (stale rows left out) with a stored classification of an accepted
-   type is offered. Files are taken in path order; a second copy of the same content
-   (same hash) is the same document and is not offered again.
-2. A file that **fails** one of its own checks (e.g. an expired passport, another
-   person's name) is rejected. An `unknown` check (the data was not found) does not
-   reject the file.
+   type is offered. Files are taken in path order. Copies with the same content (same
+   hash) are one document: the first path without a trailing ` (n)` (the suffix a
+   browser adds to a re-download, e.g. `name (1).pdf`) is kept, or the first path if
+   every copy has one; the others are rejected as `duplicate`, so no file is picked twice.
+   A **near duplicate** is rejected as `duplicate` too: the same document in other bytes,
+   such as a scan or phone photo of a PDF (same type, person and key date, and almost
+   the same words; spec Flow C). Of the two, the file read from a text layer is kept
+   over one read by the vision model, then a name without ` (n)`, then the first path.
+2. A file that **fails** one of its own checks is rejected: `other_person` when
+   `name_matches_owner` fails (whatever else fails too), else `failed_check` (e.g. an
+   expired passport). An `unknown` check (the data was not found) does not reject the
+   file.
 3. The rest is narrowed to the files the pack's set rules ask for, in the order the pack
    lists the rules:
    - `latest_tax_year`: if any file is for the latest complete tax year, only those are
@@ -255,7 +289,10 @@ error. If no file has a classification, stderr says ``warning: no classified fil
       "rationale": null
     }
   ],
-  "stats": { "ok": 3, "problem": 1, "missing": 2, "unclassified_files": 0 }
+  "stats": { "ok": 3, "problem": 1, "missing": 2, "unclassified_files": 0 },
+  "plan_id": 4,
+  "planned_by": "model",
+  "warnings": []
 }
 ```
 
@@ -266,6 +303,9 @@ error. If no file has a classification, stderr says ``warning: no classified fil
 | `complete` | boolean | `true` when every requirement is `ok`. |
 | `requirements` | array | One entry per requirement, in pack order (below). |
 | `stats` | object | `ok`, `problem`, `missing`: how many requirements have each status. `unclassified_files`: distinct files (by hash) in the latest index run with no stored classification. |
+| `plan_id` | integer | The saved plan, for `aidm apply <plan-id>`. |
+| `planned_by` | string | `model`: the planner chose and verify checked. `rules`: the rules-only picker chose (`--no-planner`, or a fallback; see `warnings`). |
+| `warnings` | array | `{ "code", "message" }` objects. `code` is `planner_failed` (the planner gave no plan; the rules picked) or `planner_skipped` (nothing classified, so no model call). Match on `code`; the message's wording may change. Empty when there is nothing to say. |
 
 A requirement:
 
@@ -273,11 +313,18 @@ A requirement:
 |---|---|---|
 | `id`, `label` | string | As in the pack. |
 | `optional` | boolean | As in the pack. |
-| `status` | string | `ok`: every check passes, or an optional slot with no chosen file (none found, or all rejected). `problem`: files were found, but a check fails or is `unknown`. `missing`: no file of an accepted type, in a required slot. |
+| `status` | string | `ok`: every check passes, or an optional slot with no chosen file (none found, or all rejected). `problem`: files were found, but a check fails or is `unknown`. `missing`: a required slot with no file of an accepted type, or only files rejected as `other_person` (the owner has none). |
 | `checks` | array | Checks on the chosen files as a set: `count`, `no_duplicate_files`, then the pack's multi-document rules in pack order. An empty optional slot has only the first two. |
 | `chosen` | array | The picked files, in path order. |
 | `rejected` | array | Files of an accepted type that were left out, in path order. |
-| `rationale` | string or null | Always `null` until the planner. |
+| `rationale` | string or null | The planner's one-sentence reason for its choice. `null` from the rules-only picker. |
+
+With the planner, `chosen` lists the files the model chose (in its order), `status` comes
+from verify, and `checks` lists every check on them. Verify also compares `most_recent`
+with the owner's files the model left out; if a newer one was left out, the `most_recent`
+check shows that `fail` (or `unknown`). `rejected` lists every other file of an accepted
+type, each with the first code that fits: `duplicate` (a copy of a chosen file),
+`other_person`, `failed_check`, else `not_chosen`.
 
 A file in `chosen` or `rejected`:
 
@@ -289,7 +336,7 @@ A file in `chosen` or `rejected`:
 | `checks` | array | Checks on this file alone: `doc_type`, then the pack's single-document rules. |
 | `rejected_because` | string or null | `null` in `chosen`. In `rejected`, a stable code (table below). Match on this. |
 | `rejected_message` | string or null | `null` in `chosen`. In `rejected`, the same for a person to read, e.g. `failed: not_expired`. It may hold dates, never a name, and its wording may change. |
-| `rationale` | string or null | Always `null` until the planner. |
+| `rationale` | string or null | Always `null`: the planner gives one reason per requirement, not per file. |
 
 A check:
 
@@ -304,8 +351,169 @@ The `rejected_because` codes:
 
 | Code | Meaning |
 |---|---|
+| `duplicate` | Same content (hash) as the copy kept for this slot (step 1); its `checks` are that copy's. Or a near duplicate of a kept file (a scan or photo); its `checks` are its own. |
+| `other_person` | `name_matches_owner` fails: the name on it is not the owner's or an alias. Wins over `failed_check`. |
 | `failed_check` | One of the file's own checks is `fail` (see its `checks`). |
 | `ends_after_as_of` | `covers_last_months`: the file's period ends after `as_of`. |
 | `outside_window` | `covers_last_months`: the file's period ends before the N-month window. |
 | `not_latest_tax_year` | `latest_tax_year`: another file is for the latest complete tax year. |
 | `not_newest` | `most_recent`: another file was issued later. |
+| `not_chosen` | Planner only: the model did not choose it, and no rule would leave it out. |
+
+## `aidm apply <plan-id> --to <dir> [--packs-dir <dir>] [--db <path>] [--json]`
+
+Copies the files of a plan saved by `aidm pack` into `<dir>` (created if missing) and
+writes a `README.txt` checklist, then logs every file it created (spec §7.7, ADR 0004).
+Calls no model.
+
+- **Copy, never move.** The user's files are only read.
+- **Never overwrite.** Copies are named `01-<requirement id>.<ext>` in pack order, with a
+  number for each file of a slot that takes several (`03-payslips-1.pdf`). On a clash
+  the name gets a suffix (`01-passport-2.pdf`); applying the same plan twice into one
+  folder gives two sets.
+- **Only what was checked.** Every file is hashed again before anything is copied. If one
+  changed since it was indexed, or is no longer in the index, the command fails with exit
+  `1` and copies nothing.
+- A plan with requirements that are not `ok` is still applied (stderr names them); a plan
+  with no files at all fails with exit `1`.
+
+| Argument | Meaning |
+|---|---|
+| `<plan-id>` | The `plan_id` from `aidm pack`. An unknown id is exit `1`. |
+| `--to <dir>` | The folder to copy into. Stored as an absolute path. |
+| `--packs-dir <dir>` | Folder of pack YAML files, for the README's title and labels. Default `packs`. |
+| `--db <path>` | Index database file, as for `aidm index`. It must exist. |
+| `--json` | Print the result as JSON instead of one line per file. |
+
+If copying fails part-way, the command exits `1` and stderr names the operation id: `aidm
+undo <id>` removes what was copied.
+
+```json
+{
+  "plan_id": 4,
+  "operation_id": 7,
+  "files": [
+    { "path": "/Users/me/Visa/01-passport.pdf", "source": "/Users/me/Docs/passport.pdf", "hash": "1f0e...64 hex chars" },
+    { "path": "/Users/me/Visa/README.txt", "source": null, "hash": "9a3c...64 hex chars" }
+  ]
+}
+```
+
+| Field | Type | Meaning |
+|---|---|---|
+| `plan_id` | integer | As given. |
+| `operation_id` | integer | Pass it to `aidm undo`. |
+| `files` | array | The copies in plan order, then `README.txt`. `path`: the new file, absolute. `source`: the file it was copied from, `null` for `README.txt`. `hash`: BLAKE3 of the bytes written. |
+
+## `aidm undo <operation-id> [--db <path>] [--json]`
+
+Removes the files one `aidm apply` created, but only those still unchanged: same hash,
+same file (device and inode), and with their source still in place, so undo never
+removes the last copy of a document. Anything else is kept and reported. Folders and the
+user's own files are never removed. Safe to run again: removed files are skipped, kept
+ones are looked at again. Exit `0` even when files are kept; an unknown id is exit `1`.
+
+```json
+{
+  "operation_id": 7,
+  "removed": ["/Users/me/Visa/01-passport.pdf", "/Users/me/Visa/README.txt"],
+  "missing": [],
+  "kept": [{ "path": "/Users/me/Visa/03-p60.pdf", "reason": "changed" }],
+  "already_undone": 0
+}
+```
+
+| Field | Type | Meaning |
+|---|---|---|
+| `removed` | array of strings | Deleted this run. |
+| `missing` | array of strings | Already gone when undo looked. |
+| `kept` | array | Left in place: `path` and a `reason` code: `changed` (edited since), `replaced` (another file now at the path), `used_by_later_apply`, `unreadable`, `source_gone` (the original is gone or changed, so this may be the last copy), `could_not_remove` (the delete failed; a later undo tries again). |
+| `already_undone` | integer | Files an earlier undo already removed or found missing. |
+
+## `aidm dupes [--db <path>] [--json]`
+
+Lists groups of files that hold the same document (spec §4 Flow C). **Read-only:** it
+changes no user file, calls no model and stores no new rows (opening the database may
+still bring its schema up to date, as every command does).
+
+- **Exact** duplicates have the same content hash. They need only `aidm index`.
+- **Near** duplicates are the same document with different bytes (a scan, a photo, a
+  re-saved download). They need the classifications and extracted text stored by
+  `aidm classify`: two files are near duplicates when they agree on the doc type, the
+  person and the type's key date, and their texts share almost all their words (the rules
+  are in `crates/core/src/dupes.rs`).
+
+Only the files the latest `aidm index` run found are compared; empty files are left out
+(they all share one hash but are not copies of a document).
+
+| Argument | Meaning |
+|---|---|
+| `--db <path>` | Index database file, as for `aidm index`. It must exist, or the command fails with exit `1` (and no database is created). |
+| `--json` | Print the result as JSON (shape below) instead of a short report. |
+
+**Exit code:** `0` whether or not duplicates are found. If the index has files but none has a
+classification, stderr says ``warning: no classified files, so only exact duplicates can be found; run
+`aidm classify` first``.
+
+### JSON output
+
+```json
+{
+  "groups": [
+    {
+      "files": [
+        "/Users/me/Docs/bank-statement-2026-10 (1).pdf",
+        "/Users/me/Docs/bank-statement-2026-10.pdf",
+        "/Users/me/Docs/statement-photo.jpg"
+      ],
+      "pairs": [
+        {
+          "first": "/Users/me/Docs/bank-statement-2026-10 (1).pdf",
+          "second": "/Users/me/Docs/bank-statement-2026-10.pdf",
+          "kind": "exact",
+          "overlap": null
+        },
+        {
+          "first": "/Users/me/Docs/bank-statement-2026-10 (1).pdf",
+          "second": "/Users/me/Docs/statement-photo.jpg",
+          "kind": "near",
+          "overlap": 0.953
+        },
+        {
+          "first": "/Users/me/Docs/bank-statement-2026-10.pdf",
+          "second": "/Users/me/Docs/statement-photo.jpg",
+          "kind": "near",
+          "overlap": 0.953
+        }
+      ]
+    }
+  ],
+  "stats": { "files": 52, "groups": 1, "exact_pairs": 1, "near_pairs": 2, "unclassified_files": 0 }
+}
+```
+
+`groups`: files joined by duplicate pairs. Pairs that share a file are one group, so a
+photo that matches both copies of a re-downloaded PDF gives one group of three. Groups are
+sorted by their first file.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `files` | array of string | Every file in the group, absolute paths as in the index, sorted by path. At least two. |
+| `pairs` | array | Every duplicate pair inside the group, sorted by `first`, then `second`. |
+
+A pair:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `first`, `second` | string | The two files; `first` sorts before `second` by path. Neither is marked as the original: for a near pair, the name alone cannot tell which one the user made first. |
+| `kind` | string | `exact` (same hash) or `near` (same document, different bytes). |
+| `overlap` | number or null | For a `near` pair, the share of the shorter text's words that the other text also has, 0 to 1 (a near pair is at least 0.92). `null` for an `exact` pair. |
+
+`stats`: all are non-negative integers.
+
+| Field | Meaning |
+|---|---|
+| `files` | Files compared: current (found by the latest index run) and not empty. |
+| `groups` | Length of `groups`. |
+| `exact_pairs`, `near_pairs` | How many pairs of each kind, over all groups. |
+| `unclassified_files` | Distinct files (by hash) among `files` with no stored classification: they can only be found as exact duplicates. |

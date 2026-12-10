@@ -1,0 +1,17 @@
+{
+  "model": "MiniMaxAI/MiniMax-M3.1-Flash",
+  "prompt_version": "classify-v1",
+  "input_hash": "b6f710d9d118ad66bab4ccf60b7947eacefdc761649d220e39894562a7cb7341",
+  "response": {
+    "content": "{\n  \"confidence\": 0.98,\n  \"doc_type\": \"bank_statement\",\n  \"evidence\": \"Title 'Current account statement' with statement period, sort code and transactions\",\n  \"expiry_date\": null,\n  \"issue_date\": null,\n  \"issuer\": \"Northgate Example Bank\",\n  \"period_end\": \"2026-11-30\",\n  \"period_start\": \"2026-11-01\",\n  \"person_name\": \"Alex Mockridge\"\n}",
+    "tool_calls": [],
+    "usage": {
+      "input_tokens": 1267,
+      "output_tokens": 102,
+      "estimated": false
+    },
+    "finish_reason": "stop",
+    "latency_ms": 985,
+    "ttft_ms": 424
+  }
+}

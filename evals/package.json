@@ -1,0 +1,24 @@
+{
+  "name": "aidm-evals",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Eval harness for ai-doc-manager: runs `aidm ... --json` on replay and scores it against the synthetic dataset.",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "tsx --test src/*.test.ts",
+    "eval": "tsx src/run.ts",
+    "eval:upload": "tsx src/upload.ts"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.7",
+    "tsx": "4.23.15",
+    "typescript": "5.9.3"
+  },
+  "dependencies": {
+    "braintrust": "4.1.0"
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "model": "MiniMaxAI/MiniMax-M3.1-Flash",
+  "prompt_version": "classify-v1",
+  "input_hash": "dd9e8ae169756d76dcd58ef1212caf1e5d433a8ec84de66baf08706b47426e40",
+  "response": {
+    "content": "{\n  \"confidence\": 0.97,\n  \"doc_type\": \"p60\",\n  \"evidence\": \"Title 'P60 End of Year Certificate', tax year to 5 April 2026\",\n  \"expiry_date\": null,\n  \"issue_date\": \"2026-05-20\",\n  \"issuer\": \"Brightwater Widgets Ltd\",\n  \"period_end\": \"2026-04-05\",\n  \"period_start\": \"2025-04-06\",\n  \"person_name\": \"Jordan Fixture\"\n}",
+    "tool_calls": [],
+    "usage": {
+      "input_tokens": 1168,
+      "output_tokens": 112,
+      "estimated": false
+    },
+    "finish_reason": "stop",
+    "latency_ms": 699,
+    "ttft_ms": 250
+  }
+}

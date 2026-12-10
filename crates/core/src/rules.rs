@@ -34,6 +34,27 @@ pub enum Outcome {
     Unknown,
 }
 
+impl Outcome {
+    /// The name shown to the model and stored with a saved plan.
+    pub fn name(self) -> &'static str {
+        match self {
+            Outcome::Pass => "pass",
+            Outcome::Fail => "fail",
+            Outcome::Unknown => "unknown",
+        }
+    }
+
+    /// Reads a stored name back; `None` for a name this version does not know.
+    pub fn parse(name: &str) -> Option<Outcome> {
+        match name {
+            "pass" => Some(Outcome::Pass),
+            "fail" => Some(Outcome::Fail),
+            "unknown" => Some(Outcome::Unknown),
+            _ => None,
+        }
+    }
+}
+
 /// What a result is about: a pack rule, or one of the checks the engine adds on its
 /// own for every requirement. Those extra checks are not written in a pack's `rules:`
 /// list, so they live here instead of in the YAML vocabulary (`packs::Rule`).
@@ -47,6 +68,19 @@ pub enum Check {
     NoDuplicateFiles,
     /// The candidate's type is one of the requirement's `doc_types`.
     DocType,
+}
+
+impl Check {
+    /// The check's name without its value: a pack rule's YAML name, or `count`,
+    /// `no_duplicate_files`, `doc_type`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Check::Rule(rule) => rule.name(),
+            Check::Count(_) => "count",
+            Check::NoDuplicateFiles => "no_duplicate_files",
+            Check::DocType => "doc_type",
+        }
+    }
 }
 
 /// The result of one check, with a reason a person can read.

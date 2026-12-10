@@ -226,7 +226,14 @@ dependencies = [
 name = "aidm-app"
 version = "0.1.0"
 dependencies = [
+ "aidm-core",
+ "anyhow",
+ "chrono",
+ "dirs 7.0.0",
  "gpui-kit",
+ "serde",
+ "tempfile",
+ "toml 0.8.23",
 ]
 
 [[package]]

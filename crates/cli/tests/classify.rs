@@ -202,6 +202,31 @@ fn bad_replies_fall_back_to_the_heuristic() {
 }
 
 #[test]
+fn start_line_on_stderr_has_counts_and_no_path() {
+    let setup = Setup::new();
+    let script = setup.script(&two_good_replies());
+    let output = setup.classify(&[
+        "--provider",
+        "mock",
+        "--mock-script",
+        script.to_str().unwrap(),
+    ]);
+    assert!(output.status.success(), "aidm failed: {}", stderr(&output));
+    let err = stderr(&output);
+    assert!(
+        err.contains("classify: 2 files, provider mock, this may take a few minutes"),
+        "no start line in stderr: {err}"
+    );
+    // Counts only: no temp folder path and no file name on stderr.
+    assert!(!err.contains(setup.tmp.path().to_str().unwrap()));
+    for name in PDFS {
+        assert!(!err.contains(name), "stderr names a file: {err}");
+    }
+    // stdout is still exactly one JSON document.
+    parse(&output);
+}
+
+#[test]
 fn record_then_replay_gives_the_same_answers() {
     let setup = Setup::new();
     let cassettes = setup.tmp.path().join("cassettes");

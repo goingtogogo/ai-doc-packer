@@ -8,6 +8,10 @@ on:
     # Keep these two path lists the same.
     paths:
       - "crates/app/**"
+      # The app builds core in, and core builds in the prompt files and pricing table.
+      - "crates/core/**"
+      - "prompts/**"
+      - "pricing.toml"
       - "Cargo.toml"
       - "Cargo.lock"
       - "rust-toolchain.toml"
@@ -16,6 +20,10 @@ on:
     branches: [main]
     paths:
       - "crates/app/**"
+      # The app builds core in, and core builds in the prompt files and pricing table.
+      - "crates/core/**"
+      - "prompts/**"
+      - "pricing.toml"
       - "Cargo.toml"
       - "Cargo.lock"
       - "rust-toolchain.toml"

@@ -1,0 +1,206 @@
+// Runs the product through its CLI contract (docs/cli.md, ADR 0002): `aidm index` then
+// `aidm classify --json`. Never with `--provider live`: evals in tests and CI are free.
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, relative, sep } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import type { Fields } from "./dataset.ts";
+import { aidmBinary } from "./paths.ts";
+
+/** One file of `aidm classify --json`, with `path` made relative to the corpus. */
+export interface ClassifiedFile extends Fields {
+  path: string;
+  hash: string;
+  confidence: number;
+  evidence: string | null;
+  fallback_level: number;
+  model: string;
+  prompt_version: string | null;
+}
+
+export interface ClassifyError {
+  path: string;
+  reason: string;
+}
+
+export interface ClassifyOutput {
+  files: ClassifiedFile[];
+  errors: ClassifyError[];
+}
+
+/**
+ * Who answers the model calls.
+ * - `replay`: the recorded replies in `cassettes`; a request with no cassette is a miss.
+ * - `heuristic`: the no-LLM baseline. There is no flag for it, so this gives the mock
+ *   provider an empty script: every model call fails, and the fallback chain ends at the
+ *   heuristic classifier (`fallback_level` 3). Images and scanned pages need the vision
+ *   model, so they fail to extract and count as errors, as they would with no model.
+ */
+export type Mode = { kind: "replay"; cassettes: string } | { kind: "heuristic" };
+
+export interface ClassifyRun {
+  output: ClassifyOutput;
+  exitCode: number;
+  stderr: string;
+  /** Prompt versions of the model calls that got an answer in this run, sorted. */
+  promptVersions: string[];
+}
+
+/**
+ * Indexes `corpus` and classifies it, in a fresh temp folder for each call: its own
+ * index database and its own HOME, so the extraction cache (spec §7.2) of one run never
+ * leaks into the next. Without that, the heuristic run would reuse the model's image
+ * transcriptions and the baseline would get model help.
+ */
+export function runClassify(corpus: string, mode: Mode): ClassifyRun {
+  const work = mkdtempSync(join(tmpdir(), "aidm-evals-"));
+  try {
+    const home = join(work, "home");
+    mkdirSync(home);
+    const db = join(work, "index.sqlite");
+    const env = {
+      ...process.env,
+      HOME: home,
+      // On Linux the cache and data folders follow these when they are set.
+      XDG_CACHE_HOME: join(home, ".cache"),
+      XDG_DATA_HOME: join(home, ".local", "share"),
+      // A Keychain service that holds no key, so no run can ever read the real one.
+      AIDM_KEYCHAIN_SERVICE: "aidm-evals-no-key",
+    };
+    // Canonical, so it matches the absolute paths the index stores.
+    const corpusDir = realpathSync(corpus);
+
+    const index = spawnSync(aidmBinary(), ["index", corpusDir, "--db", db, "--json"], {
+      env,
+      encoding: "utf8",
+    });
+    if (index.error) {
+      throw new Error(`cannot run ${aidmBinary()} (build it with \`cargo build -p aidm-cli\`, or set AIDM_BIN): ${index.error.message}`);
+    }
+    if (index.status !== 0) {
+      throw new Error(`aidm index failed (exit ${index.status}): ${index.stderr}`);
+    }
+
+    // A config file that does not exist means the built-in defaults, which name the model
+    // the cassettes were recorded with. A real provider.toml on this machine could name
+    // another model, and every request would miss.
+    const args = ["classify", "--db", db, "--config", join(work, "provider.toml"), "--json"];
+    if (mode.kind === "replay") {
+      args.push("--replay", mode.cassettes);
+    } else {
+      const script = join(work, "empty-script.json");
+      writeFileSync(script, "[]\n");
+      args.push("--provider", "mock", "--mock-script", script);
+    }
+    const classify = spawnSync(aidmBinary(), args, {
+      env,
+      encoding: "utf8",
+      maxBuffer: 64 * 1024 * 1024,
+    });
+    // With exit 1 from a replay miss, stdout still holds the partial result; with any
+    // other failure it is empty (docs/cli.md).
+    if (classify.stdout.trim() === "") {
+      throw new Error(`aidm classify printed nothing (exit ${classify.status}): ${classify.stderr}`);
+    }
+    const raw = JSON.parse(classify.stdout) as ClassifyOutput;
+    return {
+      output: {
+        files: raw.files.map((file) => ({ ...file, path: relativeTo(corpusDir, file.path) })),
+        errors: raw.errors.map((error) => ({ ...error, path: relativeTo(corpusDir, error.path) })),
+      },
+      exitCode: classify.status ?? 1,
+      stderr: classify.stderr,
+      promptVersions: answeredPromptVersions(db),
+    };
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+}
+
+/**
+ * The prompt versions the run really used, read from the `traces` table `aidm classify`
+ * writes to its index database (spec §9): one row per model call. Only calls that got an
+ * answer count, so a heuristic run, whose calls all fail, used none. The JSON output names
+ * only the classify prompt; the transcribe prompt shows up here only.
+ */
+function answeredPromptVersions(db: string): string[] {
+  const database = new DatabaseSync(db, { readOnly: true });
+  try {
+    const rows = database
+      .prepare("SELECT DISTINCT prompt_version FROM traces WHERE status = 'ok' AND prompt_version IS NOT NULL ORDER BY 1")
+      .all() as Array<{ prompt_version: string }>;
+    return rows.map((row) => row.prompt_version);
+  } finally {
+    database.close();
+  }
+}
+
+/**
+ * The CLI prints absolute paths; the dataset and the results file use paths relative to
+ * the corpus. Results are committed, so an absolute path (with the user's home folder)
+ * must never reach them.
+ */
+export function relativeTo(corpusDir: string, path: string): string {
+  const rel = relative(corpusDir, path);
+  if (rel.startsWith("..") || rel === path) {
+    throw new Error(`a file outside the corpus: ${rel}`);
+  }
+  return rel.split(sep).join("/");
+}
+
+/**
+ * Files that only extract on macOS, with the exact error each gives elsewhere: HEIC needs
+ * `sips`, and scanned PDF pages need CoreGraphics. The same list as
+ * `crates/cli/tests/replay_v1.rs`. Off macOS (the Ubuntu CI job) they fail before any
+ * model call, so they are errors, never replay misses.
+ */
+export const MACOS_ONLY: ReadonlyArray<readonly [string, string]> = [
+  ["jordan/IMG_0412.HEIC", "converting images is not supported on this platform"],
+  ["jordan/scan-2026-12-02.pdf", "rendering PDFs is not supported on this platform"],
+  ["priya/Scan 14.pdf", "rendering PDFs is not supported on this platform"],
+];
+
+/**
+ * What is wrong with a replay run, or an empty list. A replay must exit 0 (a miss exits
+ * 1), answer every file from a cassette (`fallback_level` 0) and have no errors, except
+ * the macOS-only files when not on macOS.
+ */
+export function replayProblems(run: ClassifyRun, platform: string): string[] {
+  const problems: string[] = [];
+  if (run.exitCode !== 0) {
+    problems.push(`aidm classify --replay exited ${run.exitCode}: ${run.stderr.trim()}`);
+  }
+  for (const file of run.output.files) {
+    if (file.fallback_level !== 0) {
+      problems.push(`${file.path}: answered at fallback_level ${file.fallback_level}, not from a cassette`);
+    }
+  }
+  for (const error of run.output.errors) {
+    const allowed =
+      platform !== "darwin" &&
+      MACOS_ONLY.some(([file, reason]) => file === error.path && reason === error.reason);
+    if (!allowed) {
+      problems.push(`${error.path}: ${error.reason}`);
+    }
+  }
+  return problems;
+}
+
+/**
+ * What is wrong with a heuristic run. Every answer must come from the heuristic: if the
+ * mock ever stops failing an empty script, this says so instead of quietly changing the
+ * baseline.
+ */
+export function heuristicProblems(run: ClassifyRun): string[] {
+  const problems: string[] = [];
+  if (run.exitCode !== 0) {
+    problems.push(`aidm classify (heuristic) exited ${run.exitCode}: ${run.stderr.trim()}`);
+  }
+  for (const file of run.output.files) {
+    if (file.fallback_level !== 3) {
+      problems.push(`${file.path}: answered at fallback_level ${file.fallback_level}, not by the heuristic`);
+    }
+  }
+  return problems;
+}

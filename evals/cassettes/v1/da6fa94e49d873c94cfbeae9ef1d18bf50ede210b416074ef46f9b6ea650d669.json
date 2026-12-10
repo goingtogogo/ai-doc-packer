@@ -1,0 +1,17 @@
+{
+  "model": "MiniMaxAI/MiniMax-M3.1-Flash",
+  "prompt_version": "classify-v1",
+  "input_hash": "c924889135186c0e31d3ab58eca4351c9c0e63e7081b99919b170cce100ef3d4",
+  "response": {
+    "content": "{\"confidence\": 0.99, \"doc_type\": \"utility_bill\", \"evidence\": \"Title 'Your energy bill' from Lumen Energy Test Co with billing period and electricity/gas usage\", \"expiry_date\": null, \"issue_date\": \"2026-11-16\", \"issuer\": \"Lumen Energy Test Co\", \"period_end\": \"2026-11-14\", \"period_start\": \"2026-10-15\", \"person_name\": \"Jordan Fixture\"}",
+    "tool_calls": [],
+    "usage": {
+      "input_tokens": 1135,
+      "output_tokens": 104,
+      "estimated": false
+    },
+    "finish_reason": "stop",
+    "latency_ms": 850,
+    "ttft_ms": 346
+  }
+}

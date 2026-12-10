@@ -1,0 +1,17 @@
+{
+  "model": "MiniMaxAI/MiniMax-M3.1-Flash",
+  "prompt_version": "classify-v1",
+  "input_hash": "bcd667863024e633730d8f10e2ac552dfc186e268a8dba1968b8df9b6caa1b88",
+  "response": {
+    "content": "{\"confidence\": 0.98, \"doc_type\": \"employment_letter\", \"evidence\": \"Letter titled \\\"Confirmation of employment\\\" confirming employment, salary and start date\", \"expiry_date\": null, \"issue_date\": \"2026-11-20\", \"issuer\": \"Quillfeather Analytics plc\", \"period_end\": null, \"period_start\": \"2025-01-06\", \"person_name\": \"Priya Sampleton\"}",
+    "tool_calls": [],
+    "usage": {
+      "input_tokens": 1158,
+      "output_tokens": 96,
+      "estimated": false
+    },
+    "finish_reason": "stop",
+    "latency_ms": 1033,
+    "ttft_ms": 508
+  }
+}

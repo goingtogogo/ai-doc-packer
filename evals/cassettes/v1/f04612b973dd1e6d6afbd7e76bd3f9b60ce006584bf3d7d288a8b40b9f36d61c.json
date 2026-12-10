@@ -1,0 +1,17 @@
+{
+  "model": "MiniMaxAI/MiniMax-M3.1-Flash",
+  "prompt_version": "classify-v1",
+  "input_hash": "11474d8724ea17d1e9754c3edf314655bfc7d21dc26f242277c5f84b72ddca07",
+  "response": {
+    "content": "{\"confidence\": 0.99, \"doc_type\": \"payslip\", \"evidence\": \"Title 'Payslip' with pay period November 2026, pay date 27 November 2026, payments and deductions including basic salary, PAYE tax and National Insurance\", \"expiry_date\": null, \"issue_date\": \"2026-11-27\", \"issuer\": \"Brightwater Widgets Ltd\", \"period_end\": \"2026-11-30\", \"period_start\": \"2026-11-01\", \"person_name\": \"Jordan Fixture\"}",
+    "tool_calls": [],
+    "usage": {
+      "input_tokens": 1161,
+      "output_tokens": 119,
+      "estimated": false
+    },
+    "finish_reason": "stop",
+    "latency_ms": 927,
+    "ttft_ms": 344
+  }
+}

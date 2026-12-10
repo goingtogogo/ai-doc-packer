@@ -1,0 +1,17 @@
+{
+  "model": "MiniMaxAI/MiniMax-M3.1-Flash",
+  "prompt_version": "transcribe-v1",
+  "input_hash": "71f12ae52388196cc306fece3fd5b50f1a024b6fc29378e9f4bfd7575c565b72",
+  "response": {
+    "content": "PASSPORT\nRepublic of Exampleland: personal data page (fictional country)\nType | P\nPassport No. | 990001234\nSurname | FIXTURE\nGiven names | JORDAN\nNationality | Republic of Exampleland\nDate of birth | 17 April 1991\nDate of issue | 1 June 2022\nDate of expiry | 31 May 2032\nAuthority | Republic of Exampleland Passport Authority (fictional)\nP<XXXFIXTURE<<JORDAN<<<<<<<<<<<<\n990001234<0XXX<SYNTHETIC<<<<<<<<\nSYNTHETIC\nSYNTHETIC TEST DOCUMENT: fake person, fake organisation, fake numbers. Not a real document.",
+    "tool_calls": [],
+    "usage": {
+      "input_tokens": 3866,
+      "output_tokens": 156,
+      "estimated": false
+    },
+    "finish_reason": "stop",
+    "latency_ms": 3892,
+    "ttft_ms": 3389
+  }
+}

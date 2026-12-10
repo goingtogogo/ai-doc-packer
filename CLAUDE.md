@@ -9,7 +9,7 @@ touches before changing anything. Decisions and their reasons live in `docs/deci
 ```
 crates/core    all logic: index, extract, classify, packs, rules, planner, apply/undo,
                providers, telemetry. No UI deps.
-crates/cli     binary `aidm` (index | classify | pack | dupes, all with --json)
+crates/cli     binary `aidm` (index | classify | pack | apply | undo | dupes, all with --json)
 crates/app     GPUI + gpui-component desktop app; thin layer over core. macOS only.
 crates/server  Axum + PostgreSQL: trace ingest + dashboard
 evals/         TypeScript + Braintrust harness; calls `aidm ... --json`
@@ -32,7 +32,10 @@ CI (`.github/workflows/ci.yml`, ubuntu-latest) runs the same three checks, with
 `cargo test --locked`, on every PR and push to `main`. `app.yml` lints, builds and tests the app on macOS only
 when app paths change.
 `core-macos.yml` lints and tests `core` on macOS only when core, `packs/` or build files change.
-TypeScript: `fixtures/` has `npm run typecheck` and `npm test` (CI runs both); `evals/` not set up yet.
+TypeScript: `fixtures/` has `npm run typecheck` and `npm test` (CI runs both). `evals/` has
+the same two plus `npm run eval` (replays `evals/cassettes/v1` with the heuristic baseline
+alongside and writes `evals/results/<timestamp>.json`; needs `cargo build -p aidm-cli` first);
+CI runs all three. `npm run eval:upload` (Braintrust, key from Keychain) is for the owner only.
 
 ## Rules that never bend
 

@@ -1,0 +1,17 @@
+{
+  "model": "MiniMaxAI/MiniMax-M3.1-Flash",
+  "prompt_version": "transcribe-v1",
+  "input_hash": "f74b53571b41a13c8f2f73ee6eeec88c996bebe520f46b932e0069cdecd8a0c4",
+  "response": {
+    "content": "ME OPENING MY INBOX\nSYNTHETIC\nON A MONDAY\nSYNTHETIC TEST DOCUMENT: fake person, fake organisation, fake numbers. Not a real document.",
+    "tool_calls": [],
+    "usage": {
+      "input_tokens": 1503,
+      "output_tokens": 42,
+      "estimated": false
+    },
+    "finish_reason": "stop",
+    "latency_ms": 734,
+    "ttft_ms": 565
+  }
+}

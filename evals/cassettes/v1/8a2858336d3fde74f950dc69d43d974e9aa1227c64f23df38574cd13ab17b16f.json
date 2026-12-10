@@ -1,0 +1,17 @@
+{
+  "model": "MiniMaxAI/MiniMax-M3.1-Flash",
+  "prompt_version": "classify-v1",
+  "input_hash": "e94b3804c1d3b49978f8c7368cd380e71f95681da20587177ba012a5690a4852",
+  "response": {
+    "content": "{\n  \"confidence\": 0.99,\n  \"doc_type\": \"passport\",\n  \"evidence\": \"Title 'PASSPORT', 'Type P', machine readable zone with surname FIXTURE and given names JORDAN\",\n  \"expiry_date\": \"2032-05-31\",\n  \"issue_date\": \"2022-06-01\",\n  \"issuer\": \"Republic of Exampleland Passport Authority\",\n  \"period_end\": null,\n  \"period_start\": null,\n  \"person_name\": \"JORDAN FIXTURE\"\n}",
+    "tool_calls": [],
+    "usage": {
+      "input_tokens": 1112,
+      "output_tokens": 117,
+      "estimated": false
+    },
+    "finish_reason": "stop",
+    "latency_ms": 753,
+    "ttft_ms": 236
+  }
+}

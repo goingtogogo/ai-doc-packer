@@ -1,0 +1,17 @@
+{
+  "model": "MiniMaxAI/MiniMax-M3.1-Flash",
+  "prompt_version": "transcribe-v1",
+  "input_hash": "b669212b8daf8a2fd43d4a7ba3f547d9fa44d3d6f8e3f7f327ae9369ea46cec3",
+  "response": {
+    "content": "Riverbend Water & Power Test Ltd\nBill date: 16 November 2026\nAccount: LU-PRIYA-7781\nYour energy bill\nPriya Sampleton\n27 Placeholder Road\nSampleton\nZZ99 4DD\nBilling period | 15 October 2026 to 14 November 2026\nSupply address | 27 Placeholder Road, Sampleton, ZZ99 4DD\nElectricity used | 212 kWh\nGas used | 640 kWh\nStanding charges | £18.60\nTotal charges this period | £88.40\nPayment method | Monthly direct debit\nQuestions? Call 07700 900999 (fictional number).\nSYNTHETIC\nSYNTHETIC TEST DOCUMENT: fake person, fake organisation, fake numbers. Not a real document.",
+    "tool_calls": [],
+    "usage": {
+      "input_tokens": 3866,
+      "output_tokens": 175,
+      "estimated": false
+    },
+    "finish_reason": "stop",
+    "latency_ms": 1568,
+    "ttft_ms": 1078
+  }
+}

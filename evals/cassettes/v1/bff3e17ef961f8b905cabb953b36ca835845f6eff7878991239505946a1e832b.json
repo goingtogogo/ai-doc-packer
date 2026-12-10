@@ -1,0 +1,17 @@
+{
+  "model": "MiniMaxAI/MiniMax-M3.1-Flash",
+  "prompt_version": "transcribe-v1",
+  "input_hash": "1cf99504ee53567c23ca6284e904164b703cfb3b2ff9bf18aa4ebc0628171186",
+  "response": {
+    "content": "Payslip\nPay period: September 2026\nPay date: 28 September 2026\nQuillfeather Analytics plc (fictional)\nUnit 3, Mock Business Park\nSampleton\nZZ99 5EE\nEmployee | Priya Sampleton\nJob title | Senior Nurse Practitioner\nNI number | QQ 98 76 54 C\nTax code | 1257L\nPeriod | 1 September 2026 to 30 September 2026\nPayments and deductions\nItem | Amount\nBasic salary | £4,291.67\nIncome tax (PAYE) | -£729.58\nNational Insurance | -£257.50\nPension (employee 5%) | -£214.58\nNet pay | £3,090.01\nPaid by BACS to Crestline Sample Building Society, account ending 7890.\nSYNTHETIC\nSYNTHETIC TEST DOCUMENT: fake person, fake organisation, fake numbers. Not a real document.",
+    "tool_calls": [],
+    "usage": {
+      "input_tokens": 3119,
+      "output_tokens": 211,
+      "estimated": false
+    },
+    "finish_reason": "stop",
+    "latency_ms": 2583,
+    "ttft_ms": 1374
+  }
+}

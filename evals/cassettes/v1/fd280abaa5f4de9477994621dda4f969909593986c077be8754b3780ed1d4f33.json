@@ -1,0 +1,17 @@
+{
+  "model": "MiniMaxAI/MiniMax-M3.1-Flash",
+  "prompt_version": "transcribe-v1",
+  "input_hash": "b961bb0dab9c28e42729ea1976c1e52c73ba8e50311b52b5dde7b3cc026b23b7",
+  "response": {
+    "content": "BIOMETRIC RESIDENCE PERMIT\nMock-up for software testing. Not issued by the Home Office.\nScan of both sides, front then back.\nCard number | ZX9000034\nSurname | SAMPLETON\nGiven names | PRIYA\nValid until | 31 August 2029\nType of permit | RESIDENCE PERMIT\nRemarks | SKILLED WORKER. WORK RESTRICTED TO SPONSOR.\nPlace of issue | UK\nDate of issue | 15 March 2021\nDate of birth | 2 November 1987\nNationality | Federation of Testovia\nNI number | QQ 98 76 54 C\nSYNTHETIC\nSYNTHETIC TEST DOCUMENT: fake person, fake organisation, fake numbers. Not a real document.",
+    "tool_calls": [],
+    "usage": {
+      "input_tokens": 2927,
+      "output_tokens": 168,
+      "estimated": false
+    },
+    "finish_reason": "stop",
+    "latency_ms": 2058,
+    "ttft_ms": 1534
+  }
+}

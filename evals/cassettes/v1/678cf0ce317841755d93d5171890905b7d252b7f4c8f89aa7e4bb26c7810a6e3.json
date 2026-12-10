@@ -1,0 +1,17 @@
+{
+  "model": "MiniMaxAI/MiniMax-M3.1-Flash",
+  "prompt_version": "classify-v1",
+  "input_hash": "547c0b00fbb44a2c1454ce88de4feda7133e4d67aa0271a32c14bc0304540bdc",
+  "response": {
+    "content": "{\n  \"confidence\": 0.99,\n  \"doc_type\": \"p60\",\n  \"evidence\": \"Title 'P60 End of Year Certificate', tax year to 5 April 2026, issued 20 May 2026\",\n  \"expiry_date\": null,\n  \"issue_date\": \"2026-05-20\",\n  \"issuer\": \"Quillfeather Analytics plc\",\n  \"period_end\": \"2026-04-05\",\n  \"period_start\": \"2025-04-06\",\n  \"person_name\": \"Priya Sampleton\"\n}",
+    "tool_calls": [],
+    "usage": {
+      "input_tokens": 1171,
+      "output_tokens": 124,
+      "estimated": false
+    },
+    "finish_reason": "stop",
+    "latency_ms": 1140,
+    "ttft_ms": 622
+  }
+}

@@ -1,4 +1,6 @@
 # UK visa / immigration pack (spec §5). Rule meanings are listed in spec §5.
+# Every slot has name_matches_owner: each of these documents names a person, and another
+# person's copy must never fill the owner's pack.
 id: uk-visa
 name: UK visa application
 requirements:
@@ -6,31 +8,31 @@ requirements:
     label: Passport
     doc_types: [passport]
     count: 1
-    rules: [not_expired, most_recent]
+    rules: [not_expired, most_recent, name_matches_owner]
 
   - id: right_to_work
     label: Right to live and work (e-visa share code or BRP)
     doc_types: [evisa, brp]
     count: 1
-    rules: [not_expired, most_recent]
+    rules: [not_expired, most_recent, name_matches_owner]
 
   - id: p60
     label: P60 for the latest complete tax year
     doc_types: [p60]
     count: 1
-    rules: [latest_tax_year]
+    rules: [latest_tax_year, name_matches_owner]
 
   - id: payslips
     label: Payslips, last 3 months
     doc_types: [payslip]
     count: 3
-    rules: [{ covers_last_months: 3 }, consecutive_months]
+    rules: [{ covers_last_months: 3 }, consecutive_months, name_matches_owner]
 
   - id: bank_statements
     label: Bank statements, last 3 months
     doc_types: [bank_statement]
     count: 1
-    rules: [{ covers_last_months: 3 }]
+    rules: [{ covers_last_months: 3 }, name_matches_owner]
 
   - id: proof_of_address
     label: Proof of address (utility or council tax bill)

@@ -1,0 +1,1807 @@
+{
+  "created_at": "2026-12-10T11:39:32.154Z",
+  "dataset": {
+    "version": "v1",
+    "as_of": "2026-12-09",
+    "corpus": "fixtures/corpus/v1",
+    "documents": 52
+  },
+  "platform": "darwin",
+  "aidm_version": "aidm 0.1.0",
+  "cassettes": "evals/cassettes/v1",
+  "prompt_versions": [
+    "classify-v1",
+    "transcribe-v1"
+  ],
+  "runs": {
+    "model": {
+      "models": [
+        "MiniMaxAI/MiniMax-M3.1-Flash"
+      ],
+      "prompt_versions": [
+        "classify-v1",
+        "transcribe-v1"
+      ],
+      "fallback_levels": [
+        52,
+        0,
+        0,
+        0
+      ],
+      "errors": 0,
+      "classify": {
+        "documents": 52,
+        "answered": 52,
+        "accuracy": 1,
+        "macro_f1": 1
+      },
+      "extract": {
+        "dates": {
+          "scored": 125,
+          "matched": 116,
+          "exact_match": 0.928
+        },
+        "issue_date": {
+          "scored": 50,
+          "matched": 41,
+          "exact_match": 0.82
+        },
+        "expiry_date": {
+          "scored": 15,
+          "matched": 15,
+          "exact_match": 1
+        },
+        "period_start": {
+          "scored": 29,
+          "matched": 29,
+          "exact_match": 1
+        },
+        "period_end": {
+          "scored": 31,
+          "matched": 31,
+          "exact_match": 1
+        },
+        "tax_year": {
+          "scored": 5,
+          "matched": 5,
+          "exact_match": 1
+        },
+        "issuer": {
+          "scored": 50,
+          "matched": 18,
+          "exact_match": 0.36
+        }
+      }
+    },
+    "heuristic": {
+      "models": [
+        "heuristic"
+      ],
+      "prompt_versions": [],
+      "fallback_levels": [
+        0,
+        0,
+        0,
+        40
+      ],
+      "errors": 12,
+      "classify": {
+        "documents": 52,
+        "answered": 40,
+        "accuracy": 0.7692,
+        "macro_f1": 0.882
+      },
+      "extract": {
+        "dates": {
+          "scored": 125,
+          "matched": 0,
+          "exact_match": 0
+        },
+        "issue_date": {
+          "scored": 50,
+          "matched": 0,
+          "exact_match": 0
+        },
+        "expiry_date": {
+          "scored": 15,
+          "matched": 0,
+          "exact_match": 0
+        },
+        "period_start": {
+          "scored": 29,
+          "matched": 0,
+          "exact_match": 0
+        },
+        "period_end": {
+          "scored": 31,
+          "matched": 0,
+          "exact_match": 0
+        },
+        "tax_year": {
+          "scored": 5,
+          "matched": 0,
+          "exact_match": 0
+        },
+        "issuer": {
+          "scored": 50,
+          "matched": 0,
+          "exact_match": 0
+        }
+      }
+    }
+  },
+  "cases": [
+    {
+      "file": "jordan/IMG_0412.HEIC",
+      "owner": "jordan",
+      "as_of": "2026-12-09",
+      "dataset_version": "v1",
+      "distractor": null,
+      "expected": {
+        "doc_type": "driving_licence",
+        "issue_date": "2023-02-10",
+        "expiry_date": "2033-02-09",
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": "Driver licensing agency (mock-up)"
+      },
+      "model": {
+        "doc_type": "driving_licence",
+        "issue_date": "2023-02-10",
+        "expiry_date": "2033-02-09",
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": null
+      },
+      "heuristic": null
+    },
+    {
+      "file": "jordan/bank-statement-2026-09.pdf",
+      "owner": "jordan",
+      "as_of": "2026-12-09",
+      "dataset_version": "v1",
+      "distractor": null,
+      "expected": {
+        "doc_type": "bank_statement",
+        "issue_date": "2026-09-30",
+        "expiry_date": null,
+        "period_start": "2026-09-01",
+        "period_end": "2026-09-30",
+        "tax_year": null,
+        "issuer": "Northgate Example Bank"
+      },
+      "model": {
+        "doc_type": "bank_statement",
+        "issue_date": null,
+        "expiry_date": null,
+        "period_start": "2026-09-01",
+        "period_end": "2026-09-30",
+        "tax_year": null,
+        "issuer": "Northgate Example Bank"
+      },
+      "heuristic": {
+        "doc_type": "bank_statement",
+        "issue_date": null,
+        "expiry_date": null,
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": null
+      }
+    },
+    {
+      "file": "jordan/bank-statement-2026-10 (1).pdf",
+      "owner": "jordan",
+      "as_of": "2026-12-09",
+      "dataset_version": "v1",
+      "distractor": "duplicate",
+      "expected": {
+        "doc_type": "bank_statement",
+        "issue_date": "2026-10-31",
+        "expiry_date": null,
+        "period_start": "2026-10-01",
+        "period_end": "2026-10-31",
+        "tax_year": null,
+        "issuer": "Northgate Example Bank"
+      },
+      "model": {
+        "doc_type": "bank_statement",
+        "issue_date": null,
+        "expiry_date": null,
+        "period_start": "2026-10-01",
+        "period_end": "2026-10-31",
+        "tax_year": null,
+        "issuer": "Northgate Example Bank"
+      },
+      "heuristic": {
+        "doc_type": "bank_statement",
+        "issue_date": null,
+        "expiry_date": null,
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": null
+      }
+    },
+    {
+      "file": "jordan/bank-statement-2026-10.pdf",
+      "owner": "jordan",
+      "as_of": "2026-12-09",
+      "dataset_version": "v1",
+      "distractor": null,
+      "expected": {
+        "doc_type": "bank_statement",
+        "issue_date": "2026-10-31",
+        "expiry_date": null,
+        "period_start": "2026-10-01",
+        "period_end": "2026-10-31",
+        "tax_year": null,
+        "issuer": "Northgate Example Bank"
+      },
+      "model": {
+        "doc_type": "bank_statement",
+        "issue_date": null,
+        "expiry_date": null,
+        "period_start": "2026-10-01",
+        "period_end": "2026-10-31",
+        "tax_year": null,
+        "issuer": "Northgate Example Bank"
+      },
+      "heuristic": {
+        "doc_type": "bank_statement",
+        "issue_date": null,
+        "expiry_date": null,
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": null
+      }
+    },
+    {
+      "file": "jordan/bank-statement-2026-11.pdf",
+      "owner": "jordan",
+      "as_of": "2026-12-09",
+      "dataset_version": "v1",
+      "distractor": null,
+      "expected": {
+        "doc_type": "bank_statement",
+        "issue_date": "2026-11-30",
+        "expiry_date": null,
+        "period_start": "2026-11-01",
+        "period_end": "2026-11-30",
+        "tax_year": null,
+        "issuer": "Northgate Example Bank"
+      },
+      "model": {
+        "doc_type": "bank_statement",
+        "issue_date": null,
+        "expiry_date": null,
+        "period_start": "2026-11-01",
+        "period_end": "2026-11-30",
+        "tax_year": null,
+        "issuer": "Northgate Example Bank"
+      },
+      "heuristic": {
+        "doc_type": "bank_statement",
+        "issue_date": null,
+        "expiry_date": null,
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": null
+      }
+    },
+    {
+      "file": "jordan/brp.pdf",
+      "owner": "jordan",
+      "as_of": "2026-12-09",
+      "dataset_version": "v1",
+      "distractor": null,
+      "expected": {
+        "doc_type": "brp",
+        "issue_date": "2021-03-15",
+        "expiry_date": "2029-08-31",
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": "UK immigration authority (mock-up)"
+      },
+      "model": {
+        "doc_type": "brp",
+        "issue_date": "2021-03-15",
+        "expiry_date": "2029-08-31",
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": "Home Office"
+      },
+      "heuristic": {
+        "doc_type": "brp",
+        "issue_date": null,
+        "expiry_date": null,
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": null
+      }
+    },
+    {
+      "file": "jordan/council-tax-2026-27.pdf",
+      "owner": "jordan",
+      "as_of": "2026-12-09",
+      "dataset_version": "v1",
+      "distractor": null,
+      "expected": {
+        "doc_type": "council_tax_bill",
+        "issue_date": "2026-03-09",
+        "expiry_date": null,
+        "period_start": "2026-04-01",
+        "period_end": "2027-03-31",
+        "tax_year": null,
+        "issuer": "Exampleford Borough Council (fictional)"
+      },
+      "model": {
+        "doc_type": "council_tax_bill",
+        "issue_date": "2026-03-09",
+        "expiry_date": null,
+        "period_start": "2026-04-01",
+        "period_end": "2027-03-31",
+        "tax_year": null,
+        "issuer": "Exampleford Borough Council"
+      },
+      "heuristic": {
+        "doc_type": "council_tax_bill",
+        "issue_date": null,
+        "expiry_date": null,
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": null
+      }
+    },
+    {
+      "file": "jordan/driving-licence.pdf",
+      "owner": "jordan",
+      "as_of": "2026-12-09",
+      "dataset_version": "v1",
+      "distractor": null,
+      "expected": {
+        "doc_type": "driving_licence",
+        "issue_date": "2023-02-10",
+        "expiry_date": "2033-02-09",
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": "Driver licensing agency (mock-up)"
+      },
+      "model": {
+        "doc_type": "driving_licence",
+        "issue_date": "2023-02-10",
+        "expiry_date": "2033-02-09",
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": "Driver licensing agency (mock-up)"
+      },
+      "heuristic": {
+        "doc_type": "driving_licence",
+        "issue_date": null,
+        "expiry_date": null,
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": null
+      }
+    },
+    {
+      "file": "jordan/employment-letter.pdf",
+      "owner": "jordan",
+      "as_of": "2026-12-09",
+      "dataset_version": "v1",
+      "distractor": null,
+      "expected": {
+        "doc_type": "employment_letter",
+        "issue_date": "2026-11-20",
+        "expiry_date": null,
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": "Brightwater Widgets Ltd (fictional)"
+      },
+      "model": {
+        "doc_type": "employment_letter",
+        "issue_date": "2026-11-20",
+        "expiry_date": null,
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": "Brightwater Widgets Ltd (fictional)"
+      },
+      "heuristic": {
+        "doc_type": "employment_letter",
+        "issue_date": null,
+        "expiry_date": null,
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": null
+      }
+    },
+    {
+      "file": "jordan/evisa-status.pdf",
+      "owner": "jordan",
+      "as_of": "2026-12-09",
+      "dataset_version": "v1",
+      "distractor": null,
+      "expected": {
+        "doc_type": "evisa",
+        "issue_date": "2026-10-05",
+        "expiry_date": "2029-08-31",
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": "UK immigration status service (mock-up)"
+      },
+      "model": {
+        "doc_type": "evisa",
+        "issue_date": "2026-10-05",
+        "expiry_date": "2029-08-31",
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": "Home Office"
+      },
+      "heuristic": {
+        "doc_type": "evisa",
+        "issue_date": null,
+        "expiry_date": null,
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": null
+      }
+    },
+    {
+      "file": "jordan/meme-tests-green.png",
+      "owner": "jordan",
+      "as_of": "2026-12-09",
+      "dataset_version": "v1",
+      "distractor": "unrelated",
+      "expected": {
+        "doc_type": "other",
+        "issue_date": null,
+        "expiry_date": null,
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": null
+      },
+      "model": {
+        "doc_type": "other",
+        "issue_date": null,
+        "expiry_date": null,
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": null
+      },
+      "heuristic": null
+    },
+    {
+      "file": "jordan/p45-old-mill-sample-co.pdf",
+      "owner": "jordan",
+      "as_of": "2026-12-09",
+      "dataset_version": "v1",
+      "distractor": "p45_not_p60",
+      "expected": {
+        "doc_type": "p45",
+        "issue_date": "2025-01-10",
+        "expiry_date": null,
+        "period_start": null,
+        "period_end": "2024-12-31",
+        "tax_year": "2024-25",
+        "issuer": "Old Mill Sample Co (fictional)"
+      },
+      "model": {
+        "doc_type": "p45",
+        "issue_date": "2025-01-10",
+        "expiry_date": null,
+        "period_start": null,
+        "period_end": "2024-12-31",
+        "tax_year": "2024-25",
+        "issuer": "Old Mill Sample Co (fictional)"
+      },
+      "heuristic": {
+        "doc_type": "p45",
+        "issue_date": null,
+        "expiry_date": null,
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": null
+      }
+    },
+    {
+      "file": "jordan/p60-2025-26.pdf",
+      "owner": "jordan",
+      "as_of": "2026-12-09",
+      "dataset_version": "v1",
+      "distractor": null,
+      "expected": {
+        "doc_type": "p60",
+        "issue_date": "2026-05-20",
+        "expiry_date": null,
+        "period_start": "2025-04-06",
+        "period_end": "2026-04-05",
+        "tax_year": "2025-26",
+        "issuer": "Brightwater Widgets Ltd (fictional)"
+      },
+      "model": {
+        "doc_type": "p60",
+        "issue_date": "2026-05-20",
+        "expiry_date": null,
+        "period_start": "2025-04-06",
+        "period_end": "2026-04-05",
+        "tax_year": "2025-26",
+        "issuer": "Brightwater Widgets Ltd"
+      },
+      "heuristic": {
+        "doc_type": "p60",
+        "issue_date": null,
+        "expiry_date": null,
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": null
+      }
+    },
+    {
+      "file": "jordan/passport-old.pdf",
+      "owner": "jordan",
+      "as_of": "2026-12-09",
+      "dataset_version": "v1",
+      "distractor": "expired",
+      "expected": {
+        "doc_type": "passport",
+        "issue_date": "2012-06-01",
+        "expiry_date": "2022-05-31",
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": "Republic of Exampleland Passport Authority (fictional)"
+      },
+      "model": {
+        "doc_type": "passport",
+        "issue_date": "2012-06-01",
+        "expiry_date": "2022-05-31",
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": "Republic of Exampleland Passport Authority"
+      },
+      "heuristic": {
+        "doc_type": "passport",
+        "issue_date": null,
+        "expiry_date": null,
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": null
+      }
+    },
+    {
+      "file": "jordan/passport-photo.jpg",
+      "owner": "jordan",
+      "as_of": "2026-12-09",
+      "dataset_version": "v1",
+      "distractor": null,
+      "expected": {
+        "doc_type": "passport",
+        "issue_date": "2022-06-01",
+        "expiry_date": "2032-05-31",
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": "Republic of Exampleland Passport Authority (fictional)"
+      },
+      "model": {
+        "doc_type": "passport",
+        "issue_date": "2022-06-01",
+        "expiry_date": "2032-05-31",
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": "Republic of Exampleland Passport Authority"
+      },
+      "heuristic": null
+    },
+    {
+      "file": "jordan/passport.pdf",
+      "owner": "jordan",
+      "as_of": "2026-12-09",
+      "dataset_version": "v1",
+      "distractor": null,
+      "expected": {
+        "doc_type": "passport",
+        "issue_date": "2022-06-01",
+        "expiry_date": "2032-05-31",
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": "Republic of Exampleland Passport Authority (fictional)"
+      },
+      "model": {
+        "doc_type": "passport",
+        "issue_date": "2022-06-01",
+        "expiry_date": "2032-05-31",
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": "Republic of Exampleland Passport Authority"
+      },
+      "heuristic": {
+        "doc_type": "passport",
+        "issue_date": null,
+        "expiry_date": null,
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": null
+      }
+    },
+    {
+      "file": "jordan/payslip-2026-09.pdf",
+      "owner": "jordan",
+      "as_of": "2026-12-09",
+      "dataset_version": "v1",
+      "distractor": null,
+      "expected": {
+        "doc_type": "payslip",
+        "issue_date": "2026-09-28",
+        "expiry_date": null,
+        "period_start": "2026-09-01",
+        "period_end": "2026-09-30",
+        "tax_year": null,
+        "issuer": "Brightwater Widgets Ltd (fictional)"
+      },
+      "model": {
+        "doc_type": "payslip",
+        "issue_date": "2026-09-28",
+        "expiry_date": null,
+        "period_start": "2026-09-01",
+        "period_end": "2026-09-30",
+        "tax_year": null,
+        "issuer": "Brightwater Widgets Ltd"
+      },
+      "heuristic": {
+        "doc_type": "payslip",
+        "issue_date": null,
+        "expiry_date": null,
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": null
+      }
+    },
+    {
+      "file": "jordan/payslip-2026-10-scan.png",
+      "owner": "jordan",
+      "as_of": "2026-12-09",
+      "dataset_version": "v1",
+      "distractor": null,
+      "expected": {
+        "doc_type": "payslip",
+        "issue_date": "2026-10-28",
+        "expiry_date": null,
+        "period_start": "2026-10-01",
+        "period_end": "2026-10-31",
+        "tax_year": null,
+        "issuer": "Brightwater Widgets Ltd (fictional)"
+      },
+      "model": {
+        "doc_type": "payslip",
+        "issue_date": "2026-10-28",
+        "expiry_date": null,
+        "period_start": "2026-10-01",
+        "period_end": "2026-10-31",
+        "tax_year": null,
+        "issuer": "Brightwater Widgets Ltd"
+      },
+      "heuristic": null
+    },
+    {
+      "file": "jordan/payslip-2026-10.pdf",
+      "owner": "jordan",
+      "as_of": "2026-12-09",
+      "dataset_version": "v1",
+      "distractor": null,
+      "expected": {
+        "doc_type": "payslip",
+        "issue_date": "2026-10-28",
+        "expiry_date": null,
+        "period_start": "2026-10-01",
+        "period_end": "2026-10-31",
+        "tax_year": null,
+        "issuer": "Brightwater Widgets Ltd (fictional)"
+      },
+      "model": {
+        "doc_type": "payslip",
+        "issue_date": "2026-10-28",
+        "expiry_date": null,
+        "period_start": "2026-10-01",
+        "period_end": "2026-10-31",
+        "tax_year": null,
+        "issuer": "Brightwater Widgets Ltd"
+      },
+      "heuristic": {
+        "doc_type": "payslip",
+        "issue_date": null,
+        "expiry_date": null,
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": null
+      }
+    },
+    {
+      "file": "jordan/payslip-2026-11.pdf",
+      "owner": "jordan",
+      "as_of": "2026-12-09",
+      "dataset_version": "v1",
+      "distractor": null,
+      "expected": {
+        "doc_type": "payslip",
+        "issue_date": "2026-11-27",
+        "expiry_date": null,
+        "period_start": "2026-11-01",
+        "period_end": "2026-11-30",
+        "tax_year": null,
+        "issuer": "Brightwater Widgets Ltd (fictional)"
+      },
+      "model": {
+        "doc_type": "payslip",
+        "issue_date": "2026-11-27",
+        "expiry_date": null,
+        "period_start": "2026-11-01",
+        "period_end": "2026-11-30",
+        "tax_year": null,
+        "issuer": "Brightwater Widgets Ltd"
+      },
+      "heuristic": {
+        "doc_type": "payslip",
+        "issue_date": null,
+        "expiry_date": null,
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": null
+      }
+    },
+    {
+      "file": "jordan/receipt-sample-grocers.pdf",
+      "owner": "jordan",
+      "as_of": "2026-12-09",
+      "dataset_version": "v1",
+      "distractor": "unrelated",
+      "expected": {
+        "doc_type": "other",
+        "issue_date": "2026-11-14",
+        "expiry_date": null,
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": "Sample Grocers (fictional)"
+      },
+      "model": {
+        "doc_type": "other",
+        "issue_date": "2026-11-14",
+        "expiry_date": null,
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": "Sample Grocers"
+      },
+      "heuristic": {
+        "doc_type": "other",
+        "issue_date": null,
+        "expiry_date": null,
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": null
+      }
+    },
+    {
+      "file": "jordan/right-to-rent-check.pdf",
+      "owner": "jordan",
+      "as_of": "2026-12-09",
+      "dataset_version": "v1",
+      "distractor": null,
+      "expected": {
+        "doc_type": "right_to_rent",
+        "issue_date": "2026-11-18",
+        "expiry_date": "2029-08-31",
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": "Prove your right to rent service (mock-up)"
+      },
+      "model": {
+        "doc_type": "right_to_rent",
+        "issue_date": "2026-11-18",
+        "expiry_date": "2029-08-31",
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": "Home Office"
+      },
+      "heuristic": {
+        "doc_type": "right_to_rent",
+        "issue_date": null,
+        "expiry_date": null,
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": null
+      }
+    },
+    {
+      "file": "jordan/scan-2026-12-02.pdf",
+      "owner": "jordan",
+      "as_of": "2026-12-09",
+      "dataset_version": "v1",
+      "distractor": "duplicate",
+      "expected": {
+        "doc_type": "payslip",
+        "issue_date": "2026-11-27",
+        "expiry_date": null,
+        "period_start": "2026-11-01",
+        "period_end": "2026-11-30",
+        "tax_year": null,
+        "issuer": "Brightwater Widgets Ltd (fictional)"
+      },
+      "model": {
+        "doc_type": "payslip",
+        "issue_date": "2026-11-27",
+        "expiry_date": null,
+        "period_start": "2026-11-01",
+        "period_end": "2026-11-30",
+        "tax_year": null,
+        "issuer": "Brightwater Widgets Ltd"
+      },
+      "heuristic": null
+    },
+    {
+      "file": "jordan/statement-2026-11.pdf",
+      "owner": "jordan",
+      "as_of": "2026-12-09",
+      "dataset_version": "v1",
+      "distractor": "other_person",
+      "expected": {
+        "doc_type": "bank_statement",
+        "issue_date": "2026-11-30",
+        "expiry_date": null,
+        "period_start": "2026-11-01",
+        "period_end": "2026-11-30",
+        "tax_year": null,
+        "issuer": "Northgate Example Bank"
+      },
+      "model": {
+        "doc_type": "bank_statement",
+        "issue_date": null,
+        "expiry_date": null,
+        "period_start": "2026-11-01",
+        "period_end": "2026-11-30",
+        "tax_year": null,
+        "issuer": "Northgate Example Bank"
+      },
+      "heuristic": {
+        "doc_type": "bank_statement",
+        "issue_date": null,
+        "expiry_date": null,
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": null
+      }
+    },
+    {
+      "file": "jordan/tenancy-agreement.pdf",
+      "owner": "jordan",
+      "as_of": "2026-12-09",
+      "dataset_version": "v1",
+      "distractor": null,
+      "expected": {
+        "doc_type": "tenancy_agreement",
+        "issue_date": "2025-11-20",
+        "expiry_date": null,
+        "period_start": "2025-12-01",
+        "period_end": "2027-11-30",
+        "tax_year": null,
+        "issuer": "Kettle Homes Sample Lettings"
+      },
+      "model": {
+        "doc_type": "tenancy_agreement",
+        "issue_date": "2025-11-20",
+        "expiry_date": null,
+        "period_start": "2025-12-01",
+        "period_end": "2027-11-30",
+        "tax_year": null,
+        "issuer": "Kettle Homes Sample Lettings"
+      },
+      "heuristic": {
+        "doc_type": "tenancy_agreement",
+        "issue_date": null,
+        "expiry_date": null,
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": null
+      }
+    },
+    {
+      "file": "jordan/utility-bill-2026-07.pdf",
+      "owner": "jordan",
+      "as_of": "2026-12-09",
+      "dataset_version": "v1",
+      "distractor": "too_old",
+      "expected": {
+        "doc_type": "utility_bill",
+        "issue_date": "2026-07-09",
+        "expiry_date": null,
+        "period_start": "2026-06-08",
+        "period_end": "2026-07-07",
+        "tax_year": null,
+        "issuer": "Lumen Energy Test Co"
+      },
+      "model": {
+        "doc_type": "utility_bill",
+        "issue_date": "2026-07-09",
+        "expiry_date": null,
+        "period_start": "2026-06-08",
+        "period_end": "2026-07-07",
+        "tax_year": null,
+        "issuer": "Lumen Energy Test Co"
+      },
+      "heuristic": {
+        "doc_type": "utility_bill",
+        "issue_date": null,
+        "expiry_date": null,
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": null
+      }
+    },
+    {
+      "file": "jordan/utility-bill-2026-11.pdf",
+      "owner": "jordan",
+      "as_of": "2026-12-09",
+      "dataset_version": "v1",
+      "distractor": null,
+      "expected": {
+        "doc_type": "utility_bill",
+        "issue_date": "2026-11-16",
+        "expiry_date": null,
+        "period_start": "2026-10-15",
+        "period_end": "2026-11-14",
+        "tax_year": null,
+        "issuer": "Lumen Energy Test Co"
+      },
+      "model": {
+        "doc_type": "utility_bill",
+        "issue_date": "2026-11-16",
+        "expiry_date": null,
+        "period_start": "2026-10-15",
+        "period_end": "2026-11-14",
+        "tax_year": null,
+        "issuer": "Lumen Energy Test Co"
+      },
+      "heuristic": {
+        "doc_type": "utility_bill",
+        "issue_date": null,
+        "expiry_date": null,
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": null
+      }
+    },
+    {
+      "file": "priya/Scan 14.pdf",
+      "owner": "priya",
+      "as_of": "2026-12-09",
+      "dataset_version": "v1",
+      "distractor": "duplicate",
+      "expected": {
+        "doc_type": "payslip",
+        "issue_date": "2026-09-28",
+        "expiry_date": null,
+        "period_start": "2026-09-01",
+        "period_end": "2026-09-30",
+        "tax_year": null,
+        "issuer": "Quillfeather Analytics plc (fictional)"
+      },
+      "model": {
+        "doc_type": "payslip",
+        "issue_date": "2026-09-28",
+        "expiry_date": null,
+        "period_start": "2026-09-01",
+        "period_end": "2026-09-30",
+        "tax_year": null,
+        "issuer": "Quillfeather Analytics plc"
+      },
+      "heuristic": null
+    },
+    {
+      "file": "priya/WhatsApp Image 2026-12-01.jpg",
+      "owner": "priya",
+      "as_of": "2026-12-09",
+      "dataset_version": "v1",
+      "distractor": null,
+      "expected": {
+        "doc_type": "bank_statement",
+        "issue_date": "2026-11-30",
+        "expiry_date": null,
+        "period_start": "2026-11-01",
+        "period_end": "2026-11-30",
+        "tax_year": null,
+        "issuer": "Crestline Sample Building Society"
+      },
+      "model": {
+        "doc_type": "bank_statement",
+        "issue_date": null,
+        "expiry_date": null,
+        "period_start": "2026-11-01",
+        "period_end": "2026-11-30",
+        "tax_year": null,
+        "issuer": "Crestline Sample Building Society"
+      },
+      "heuristic": null
+    },
+    {
+      "file": "priya/bank-statement-2026-09.pdf",
+      "owner": "priya",
+      "as_of": "2026-12-09",
+      "dataset_version": "v1",
+      "distractor": null,
+      "expected": {
+        "doc_type": "bank_statement",
+        "issue_date": "2026-09-30",
+        "expiry_date": null,
+        "period_start": "2026-09-01",
+        "period_end": "2026-09-30",
+        "tax_year": null,
+        "issuer": "Crestline Sample Building Society"
+      },
+      "model": {
+        "doc_type": "bank_statement",
+        "issue_date": null,
+        "expiry_date": null,
+        "period_start": "2026-09-01",
+        "period_end": "2026-09-30",
+        "tax_year": null,
+        "issuer": "Crestline Sample Building Society"
+      },
+      "heuristic": {
+        "doc_type": "bank_statement",
+        "issue_date": null,
+        "expiry_date": null,
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": null
+      }
+    },
+    {
+      "file": "priya/bank-statement-2026-10.pdf",
+      "owner": "priya",
+      "as_of": "2026-12-09",
+      "dataset_version": "v1",
+      "distractor": null,
+      "expected": {
+        "doc_type": "bank_statement",
+        "issue_date": "2026-10-31",
+        "expiry_date": null,
+        "period_start": "2026-10-01",
+        "period_end": "2026-10-31",
+        "tax_year": null,
+        "issuer": "Crestline Sample Building Society"
+      },
+      "model": {
+        "doc_type": "bank_statement",
+        "issue_date": null,
+        "expiry_date": null,
+        "period_start": "2026-10-01",
+        "period_end": "2026-10-31",
+        "tax_year": null,
+        "issuer": "Crestline Sample Building Society"
+      },
+      "heuristic": {
+        "doc_type": "bank_statement",
+        "issue_date": null,
+        "expiry_date": null,
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": null
+      }
+    },
+    {
+      "file": "priya/bank-statement-2026-11.pdf",
+      "owner": "priya",
+      "as_of": "2026-12-09",
+      "dataset_version": "v1",
+      "distractor": null,
+      "expected": {
+        "doc_type": "bank_statement",
+        "issue_date": "2026-11-30",
+        "expiry_date": null,
+        "period_start": "2026-11-01",
+        "period_end": "2026-11-30",
+        "tax_year": null,
+        "issuer": "Crestline Sample Building Society"
+      },
+      "model": {
+        "doc_type": "bank_statement",
+        "issue_date": null,
+        "expiry_date": null,
+        "period_start": "2026-11-01",
+        "period_end": "2026-11-30",
+        "tax_year": null,
+        "issuer": "Crestline Sample Building Society"
+      },
+      "heuristic": {
+        "doc_type": "bank_statement",
+        "issue_date": null,
+        "expiry_date": null,
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": null
+      }
+    },
+    {
+      "file": "priya/brp-scan.png",
+      "owner": "priya",
+      "as_of": "2026-12-09",
+      "dataset_version": "v1",
+      "distractor": null,
+      "expected": {
+        "doc_type": "brp",
+        "issue_date": "2021-03-15",
+        "expiry_date": "2029-08-31",
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": "UK immigration authority (mock-up)"
+      },
+      "model": {
+        "doc_type": "brp",
+        "issue_date": "2021-03-15",
+        "expiry_date": "2029-08-31",
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": "Home Office"
+      },
+      "heuristic": null
+    },
+    {
+      "file": "priya/brp.pdf",
+      "owner": "priya",
+      "as_of": "2026-12-09",
+      "dataset_version": "v1",
+      "distractor": null,
+      "expected": {
+        "doc_type": "brp",
+        "issue_date": "2021-03-15",
+        "expiry_date": "2029-08-31",
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": "UK immigration authority (mock-up)"
+      },
+      "model": {
+        "doc_type": "brp",
+        "issue_date": "2021-03-15",
+        "expiry_date": "2029-08-31",
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": "Home Office"
+      },
+      "heuristic": {
+        "doc_type": "brp",
+        "issue_date": null,
+        "expiry_date": null,
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": null
+      }
+    },
+    {
+      "file": "priya/council-tax-2026-27.pdf",
+      "owner": "priya",
+      "as_of": "2026-12-09",
+      "dataset_version": "v1",
+      "distractor": null,
+      "expected": {
+        "doc_type": "council_tax_bill",
+        "issue_date": "2026-03-09",
+        "expiry_date": null,
+        "period_start": "2026-04-01",
+        "period_end": "2027-03-31",
+        "tax_year": null,
+        "issuer": "Sampleton District Council (fictional)"
+      },
+      "model": {
+        "doc_type": "council_tax_bill",
+        "issue_date": "2026-03-09",
+        "expiry_date": null,
+        "period_start": "2026-04-01",
+        "period_end": "2027-03-31",
+        "tax_year": null,
+        "issuer": "Sampleton District Council"
+      },
+      "heuristic": {
+        "doc_type": "council_tax_bill",
+        "issue_date": null,
+        "expiry_date": null,
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": null
+      }
+    },
+    {
+      "file": "priya/driving-licence.pdf",
+      "owner": "priya",
+      "as_of": "2026-12-09",
+      "dataset_version": "v1",
+      "distractor": null,
+      "expected": {
+        "doc_type": "driving_licence",
+        "issue_date": "2023-02-10",
+        "expiry_date": "2033-02-09",
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": "Driver licensing agency (mock-up)"
+      },
+      "model": {
+        "doc_type": "driving_licence",
+        "issue_date": "2023-02-10",
+        "expiry_date": "2033-02-09",
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": "Driver licensing agency (mock-up)"
+      },
+      "heuristic": {
+        "doc_type": "driving_licence",
+        "issue_date": null,
+        "expiry_date": null,
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": null
+      }
+    },
+    {
+      "file": "priya/employment-letter.pdf",
+      "owner": "priya",
+      "as_of": "2026-12-09",
+      "dataset_version": "v1",
+      "distractor": null,
+      "expected": {
+        "doc_type": "employment_letter",
+        "issue_date": "2026-11-20",
+        "expiry_date": null,
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": "Quillfeather Analytics plc (fictional)"
+      },
+      "model": {
+        "doc_type": "employment_letter",
+        "issue_date": "2026-11-20",
+        "expiry_date": null,
+        "period_start": "2025-01-06",
+        "period_end": null,
+        "tax_year": null,
+        "issuer": "Quillfeather Analytics plc"
+      },
+      "heuristic": {
+        "doc_type": "employment_letter",
+        "issue_date": null,
+        "expiry_date": null,
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": null
+      }
+    },
+    {
+      "file": "priya/evisa-status.pdf",
+      "owner": "priya",
+      "as_of": "2026-12-09",
+      "dataset_version": "v1",
+      "distractor": null,
+      "expected": {
+        "doc_type": "evisa",
+        "issue_date": "2026-10-05",
+        "expiry_date": "2029-08-31",
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": "UK immigration status service (mock-up)"
+      },
+      "model": {
+        "doc_type": "evisa",
+        "issue_date": "2026-10-05",
+        "expiry_date": "2029-08-31",
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": "Home Office"
+      },
+      "heuristic": {
+        "doc_type": "evisa",
+        "issue_date": null,
+        "expiry_date": null,
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": null
+      }
+    },
+    {
+      "file": "priya/meme-monday.jpg",
+      "owner": "priya",
+      "as_of": "2026-12-09",
+      "dataset_version": "v1",
+      "distractor": "unrelated",
+      "expected": {
+        "doc_type": "other",
+        "issue_date": null,
+        "expiry_date": null,
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": null
+      },
+      "model": {
+        "doc_type": "other",
+        "issue_date": null,
+        "expiry_date": null,
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": null
+      },
+      "heuristic": null
+    },
+    {
+      "file": "priya/p45-harbour-lights-demo-ltd.pdf",
+      "owner": "priya",
+      "as_of": "2026-12-09",
+      "dataset_version": "v1",
+      "distractor": "p45_not_p60",
+      "expected": {
+        "doc_type": "p45",
+        "issue_date": "2025-01-10",
+        "expiry_date": null,
+        "period_start": null,
+        "period_end": "2024-12-31",
+        "tax_year": "2024-25",
+        "issuer": "Harbour Lights Demo Ltd (fictional)"
+      },
+      "model": {
+        "doc_type": "p45",
+        "issue_date": "2025-01-10",
+        "expiry_date": null,
+        "period_start": null,
+        "period_end": "2024-12-31",
+        "tax_year": "2024-25",
+        "issuer": "Harbour Lights Demo Ltd"
+      },
+      "heuristic": {
+        "doc_type": "p45",
+        "issue_date": null,
+        "expiry_date": null,
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": null
+      }
+    },
+    {
+      "file": "priya/p60-2025-26 (1).pdf",
+      "owner": "priya",
+      "as_of": "2026-12-09",
+      "dataset_version": "v1",
+      "distractor": "duplicate",
+      "expected": {
+        "doc_type": "p60",
+        "issue_date": "2026-05-20",
+        "expiry_date": null,
+        "period_start": "2025-04-06",
+        "period_end": "2026-04-05",
+        "tax_year": "2025-26",
+        "issuer": "Quillfeather Analytics plc (fictional)"
+      },
+      "model": {
+        "doc_type": "p60",
+        "issue_date": "2026-05-20",
+        "expiry_date": null,
+        "period_start": "2025-04-06",
+        "period_end": "2026-04-05",
+        "tax_year": "2025-26",
+        "issuer": "Quillfeather Analytics plc"
+      },
+      "heuristic": {
+        "doc_type": "p60",
+        "issue_date": null,
+        "expiry_date": null,
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": null
+      }
+    },
+    {
+      "file": "priya/p60-2025-26.pdf",
+      "owner": "priya",
+      "as_of": "2026-12-09",
+      "dataset_version": "v1",
+      "distractor": null,
+      "expected": {
+        "doc_type": "p60",
+        "issue_date": "2026-05-20",
+        "expiry_date": null,
+        "period_start": "2025-04-06",
+        "period_end": "2026-04-05",
+        "tax_year": "2025-26",
+        "issuer": "Quillfeather Analytics plc (fictional)"
+      },
+      "model": {
+        "doc_type": "p60",
+        "issue_date": "2026-05-20",
+        "expiry_date": null,
+        "period_start": "2025-04-06",
+        "period_end": "2026-04-05",
+        "tax_year": "2025-26",
+        "issuer": "Quillfeather Analytics plc"
+      },
+      "heuristic": {
+        "doc_type": "p60",
+        "issue_date": null,
+        "expiry_date": null,
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": null
+      }
+    },
+    {
+      "file": "priya/passport-old.jpg",
+      "owner": "priya",
+      "as_of": "2026-12-09",
+      "dataset_version": "v1",
+      "distractor": "expired",
+      "expected": {
+        "doc_type": "passport",
+        "issue_date": "2012-06-01",
+        "expiry_date": "2022-05-31",
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": "Federation of Testovia Passport Authority (fictional)"
+      },
+      "model": {
+        "doc_type": "passport",
+        "issue_date": "2012-06-01",
+        "expiry_date": "2022-05-31",
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": "Federation of Testovia Passport Authority"
+      },
+      "heuristic": null
+    },
+    {
+      "file": "priya/passport.pdf",
+      "owner": "priya",
+      "as_of": "2026-12-09",
+      "dataset_version": "v1",
+      "distractor": null,
+      "expected": {
+        "doc_type": "passport",
+        "issue_date": "2022-06-01",
+        "expiry_date": "2032-05-31",
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": "Federation of Testovia Passport Authority (fictional)"
+      },
+      "model": {
+        "doc_type": "passport",
+        "issue_date": "2022-06-01",
+        "expiry_date": "2032-05-31",
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": "Federation of Testovia Passport Authority"
+      },
+      "heuristic": {
+        "doc_type": "passport",
+        "issue_date": null,
+        "expiry_date": null,
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": null
+      }
+    },
+    {
+      "file": "priya/payslip-2026-09.pdf",
+      "owner": "priya",
+      "as_of": "2026-12-09",
+      "dataset_version": "v1",
+      "distractor": null,
+      "expected": {
+        "doc_type": "payslip",
+        "issue_date": "2026-09-28",
+        "expiry_date": null,
+        "period_start": "2026-09-01",
+        "period_end": "2026-09-30",
+        "tax_year": null,
+        "issuer": "Quillfeather Analytics plc (fictional)"
+      },
+      "model": {
+        "doc_type": "payslip",
+        "issue_date": "2026-09-28",
+        "expiry_date": null,
+        "period_start": "2026-09-01",
+        "period_end": "2026-09-30",
+        "tax_year": null,
+        "issuer": "Quillfeather Analytics plc"
+      },
+      "heuristic": {
+        "doc_type": "payslip",
+        "issue_date": null,
+        "expiry_date": null,
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": null
+      }
+    },
+    {
+      "file": "priya/payslip-2026-10.pdf",
+      "owner": "priya",
+      "as_of": "2026-12-09",
+      "dataset_version": "v1",
+      "distractor": null,
+      "expected": {
+        "doc_type": "payslip",
+        "issue_date": "2026-10-28",
+        "expiry_date": null,
+        "period_start": "2026-10-01",
+        "period_end": "2026-10-31",
+        "tax_year": null,
+        "issuer": "Quillfeather Analytics plc (fictional)"
+      },
+      "model": {
+        "doc_type": "payslip",
+        "issue_date": "2026-10-28",
+        "expiry_date": null,
+        "period_start": "2026-10-01",
+        "period_end": "2026-10-31",
+        "tax_year": null,
+        "issuer": "Quillfeather Analytics plc"
+      },
+      "heuristic": {
+        "doc_type": "payslip",
+        "issue_date": null,
+        "expiry_date": null,
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": null
+      }
+    },
+    {
+      "file": "priya/payslip-2026-11.pdf",
+      "owner": "priya",
+      "as_of": "2026-12-09",
+      "dataset_version": "v1",
+      "distractor": null,
+      "expected": {
+        "doc_type": "payslip",
+        "issue_date": "2026-11-27",
+        "expiry_date": null,
+        "period_start": "2026-11-01",
+        "period_end": "2026-11-30",
+        "tax_year": null,
+        "issuer": "Quillfeather Analytics plc (fictional)"
+      },
+      "model": {
+        "doc_type": "payslip",
+        "issue_date": "2026-11-27",
+        "expiry_date": null,
+        "period_start": "2026-11-01",
+        "period_end": "2026-11-30",
+        "tax_year": null,
+        "issuer": "Quillfeather Analytics plc"
+      },
+      "heuristic": {
+        "doc_type": "payslip",
+        "issue_date": null,
+        "expiry_date": null,
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": null
+      }
+    },
+    {
+      "file": "priya/receipt-photo.jpg",
+      "owner": "priya",
+      "as_of": "2026-12-09",
+      "dataset_version": "v1",
+      "distractor": "unrelated",
+      "expected": {
+        "doc_type": "other",
+        "issue_date": "2026-11-14",
+        "expiry_date": null,
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": "Sample Grocers (fictional)"
+      },
+      "model": {
+        "doc_type": "other",
+        "issue_date": "2026-11-14",
+        "expiry_date": null,
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": "SAMPLE GROCERS"
+      },
+      "heuristic": null
+    },
+    {
+      "file": "priya/right-to-rent-check.pdf",
+      "owner": "priya",
+      "as_of": "2026-12-09",
+      "dataset_version": "v1",
+      "distractor": null,
+      "expected": {
+        "doc_type": "right_to_rent",
+        "issue_date": "2026-11-18",
+        "expiry_date": "2029-08-31",
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": "Prove your right to rent service (mock-up)"
+      },
+      "model": {
+        "doc_type": "right_to_rent",
+        "issue_date": "2026-11-18",
+        "expiry_date": "2029-08-31",
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": "Home Office"
+      },
+      "heuristic": {
+        "doc_type": "right_to_rent",
+        "issue_date": null,
+        "expiry_date": null,
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": null
+      }
+    },
+    {
+      "file": "priya/tenancy-agreement.pdf",
+      "owner": "priya",
+      "as_of": "2026-12-09",
+      "dataset_version": "v1",
+      "distractor": null,
+      "expected": {
+        "doc_type": "tenancy_agreement",
+        "issue_date": "2025-11-20",
+        "expiry_date": null,
+        "period_start": "2025-12-01",
+        "period_end": "2027-11-30",
+        "tax_year": null,
+        "issuer": "A. Notreal (fictional landlord)"
+      },
+      "model": {
+        "doc_type": "tenancy_agreement",
+        "issue_date": "2025-11-20",
+        "expiry_date": "2027-11-30",
+        "period_start": "2025-12-01",
+        "period_end": "2027-11-30",
+        "tax_year": null,
+        "issuer": "A. Notreal"
+      },
+      "heuristic": {
+        "doc_type": "tenancy_agreement",
+        "issue_date": null,
+        "expiry_date": null,
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": null
+      }
+    },
+    {
+      "file": "priya/utility-bill-2026-11.pdf",
+      "owner": "priya",
+      "as_of": "2026-12-09",
+      "dataset_version": "v1",
+      "distractor": null,
+      "expected": {
+        "doc_type": "utility_bill",
+        "issue_date": "2026-11-16",
+        "expiry_date": null,
+        "period_start": "2026-10-15",
+        "period_end": "2026-11-14",
+        "tax_year": null,
+        "issuer": "Riverbend Water & Power Test Ltd"
+      },
+      "model": {
+        "doc_type": "utility_bill",
+        "issue_date": "2026-11-16",
+        "expiry_date": null,
+        "period_start": "2026-10-15",
+        "period_end": "2026-11-14",
+        "tax_year": null,
+        "issuer": "Riverbend Water & Power Test Ltd"
+      },
+      "heuristic": {
+        "doc_type": "utility_bill",
+        "issue_date": null,
+        "expiry_date": null,
+        "period_start": null,
+        "period_end": null,
+        "tax_year": null,
+        "issuer": null
+      }
+    },
+    {
+      "file": "priya/utility-bill-photo.jpg",
+      "owner": "priya",
+      "as_of": "2026-12-09",
+      "dataset_version": "v1",
+      "distractor": null,
+      "expected": {
+        "doc_type": "utility_bill",
+        "issue_date": "2026-11-16",
+        "expiry_date": null,
+        "period_start": "2026-10-15",
+        "period_end": "2026-11-14",
+        "tax_year": null,
+        "issuer": "Riverbend Water & Power Test Ltd"
+      },
+      "model": {
+        "doc_type": "utility_bill",
+        "issue_date": "2026-11-16",
+        "expiry_date": null,
+        "period_start": "2026-10-15",
+        "period_end": "2026-11-14",
+        "tax_year": null,
+        "issuer": "Riverbend Water & Power Test Ltd"
+      },
+      "heuristic": null
+    }
+  ]
+}
