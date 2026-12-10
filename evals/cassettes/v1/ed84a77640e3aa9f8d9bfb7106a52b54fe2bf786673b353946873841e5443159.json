@@ -1,0 +1,54 @@
+{
+  "model": "MiniMaxAI/MiniMax-M3.1-Flash",
+  "prompt_version": "plan-v1",
+  "input_hash": "a57bf6a7cfe90c31ef3b083bacd8d5129e542598eef85ad9a16ce277fb445333",
+  "scope": "7271d481b2e407fee4eee5d8790c2bcd43f4240e66a0be7d02edcfc68f4a6e59",
+  "response": {
+    "content": "",
+    "tool_calls": [
+      {
+        "id": "call_b5965d1a3bd140ce9d5c4122",
+        "name": "check_rules",
+        "arguments": "{\"doc_id\": \"d29\", \"requirement_id\": \"bank_statements\"}"
+      },
+      {
+        "id": "call_060daf2c6f044d559a68ca88",
+        "name": "check_rules",
+        "arguments": "{\"doc_id\": \"d30\", \"requirement_id\": \"bank_statements\"}"
+      },
+      {
+        "id": "call_eab2ddd7caa6426a904f5c3e",
+        "name": "check_rules",
+        "arguments": "{\"doc_id\": \"d28\", \"requirement_id\": \"bank_statements\"}"
+      },
+      {
+        "id": "call_a06bd61e57b1499192cb0605",
+        "name": "check_rules",
+        "arguments": "{\"doc_id\": \"d31\", \"requirement_id\": \"bank_statements\"}"
+      },
+      {
+        "id": "call_0e8920c8572a481aac491c66",
+        "name": "check_rules",
+        "arguments": "{\"doc_id\": \"d49\", \"requirement_id\": \"proof_of_address\"}"
+      },
+      {
+        "id": "call_9b6c574b0087460299b41bb2",
+        "name": "check_rules",
+        "arguments": "{\"doc_id\": \"d50\", \"requirement_id\": \"proof_of_address\"}"
+      },
+      {
+        "id": "call_f3fca794de374b17926c38d0",
+        "name": "check_rules",
+        "arguments": "{\"doc_id\": \"d34\", \"requirement_id\": \"proof_of_address\"}"
+      }
+    ],
+    "usage": {
+      "input_tokens": 9529,
+      "output_tokens": 596,
+      "estimated": false
+    },
+    "finish_reason": "tool_calls",
+    "latency_ms": 2395,
+    "ttft_ms": 1988
+  }
+}

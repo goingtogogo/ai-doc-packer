@@ -1,0 +1,49 @@
+{
+  "model": "MiniMaxAI/MiniMax-M3.1-Flash",
+  "prompt_version": "plan-v1",
+  "input_hash": "2fca0b22f37227b35ea8e2902096c4ed890ead63597174fdfc3e8a8fd0583cfa",
+  "scope": "be6fcf07a38e9f657331d48d29043a74be16b8f29254881c57d155e2854b3d5b",
+  "response": {
+    "content": "",
+    "tool_calls": [
+      {
+        "id": "call_e51e9c42b98e4e19bea5fb65",
+        "name": "get_document",
+        "arguments": "{\"id\": \"d45\"}"
+      },
+      {
+        "id": "call_0366bf2ff55045318d1e7a50",
+        "name": "get_document",
+        "arguments": "{\"id\": \"d29\"}"
+      },
+      {
+        "id": "call_ddd9f16ab4544adfb5bf20cf",
+        "name": "get_document",
+        "arguments": "{\"id\": \"d35\"}"
+      },
+      {
+        "id": "call_bd969f1cd2994b5cbe589827",
+        "name": "get_document",
+        "arguments": "{\"id\": \"d42\"}"
+      },
+      {
+        "id": "call_6dcb18f262b745fb861b1f17",
+        "name": "get_document",
+        "arguments": "{\"id\": \"d47\"}"
+      },
+      {
+        "id": "call_f1cde378cbdd41b280758e55",
+        "name": "get_document",
+        "arguments": "{\"id\": \"d36\"}"
+      }
+    ],
+    "usage": {
+      "input_tokens": 11529,
+      "output_tokens": 2054,
+      "estimated": false
+    },
+    "finish_reason": "tool_calls",
+    "latency_ms": 17864,
+    "ttft_ms": 17570
+  }
+}

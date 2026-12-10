@@ -55,7 +55,11 @@ CI runs all three. `npm run eval:upload` (Braintrust, key from Keychain) is for 
 ## Code style
 
 - The owner is a Rust beginner–intermediate: prefer plain, readable code. No async in rules,
-  no clever generics or macros where a function will do. Comment why, not what.
+  no clever generics or macros where a function will do.
+- Comments: at most 2 lines, and only to say why. Self-explanatory code gets no comment;
+  if a short comment can't explain the code, rewrite the code.
+- Use a well-known crate before writing your own helper (temp files, sizes, dates, text
+  similarity, migrations, snapshots). Readability beats invention.
 - Errors: `thiserror` in `core`, `anyhow` at binary edges. No `unwrap()` outside tests.
 - Every new behaviour gets a test: unit tests in `core`, CLI integration tests on fixtures.
 - Packs are data (YAML), not code. Prompts are files with a version id.

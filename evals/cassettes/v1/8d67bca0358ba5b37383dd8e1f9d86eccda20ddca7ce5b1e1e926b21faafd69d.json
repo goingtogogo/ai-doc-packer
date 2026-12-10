@@ -1,0 +1,24 @@
+{
+  "model": "MiniMaxAI/MiniMax-M3.1-Flash",
+  "prompt_version": "plan-v1",
+  "input_hash": "7c8e3e2b833fba0da0048ab2df15cc3cce8e9fd9d38670d1f8190808af6ec4e6",
+  "scope": "7271d481b2e407fee4eee5d8790c2bcd43f4240e66a0be7d02edcfc68f4a6e59",
+  "response": {
+    "content": "",
+    "tool_calls": [
+      {
+        "id": "call_70ef3e9839454764b1380757",
+        "name": "propose_plan",
+        "arguments": "{\"items\": [{\"doc_ids\": [\"d42\"], \"rationale\": \"Priya Sampleton's current passport, issued 2022-06-01 and valid to 2032-05-31; the other Testovia passport is expired and the Exampleland passports do not match the owner.\", \"requirement_id\": \"passport\"}, {\"doc_ids\": [\"d37\"], \"rationale\": \"Home Office e-visa status page issued 2026-10-05 with right to work until 2029-08-31, which is the most recent right-to-work document held by the owner.\", \"requirement_id\": \"right_to_work\"}, {\"doc_ids\": [\"d40\"], \"rationale\": \"P60 from Quillfeather Analytics plc covering the 2025-04-06 to 2026-04-05 tax year, issued 2026-05-20.\", \"requirement_id\": \"p60\"}, {\"doc_ids\": [\"d43\", \"d44\", \"d45\"], \"rationale\": \"Three consecutive monthly payslips from Quillfeather Analytics plc for September, October and November 2026, covering the last three months before the as-of date.\", \"requirement_id\": \"payslips\"}, {\"doc_ids\": [\"d29\", \"d30\", \"d28\"], \"rationale\": \"Crestline Sample Building Society current account statements for September, October and November 2026, covering the last three months before the as-of date.\", \"requirement_id\": \"bank_statements\"}, {\"doc_ids\": [\"d50\"], \"rationale\": \"Riverbend Water & Power energy bill dated 2026-11-16 for the supply address, well within the 90-day age limit.\", \"requirement_id\": \"proof_of_address\"}]}"
+      }
+    ],
+    "usage": {
+      "input_tokens": 13240,
+      "output_tokens": 1690,
+      "estimated": false
+    },
+    "finish_reason": "tool_calls",
+    "latency_ms": 9436,
+    "ttft_ms": 7532
+  }
+}

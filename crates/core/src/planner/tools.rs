@@ -16,7 +16,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::packs::{Pack, Requirement};
-use crate::provider::{ToolCall, ToolDef};
+use crate::provider::{ToolCall, ToolDef, sorted_json};
 use crate::rules::set::{Candidate, check_requirement};
 use crate::rules::{OwnerProfile, RuleResult};
 use crate::types::DocType;
@@ -65,7 +65,9 @@ pub(crate) struct ToolAnswer {
 impl ToolAnswer {
     fn result(value: Value) -> ToolAnswer {
         ToolAnswer {
-            text: value.to_string(),
+            // Sorted, so the text (part of the next request's cassette key) is the same in
+            // every build: see `sorted_json`.
+            text: sorted_json(&value).to_string(),
             plan: None,
         }
     }
@@ -233,7 +235,7 @@ impl Toolbox<'_> {
             ));
         }
         ToolAnswer {
-            text: json!({ "accepted": true }).to_string(),
+            text: sorted_json(&json!({ "accepted": true })).to_string(),
             plan: Some(items),
         }
     }

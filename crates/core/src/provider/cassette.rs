@@ -2,11 +2,11 @@
 //! provider and saves each reply to a file; `ReplayProvider` serves those files back with
 //! no network, so evals in CI are free and deterministic.
 //!
-//! A cassette is keyed by (model, prompt version, input hash). It holds only that key and
+//! A cassette is keyed by (model, prompt version, input hash, and an optional scope that is
+//! never sent to the model). It holds only that key and
 //! the reply: never the request, its headers or the API key. The request is left out on
 //! purpose: it is not needed to replay, and it may carry document text or large images.
 
-use std::collections::BTreeMap;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -17,6 +17,7 @@ use serde_json::{Map, Value};
 
 use super::{
     ChatRequest, ChatResponse, JsonSchema, LlmProvider, Message, ProviderError, ToolDef, play_back,
+    sorted_json,
 };
 
 /// Why a cassette could not be read or written. Each names the cassette by its key
@@ -46,6 +47,11 @@ pub struct CassetteKey {
     pub prompt_version: Option<String>,
     /// BLAKE3 hex of everything else in the request that changes the reply.
     pub input_hash: String,
+    /// `ChatRequest::cassette_scope`: what the request alone can't tell apart (the planner
+    /// sets a hash of owner, pack and as-of date). Left out of the file when `None`, so
+    /// cassettes recorded before scopes existed still parse and match.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
 }
 
 impl CassetteKey {
@@ -54,17 +60,25 @@ impl CassetteKey {
             model: request.model.clone(),
             prompt_version: request.prompt_version.clone(),
             input_hash: input_hash(request),
+            scope: request.cassette_scope.clone(),
         }
     }
 
     /// A hash of the whole key: names the cassette in its file name and in errors.
     pub fn hash(&self) -> String {
-        let json = canonical_json(&serde_json::json!({
+        let mut key = serde_json::json!({
             "model": self.model,
             "prompt_version": self.prompt_version,
             "input_hash": self.input_hash,
-        }));
-        blake3::hash(json.as_bytes()).to_hex().to_string()
+        });
+        // Added only when set, so an unscoped key hashes exactly as before and every
+        // committed cassette (e.g. `evals/cassettes/v1`) keeps its file name.
+        if let (Some(scope), Value::Object(map)) = (&self.scope, &mut key) {
+            map.insert("scope".into(), Value::String(scope.clone()));
+        }
+        blake3::hash(canonical_json(&key).as_bytes())
+            .to_hex()
+            .to_string()
     }
 
     /// The cassette's file name. Model ids contain `/`, so they can't be used in a path
@@ -106,25 +120,7 @@ fn input_hash(request: &ChatRequest) -> String {
 /// some crate in the build turns on serde_json's `preserve_order`, so the same request
 /// could otherwise hash differently in two builds.
 fn canonical_json(value: &Value) -> String {
-    sorted(value).to_string()
-}
-
-fn sorted(value: &Value) -> Value {
-    match value {
-        Value::Object(map) => {
-            let by_key: BTreeMap<&String, Value> = map
-                .iter()
-                .map(|(key, child)| (key, sorted(child)))
-                .collect();
-            let mut out = Map::new();
-            for (key, child) in by_key {
-                out.insert(key.clone(), child);
-            }
-            Value::Object(out)
-        }
-        Value::Array(items) => Value::Array(items.iter().map(sorted).collect()),
-        other => other.clone(),
-    }
+    sorted_json(value).to_string()
 }
 
 /// One file in the cassette folder.
@@ -735,6 +731,92 @@ mod tests {
             .chat(&sent, &mut no_tokens())
             .unwrap();
         assert_eq!(replayed, response);
+    }
+
+    #[test]
+    fn a_scope_changes_the_key_and_no_scope_keeps_the_old_hash() {
+        let mut scoped = request("same text");
+        scoped.cassette_scope = Some("owner-a".into());
+        let mut other = request("same text");
+        other.cassette_scope = Some("owner-b".into());
+        let plain = CassetteKey::for_request(&request("same text"));
+        let a = CassetteKey::for_request(&scoped);
+        let b = CassetteKey::for_request(&other);
+        assert_eq!(a.input_hash, plain.input_hash);
+        assert_ne!(a.hash(), plain.hash());
+        assert_ne!(a.hash(), b.hash());
+
+        // An unscoped key hashes the three fields exactly as before scopes existed.
+        let old = canonical_json(&json!({
+            "model": plain.model,
+            "prompt_version": plain.prompt_version,
+            "input_hash": plain.input_hash,
+        }));
+        assert_eq!(
+            plain.hash(),
+            blake3::hash(old.as_bytes()).to_hex().to_string()
+        );
+        // And its file has no `scope` field at all.
+        assert!(!serde_json::to_string(&plain).unwrap().contains("scope"));
+    }
+
+    #[test]
+    fn a_scoped_reply_replays_only_for_its_own_scope() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut scoped = request("same text");
+        scoped.cassette_scope = Some("owner-a".into());
+        recorder(vec![MockStep::Reply(reply("for owner a"))], dir.path())
+            .chat(&scoped, &mut no_tokens())
+            .unwrap();
+
+        let replay = ReplayProvider::new(dir.path());
+        let answer = replay.chat(&scoped, &mut no_tokens()).unwrap();
+        assert_eq!(answer.content, "for owner a");
+        let mut other = scoped.clone();
+        other.cassette_scope = Some("owner-b".into());
+        assert!(replay.chat(&other, &mut no_tokens()).is_err());
+        assert!(
+            replay
+                .chat(&request("same text"), &mut no_tokens())
+                .is_err()
+        );
+        assert_eq!(replay.misses().len(), 2);
+    }
+
+    /// `evals/cassettes/v1`'s classify and vision cassettes predate scopes; its planner ones
+    /// carry one. Every file must still be
+    /// found under its own name, so it replays with 0 misses. Runs on any OS, unlike
+    /// `replay_v1.rs`, which skips files it can't convert off macOS.
+    #[test]
+    fn the_v1_cassettes_keep_their_file_names() {
+        let v1 = example_dir().join("v1");
+        let mut checked = 0;
+        let mut planner = 0;
+        for entry in std::fs::read_dir(&v1).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            let cassette: Cassette = serde_json::from_str(&text).unwrap();
+            // Planner cassettes (added after #101) carry a scope; classify and vision never do.
+            let is_plan = cassette
+                .key
+                .prompt_version
+                .as_deref()
+                .is_some_and(|v| v.starts_with("plan-"));
+            assert_eq!(cassette.key.scope.is_some(), is_plan);
+            if is_plan {
+                planner += 1;
+            }
+            let name = path.file_name().unwrap().to_str().unwrap().to_string();
+            assert_eq!(cassette.key.file_name(), name);
+            // Read back through the replay path, so a key mismatch would fail too.
+            assert!(read_cassette(&v1, &cassette.key).unwrap().is_some());
+            checked += 1;
+        }
+        assert_eq!(checked - planner, 62);
+        assert_eq!(planner, 27);
     }
 
     /// The example cassettes committed in `evals/cassettes/`.

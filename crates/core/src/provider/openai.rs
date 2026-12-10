@@ -936,6 +936,16 @@ mod tests {
     }
 
     #[test]
+    fn the_cassette_scope_is_never_sent() {
+        // It is only a cassette key part; the planner's is derived from the owner name.
+        let mut request = request();
+        request.cassette_scope = Some("scope-hash-123".into());
+        let body = request_body(&request);
+        assert!(body.get("cassette_scope").is_none());
+        assert!(!body.to_string().contains("scope-hash-123"));
+    }
+
+    #[test]
     fn extra_fields_cannot_replace_the_model_messages_or_streaming() {
         let mut request = request();
         request.extra.insert("model".into(), json!("other"));

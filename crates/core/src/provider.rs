@@ -184,6 +184,12 @@ pub struct ChatRequest {
     /// the cassette key (spec §10) and goes into the trace record (spec §9).
     #[serde(default)]
     pub prompt_version: Option<String>,
+    /// Splits cassettes for requests that are identical but belong to different runs, for
+    /// example the planner's first turn for two owners of the same pack (the owner name
+    /// is never sent). Never sent to the server: it is only part of the cassette key
+    /// (spec §10). `None` leaves the key as it was before scopes existed.
+    #[serde(default)]
+    pub cassette_scope: Option<String>,
 }
 
 impl ChatRequest {
@@ -198,6 +204,7 @@ impl ChatRequest {
             extra: Map::new(),
             timeout_secs: None,
             prompt_version: None,
+            cassette_scope: None,
         }
     }
 }
@@ -370,6 +377,31 @@ pub fn error_kind(outcome: &Result<ChatResponse, ProviderError>, expects_json: b
     }
 }
 
+/// `value` with object keys sorted at every depth. Use it for any JSON that is turned into
+/// text for a model request (a prompt, a tool answer): that text is part of the cassette
+/// key. serde_json keeps insertion order instead when some crate in the build turns on its
+/// `preserve_order` feature, and the app's UI crates do, while the CLI's build does not.
+/// Without this, the app sent the same plan request as the CLI with its keys in another
+/// order, and missed every recorded plan reply. Sorted output is what the CLI's build
+/// always wrote, so the recorded cassettes still match.
+pub fn sorted_json(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let by_key: std::collections::BTreeMap<&String, Value> = map
+                .iter()
+                .map(|(key, child)| (key, sorted_json(child)))
+                .collect();
+            let mut out = Map::new();
+            for (key, child) in by_key {
+                out.insert(key.clone(), child);
+            }
+            Value::Object(out)
+        }
+        Value::Array(items) => Value::Array(items.iter().map(sorted_json).collect()),
+        other => other.clone(),
+    }
+}
+
 /// Rewrites `doc_type` and `doc_types` values in a tool call's arguments to their
 /// snake_case names, ignoring case, spaces and hyphens: `"P60"` and `"Bank Statement"`
 /// become `"p60"` and `"bank_statement"`. Models write the enum loosely, and the rules
@@ -383,7 +415,8 @@ pub fn normalise_tool_arguments(arguments: &str) -> String {
         return arguments.to_string();
     };
     if normalise_doc_types(&mut value) {
-        value.to_string()
+        // Sorted: this text goes back to the model in the next turn's messages.
+        sorted_json(&value).to_string()
     } else {
         arguments.to_string()
     }

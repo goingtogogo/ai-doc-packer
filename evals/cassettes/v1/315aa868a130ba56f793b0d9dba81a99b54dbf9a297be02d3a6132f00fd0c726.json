@@ -1,0 +1,24 @@
+{
+  "model": "MiniMaxAI/MiniMax-M3.1-Flash",
+  "prompt_version": "plan-v1",
+  "input_hash": "dada430c931c7762267bdc30431da8110f6d505a6a8ceffe104316110076781f",
+  "scope": "aa4bd822b24ac6335cd6962085d236fe8da07a4622b5e01065d18657d560e990",
+  "response": {
+    "content": "All Jordan Fixture documents check out. Now proposing the plan.",
+    "tool_calls": [
+      {
+        "id": "call_b177856ae24c40038bc99565",
+        "name": "propose_plan",
+        "arguments": "{\"items\": [{\"doc_ids\": [\"d14\"], \"rationale\": \"Current passport for the applicant, issued 2022-06-01 and valid to 2032-05-31 (the expired 2022 passport d13 was excluded).\", \"requirement_id\": \"passport\"}, {\"doc_ids\": [\"d9\"], \"rationale\": \"Most recent right-to-work evidence: eVisa status page generated 2026-10-05 with share code, valid until 2029-08-31 (newer than the 2021 BRP d5).\", \"requirement_id\": \"right_to_work\"}, {\"doc_ids\": [\"d12\"], \"rationale\": \"P60 for the tax year ending 5 April 2026, issued 20 May 2026, in the applicant's name.\", \"requirement_id\": \"p60\"}, {\"doc_ids\": [\"d16\", \"d17\", \"d19\"], \"rationale\": \"Consecutive payslips for September, October and November 2026 from Brightwater Widgets Ltd, covering the last three months before the as-of date.\", \"requirement_id\": \"payslips\"}, {\"doc_ids\": [\"d2\", \"d3\", \"d4\"], \"rationale\": \"Northgate Example Bank current account statements for September, October and November 2026, together covering the last three months in the applicant's name.\", \"requirement_id\": \"bank_statements\"}, {\"doc_ids\": [\"d26\"], \"rationale\": \"Lumen Energy utility bill dated 16 November 2026 for the applicant's home address, only 24 days old (the council tax and July utility bills exceed the 90-day limit).\", \"requirement_id\": \"proof_of_address\"}]}"
+      }
+    ],
+    "usage": {
+      "input_tokens": 11379,
+      "output_tokens": 2562,
+      "estimated": false
+    },
+    "finish_reason": "tool_calls",
+    "latency_ms": 13899,
+    "ttft_ms": 12558
+  }
+}
