@@ -33,5 +33,7 @@ after editing a template, regenerate, run `test:determinism`, and commit PDFs an
   statement, duplicates (re-downloads, scans of PDFs) and unrelated receipts and memes
 - `generator/render.ts`: HTML → PDF, metadata fixed
 - `generator/raster.ts`: HTML → PNG/JPG/HEIC with a seeded scan or phone-photo look
+- `scanned-pdf/sample-scanned.pdf`: not generated; a copy of spike #39's 2-page synthetic scan
+  (`spikes/scanned-pdf/`), read by core's macOS render test
 - `corpus/v1/`: generated files and `manifest.json` (sha256, doc type, dates written in each
   file, plus `variantOf`, `distractor`, `look` and `seed` where they apply)

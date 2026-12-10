@@ -1,0 +1,17 @@
+{
+  "model": "mock-model",
+  "prompt_version": "example-classify-v0",
+  "input_hash": "c9c1a936cf855153a4ff4c7a3a11d736f54ae9668fcfb263e75a2676b14a048c",
+  "response": {
+    "content": "{\"doc_type\":\"p60\",\"confidence\":0.93,\"issuer\":\"Example Ltd\",\"evidence\":\"Title 'P60 End of Year Certificate'\"}",
+    "tool_calls": [],
+    "usage": {
+      "input_tokens": 61,
+      "output_tokens": 32,
+      "estimated": false
+    },
+    "finish_reason": "stop",
+    "latency_ms": 150,
+    "ttft_ms": 40
+  }
+}

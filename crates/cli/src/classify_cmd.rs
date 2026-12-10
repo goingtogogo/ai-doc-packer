@@ -1,0 +1,424 @@
+//! `aidm classify`: extract and classify every file the latest `aidm index` run found, and
+//! report each file's document type and fields. Output contract: `docs/cli.md`.
+
+use std::ops::ControlFlow;
+use std::path::{Path, PathBuf};
+
+use aidm_core::classify::{Classification, Classifier, ClassifyError, DEFAULT_RETRY_BACKOFF};
+use aidm_core::db::IndexDb;
+use aidm_core::extract::{CoreGraphicsRenderer, ExtractError, Extractor, Page, SipsConverter};
+use aidm_core::index::IndexedFile;
+use aidm_core::pricing::Pricing;
+use aidm_core::provider::{
+    KeySource, KeychainKeySource, LlmProvider, MockProvider, OpenAiProvider, ProviderConfig,
+    RecordingProvider, ReplayProvider,
+};
+use aidm_core::telemetry::{Step, TraceContext};
+use anyhow::{Context, bail};
+use clap::ValueEnum;
+use serde::Serialize;
+
+use crate::index_cmd::{APP_DIR_NAME, default_db_path};
+
+/// Put between pages when they are joined into one text for the model. Never change it
+/// lightly: the joined text is part of every cassette key, so a new separator makes every
+/// committed cassette a miss.
+const PAGE_SEPARATOR: &str = "\n\n";
+
+/// Overrides the Keychain service `--provider live` reads its key from (docs/cli.md).
+pub const KEYCHAIN_SERVICE_ENV: &str = "AIDM_KEYCHAIN_SERVICE";
+
+/// Which model provider answers. Kept in the CLI (not core's `ProviderKind`) because only
+/// the CLI decides how a live key is read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ProviderChoice {
+    /// Scripted replies from `--mock-script`, no network.
+    Mock,
+    /// The OpenAI-compatible provider from the config file, key from Keychain. Costs money.
+    Live,
+}
+
+/// Everything `aidm classify` was given on the command line.
+pub struct ClassifyArgs {
+    pub db: Option<PathBuf>,
+    pub config: Option<PathBuf>,
+    pub provider: Option<ProviderChoice>,
+    pub mock_script: Option<PathBuf>,
+    pub record: Option<PathBuf>,
+    pub replay: Option<PathBuf>,
+    pub json: bool,
+}
+
+/// The whole `--json` document. Field names and types are part of the contract.
+#[derive(Serialize)]
+struct JsonOutput {
+    files: Vec<JsonFile>,
+    errors: Vec<JsonError>,
+    stats: JsonStats,
+}
+
+/// One classified file. Spelled out field by field (not core's `DocumentFields`
+/// flattened in) so a rename in core cannot silently change the contract.
+#[derive(Serialize)]
+struct JsonFile {
+    path: String,
+    hash: String,
+    doc_type: String,
+    confidence: f64,
+    person_name: Option<String>,
+    issue_date: Option<String>,
+    expiry_date: Option<String>,
+    period_start: Option<String>,
+    period_end: Option<String>,
+    issuer: Option<String>,
+    evidence: Option<String>,
+    fallback_level: u8,
+    model: String,
+    prompt_version: Option<String>,
+}
+
+/// A file that got no classification, and why. `reason` is a fixed message from core
+/// that never holds document text.
+#[derive(Serialize)]
+struct JsonError {
+    path: String,
+    reason: String,
+}
+
+#[derive(Serialize)]
+struct JsonStats {
+    classified: usize,
+    errors: usize,
+    /// How many files were answered at each fallback level: index 0 primary, 1 retry,
+    /// 2 secondary, 3 heuristic.
+    fallback_levels: [usize; 4],
+}
+
+/// The provider for this run. The recording and replay wrappers are kept as their own
+/// types so their counters can be read after the run.
+enum Backend {
+    Plain(Box<dyn LlmProvider>),
+    Record(RecordingProvider),
+    Replay(ReplayProvider),
+}
+
+impl Backend {
+    fn provider(&self) -> &dyn LlmProvider {
+        match self {
+            Backend::Plain(provider) => provider.as_ref(),
+            Backend::Record(provider) => provider,
+            Backend::Replay(provider) => provider,
+        }
+    }
+}
+
+pub fn run(args: ClassifyArgs) -> anyhow::Result<()> {
+    let db_path = match args.db {
+        Some(path) => path,
+        None => default_db_path()?,
+    };
+    // Opening a missing file would create an empty index and report "0 classified",
+    // which looks like success. Say what to do instead.
+    if !db_path.exists() {
+        bail!(
+            "no index database at {}; run `aidm index` first",
+            db_path.display()
+        );
+    }
+    let mut db = IndexDb::open(&db_path)
+        .with_context(|| format!("cannot open index database {}", db_path.display()))?;
+
+    let config_path = match args.config {
+        Some(path) => path,
+        None => ProviderConfig::path_in(&app_data_dir()?),
+    };
+    let config = ProviderConfig::load(&config_path)?;
+    let pricing = Pricing::bundled()?;
+    let cache_dir = app_cache_dir()?;
+
+    let backend = make_backend(
+        args.provider,
+        args.mock_script.as_deref(),
+        args.record,
+        args.replay,
+        &config,
+    )?;
+
+    // Scanned PDF pages are rendered and sent to the vision model. Off macOS the renderer
+    // fails each scanned page, and the file is reported as an error.
+    let renderer = CoreGraphicsRenderer {
+        cache_dir: cache_dir.clone(),
+    };
+    let extractor = Extractor {
+        provider: backend.provider(),
+        vision: &config.vision,
+        converter: &SipsConverter,
+        renderer: Some(&renderer),
+        cache_dir: &cache_dir,
+        pricing: &pricing,
+    };
+    let classifier = Classifier {
+        provider: backend.provider(),
+        primary: &config.classify,
+        secondary: &config.secondary,
+        pricing: &pricing,
+        retry_backoff: DEFAULT_RETRY_BACKOFF,
+    };
+
+    // Stale rows are left out: the latest index run did not find them, so their file may
+    // be gone or changed.
+    let files = db.current_files().context("cannot read the index")?;
+    let mut output = JsonOutput {
+        files: Vec::new(),
+        errors: Vec::new(),
+        stats: JsonStats {
+            classified: 0,
+            errors: 0,
+            fallback_levels: [0; 4],
+        },
+    };
+    for file in &files {
+        match classify_one(&extractor, &classifier, &mut db, file)? {
+            Ok(classification) => {
+                let level = usize::from(classification.fallback_level).min(3);
+                output.stats.fallback_levels[level] += 1;
+                output.files.push(json_file(file, &classification));
+            }
+            Err(reason) => {
+                // One unreadable file does not stop the run, like `aidm index`.
+                eprintln!("warning: {}: {reason}", file.path.display());
+                output.errors.push(JsonError {
+                    path: path_text(&file.path),
+                    reason,
+                });
+            }
+        }
+    }
+    output.stats.classified = output.files.len();
+    output.stats.errors = output.errors.len();
+
+    // Printed before the cassette checks below, so the harness still gets the partial
+    // results of a run that then fails.
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&output)?);
+    } else {
+        print_summary(&output);
+    }
+
+    finish_backend(&backend)
+}
+
+/// Extracts and classifies one file. The outer `Result` is a failure that stops the run
+/// (the database, a replay miss); the inner one is a per-file problem to report and skip.
+fn classify_one(
+    extractor: &Extractor,
+    classifier: &Classifier,
+    db: &mut IndexDb,
+    file: &IndexedFile,
+) -> anyhow::Result<Result<Classification, String>> {
+    let extract_trace = TraceContext::new_run(Step::Extract);
+    let extraction = match extractor.extract(db, file, &extract_trace) {
+        Ok(extraction) => extraction,
+        Err(ExtractError::Db(error)) => return Err(error.into()),
+        // `ExtractError`'s messages never hold a path or document text.
+        Err(error) => return Ok(Err(error.to_string())),
+    };
+
+    let text = joined_text(&extraction.pages);
+    if text.trim().is_empty() {
+        // A blank document: sending an empty text would only pay for a guess.
+        return Ok(Err("no text to classify".into()));
+    }
+
+    // Only the file name is passed, and only the heuristic reads it; it is never sent.
+    let file_name = file
+        .path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let classify_trace = extract_trace.next_step(Step::Classify);
+    let classified = classifier.classify(
+        db,
+        &file.hash,
+        &file_name,
+        &text,
+        &classify_trace,
+        // The CLI has no stop button: never cancel.
+        &mut |_| ControlFlow::Continue(()),
+    );
+    match classified {
+        Ok(classification) => Ok(Ok(classification)),
+        // Reported per file so the run goes on; the miss count then fails the run at the
+        // end (`finish_backend`), after the other files are done.
+        Err(error @ ClassifyError::ReplayMiss(_)) => Ok(Err(error.to_string())),
+        Err(error) => Err(anyhow::Error::new(error).context("classification failed")),
+    }
+}
+
+/// The text of every page that has some, in page order.
+fn joined_text(pages: &[Page]) -> String {
+    let texts: Vec<&str> = pages
+        .iter()
+        .filter_map(|page| match page {
+            Page::Text(text) => Some(text.as_str()),
+            Page::Transcribed { text, .. } => Some(text.as_str()),
+            Page::NoTextLayer => None,
+        })
+        .collect();
+    texts.join(PAGE_SEPARATOR)
+}
+
+/// Builds the provider from the flags. clap has already refused the combinations that
+/// make no sense (`--replay` with `--record`, `--provider` or `--mock-script`).
+fn make_backend(
+    provider: Option<ProviderChoice>,
+    mock_script: Option<&Path>,
+    record: Option<PathBuf>,
+    replay: Option<PathBuf>,
+    config: &ProviderConfig,
+) -> anyhow::Result<Backend> {
+    if let Some(dir) = replay {
+        return Ok(Backend::Replay(ReplayProvider::new(dir)));
+    }
+    // Checked before anything else, so no Keychain read can ever come first: a script next
+    // to `live` is almost surely a mistake that would cost money.
+    if provider == Some(ProviderChoice::Live) && mock_script.is_some() {
+        bail!("--mock-script only works with --provider mock");
+    }
+    let inner: Box<dyn LlmProvider> = match provider {
+        Some(ProviderChoice::Mock) => {
+            // clap makes `--mock-script` required with `--provider mock`.
+            let script = mock_script.context("--provider mock needs --mock-script")?;
+            Box::new(MockProvider::from_file(script)?)
+        }
+        Some(ProviderChoice::Live) => {
+            let key = live_key_source().api_key()?;
+            if let Some(warning) = key.warning() {
+                eprintln!("warning: {warning}");
+            }
+            Box::new(
+                OpenAiProvider::new(&config.base_url, &key)
+                    .context("cannot start the live provider")?,
+            )
+        }
+        // clap requires `--provider` unless `--replay` is given.
+        None => bail!("pass --provider mock|live or --replay <dir>"),
+    };
+    match record {
+        Some(dir) => Ok(Backend::Record(RecordingProvider::new(inner, dir))),
+        None => Ok(Backend::Plain(inner)),
+    }
+}
+
+/// Where `--provider live` reads its key: the app's Keychain item, unless
+/// `KEYCHAIN_SERVICE_ENV` names another service. Tests set it to a service that holds no
+/// key, so a test that reaches the live branch by mistake fails at the key read instead
+/// of spending money with the owner's real key.
+fn live_key_source() -> KeychainKeySource {
+    match std::env::var(KEYCHAIN_SERVICE_ENV) {
+        Ok(service) if !service.is_empty() => KeychainKeySource::new(service),
+        _ => KeychainKeySource::nebius(),
+    }
+}
+
+/// After the run: a replay miss or an unsaved cassette fails the command, so CI notices
+/// stale or missing cassettes. Only counts are printed: a cassette error's I/O text is
+/// not ours to vouch for.
+fn finish_backend(backend: &Backend) -> anyhow::Result<()> {
+    match backend {
+        Backend::Plain(_) => Ok(()),
+        Backend::Record(recorder) => {
+            eprintln!(
+                "record: {} replies already had a cassette and were not saved again",
+                recorder.skipped()
+            );
+            let failed = recorder.take_write_errors().len();
+            if failed > 0 {
+                bail!("{failed} cassettes could not be written");
+            }
+            Ok(())
+        }
+        Backend::Replay(replayer) => {
+            let misses = replayer.misses().len();
+            if misses > 0 {
+                bail!("{misses} model calls had no cassette to replay");
+            }
+            Ok(())
+        }
+    }
+}
+
+fn print_summary(output: &JsonOutput) {
+    for file in &output.files {
+        println!(
+            "{}: {} ({:.2}, fallback level {})",
+            file.path, file.doc_type, file.confidence, file.fallback_level
+        );
+    }
+    println!(
+        "Classified {} files, {} errors.",
+        output.stats.classified, output.stats.errors
+    );
+}
+
+fn json_file(file: &IndexedFile, classification: &Classification) -> JsonFile {
+    let fields = &classification.fields;
+    JsonFile {
+        path: path_text(&file.path),
+        hash: file.hash.clone(),
+        doc_type: fields.doc_type.as_str().to_string(),
+        confidence: fields.confidence,
+        person_name: fields.person_name.clone(),
+        // Dates print as ISO `YYYY-MM-DD`.
+        issue_date: fields.issue_date.map(|d| d.to_string()),
+        expiry_date: fields.expiry_date.map(|d| d.to_string()),
+        period_start: fields.period_start.map(|d| d.to_string()),
+        period_end: fields.period_end.map(|d| d.to_string()),
+        issuer: fields.issuer.clone(),
+        evidence: fields.evidence.clone(),
+        fallback_level: classification.fallback_level,
+        model: classification.model.clone(),
+        prompt_version: classification.prompt_version.clone(),
+    }
+}
+
+/// Paths in the index are always valid UTF-8 (the database stores them as text).
+fn path_text(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+
+/// The platform data folder for the app, where `provider.toml` lives.
+fn app_data_dir() -> anyhow::Result<PathBuf> {
+    let data_dir = dirs::data_dir().context("cannot find the app data folder; pass --config")?;
+    Ok(data_dir.join(APP_DIR_NAME))
+}
+
+/// The app's own cache folder (converted HEIC images and rendered PDF pages go here, and
+/// are removed after use). Never a user folder.
+fn app_cache_dir() -> anyhow::Result<PathBuf> {
+    let cache_dir = dirs::cache_dir().context("cannot find the app cache folder")?;
+    Ok(cache_dir.join(APP_DIR_NAME))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pages_join_without_scanned_pages() {
+        let pages = vec![
+            Page::Text("one".into()),
+            Page::NoTextLayer,
+            Page::Transcribed {
+                text: "two".into(),
+                prompt_version: "transcribe-v1".into(),
+            },
+        ];
+        assert_eq!(joined_text(&pages), "one\n\ntwo");
+    }
+
+    #[test]
+    fn only_scanned_pages_give_empty_text() {
+        assert_eq!(joined_text(&[Page::NoTextLayer, Page::NoTextLayer]), "");
+    }
+}

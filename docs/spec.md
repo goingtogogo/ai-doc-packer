@@ -156,8 +156,18 @@ index → extract → classify → (plan ⇄ tools) → verify → present → a
    Supported MVP types: `.pdf .png .jpg .jpeg .heic`. HEIC is converted to JPEG with macOS's
    built-in `sips` (`sips -s format jpeg in.heic --out out.jpg`) into the cache dir — no native
    Rust deps. Behind a `ImageConverter` trait so other platforms can plug in later.
-   Scanned PDFs (no text layer) are rendered to images for the vision model; on macOS try
-   `sips`/PDFKit-based rendering first, pdfium bindings only if needed.
+   Scanned PDF pages are rendered with macOS CoreGraphics at 150 dpi to PNG in the cache
+   dir, behind a `PdfRenderer` trait, then transcribed like an image (spike #39,
+   `docs/spikes/scanned-pdf.md`). Detection is **per page**: a page with no text from the
+   text extractor is rendered, pages with text keep it, so a scan appended to a typed
+   letter sends only the scanned page. A page that fails to render fails the file, never a
+   silent skip. A **password-locked PDF** is skipped with a clear error ("locked, not
+   read"), detected before rendering; we never ask for or store passwords and never send a
+   blank image. `sips` is not used for PDFs (page 1 only, wrong output on `/Rotate`, a
+   silent blank page on locked files). Other platforms: `CoreGraphicsRenderer`
+   returns "not supported" for every page, so extracting a PDF with a scanned page fails
+   with that error and nothing is cached. A caller that passes no renderer gets those pages
+   as "no text layer"; they are cached and read again on the first run with a renderer.
 3. **Classify** — one LLM call per document, **structured output** validated by `serde` +
    JSON schema:
    ```json
@@ -210,6 +220,8 @@ Per call: primary model (`MiniMaxAI/MiniMax-M3.1-Flash`, timeout 20 s) → 1 ret
 secondary model (`Qwen/Qwen3.8-27B`, thinking off) → **heuristic classifier** (filename +
 keyword rules, Rust, no network). Each hop is recorded in the trace as `fallback_level` 0–3.
 The UI shows when results came from a fallback.
+At `fallback_level` 3 only `doc_type`, `confidence` (heuristic scale, max 0.9) and `evidence`
+(the matched keywords, never document text) are filled; every other field is null.
 A call the user cancels (stop button) never triggers the retry or the fallback chain.
 
 The secondary is a different model family, not a smaller model: it covers failures of one
@@ -266,21 +278,31 @@ Every model call produces a trace record:
 
 | field | notes |
 |---|---|
-| `request_id`, `parent_id` | pipeline run and step nesting |
+| `call_id` | this call's id |
+| `request_id`, `parent_id` | pipeline run, and the id of the step (or call) this call nests under |
 | `step` | extract / classify / plan / verify |
 | `provider`, `model`, `prompt_version` | |
 | `input_tokens`, `output_tokens`, `cost_usd` | cost from `pricing.toml` |
+| `usage_estimated` | bool; true when the provider sent no usage (a stopped stream) and the token counts are our estimate |
 | `latency_ms`, `ttft_ms` | |
-| `status`, `error_kind` | ok / timeout / invalid_json / length / http_4xx / http_5xx / network / cancelled (`length` = `finish_reason=length`; `cancelled` = user stop, left out of error rates) |
-| `fallback_level` | 0–3 |
+| `status` | ok / cancelled / error, worked out from `error_kind` |
+| `error_kind` | ok / timeout / invalid_json / length / http_4xx / http_5xx / network / cancelled / replay_miss (`length` = `finish_reason=length`; `cancelled` = user stop, left out of error rates; `replay_miss` = no cassette in a `--replay` run) |
+| `http_status` | the status code of an HTTP error; the server's error text is never kept, as it may quote the request |
+| `fallback_level` | 0–3; a level-3 (heuristic) hop also gets a row, with `provider` and `model` `heuristic` and no tokens or cost |
 | `app_version`, `os` | |
+| `created_at` | seconds since the Unix epoch |
+
+All ids are random (UUID v4) and made by core, never by the caller, so they carry no
+names or paths and stay unique after upload. A run and each of its steps get their own id;
+a model call's `parent_id` is its step's id, which is in the same id space as `call_id`.
 
 `pricing.toml` is built from the provider's model catalogue (`GET /models?verbose=true`),
 whose prices are $ per token. Nebius bills images as prompt tokens (`pricing.image` is 0 on
 every image model today); `pricing.toml` keeps an `image` field anyway, in case that changes.
 
 Local: stored in SQLite, viewable in a debug panel. Upload to server: opt-in, batched.
-Rust `tracing` spans wrap each step so logs and traces line up.
+Rust `tracing` spans wrap each step so logs and traces line up: a `step` span around the
+whole step, and a `model_call` span (model, fallback level) inside it for each call.
 
 ## 10. Evals
 
@@ -355,8 +377,8 @@ direct image classify; small vs large model for classify).
   (`app.yml`) is path-filtered: it runs only when `crates/app/**`, `Cargo.toml`, `Cargo.lock`,
   `rust-toolchain.toml` or the workflow itself change, or by hand. A second light macOS job
   (`core-macos.yml`, no GPUI build) lints and tests `core`, whose macOS-only code (hidden
-  flags, Keychain, sips) Ubuntu never compiles; it runs only when `crates/core/**`, `packs/**`, the
-  same root files or its workflow change, or by hand. Neither is a required check,
+  flags, Keychain, sips, CoreGraphics) Ubuntu never compiles; it runs only when `crates/core/**`,
+  `packs/**`, `fixtures/**`, `prompts/**`, `pricing.toml`, the same root files or its workflow change, or by hand. Neither is a required check,
   because a required check skipped by its path filter blocks the merge.
 - Release workflow: tag → build macOS app bundle → GitHub Release artifact.
 
@@ -417,7 +439,7 @@ second pack.
 | 9 | Nebius: tool calling, structured output, vision on chosen models; pricing; retention; EU region | **decided:** GO, `MiniMaxAI/MiniMax-M3.1-Flash` for all roles; ZDR to be enabled by the owner before real documents (§11); no EU pinning (`docs/spikes/provider.md`) |
 | 10 | Dashboard hosting (Fly/Railway + Neon?) | decide in week 4 |
 | 11 | Rust LLM client crate vs hand-rolled `reqwest` | **decided:** an OpenAI client crate (e.g. `async-openai`), owner decision; #35 confirms it works with Nebius |
-| 12 | HEIC + scanned-PDF rendering | **decided:** HEIC via macOS `sips`; scanned PDFs: go/no-go in spike #39 |
+| 12 | HEIC + scanned-PDF rendering | **decided:** HEIC via macOS `sips`; scanned PDFs via CoreGraphics (spike #39, GO); pdfium not needed |
 
 **Scope:** full MVP scope (two packs, Flow A + Flow C) is kept; Flow B is stretch. The timeline
 is a guide, not a cap — if agents move faster, pull stretch items in. If behind, use the cut

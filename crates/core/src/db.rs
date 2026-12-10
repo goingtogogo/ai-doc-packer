@@ -13,12 +13,19 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OptionalExtension, params};
 
+use chrono::NaiveDate;
+
+use crate::classify::Classification;
+use crate::extract::Page;
 use crate::index::{self, IndexedFile, ScanError};
+use crate::provider::ErrorKind;
+use crate::telemetry::{Step, TraceRecord, is_uuid};
+use crate::types::{DocType, DocumentFields};
 
 /// Schema changes, applied in order. The database's `user_version` counts how many have
 /// run, so opening an older database brings it up to date. Only ever append to this list.
-const MIGRATIONS: [&str; 2] = [
-    // mtime_ns: nanoseconds since the Unix epoch, so an unchanged file compares equal
+const MIGRATIONS: [&str; 5] = [
+    // 1. mtime_ns: nanoseconds since the Unix epoch, so an unchanged file compares equal
     // exactly. indexed_at: seconds since the Unix epoch.
     "CREATE TABLE files (
         path       TEXT PRIMARY KEY NOT NULL,
@@ -28,7 +35,7 @@ const MIGRATIONS: [&str; 2] = [
         indexed_at INTEGER NOT NULL
     );
     CREATE INDEX files_by_hash ON files (hash);",
-    // last_seen: the marker of the last re-index that found the file (nanoseconds since
+    // 2. last_seen: the marker of the last re-index that found the file (nanoseconds since
     // the Unix epoch). reindex_runs holds the marker of the latest re-index, one row.
     // Rows from before this migration count as seen when they were last indexed, and
     // with no run recorded yet no row is stale.
@@ -37,6 +44,77 @@ const MIGRATIONS: [&str; 2] = [
     CREATE TABLE reindex_runs (
         id      INTEGER PRIMARY KEY CHECK (id = 1),
         seen_at INTEGER NOT NULL
+    );",
+    // 3. One row per model call (spec §9; see telemetry.rs). Metadata only: no column may
+    // hold document text, names, paths or filenames. call_id, request_id and parent_id
+    // are random ids made by core (telemetry.rs), so they stay unique after upload;
+    // parent_id names the step (or call) this call nests under. error_kind and step have no CHECK on purpose: SQLite cannot
+    // change a CHECK without rebuilding the table, and new kinds will be added; the Rust
+    // enums decide what is valid. created_at: seconds since the Unix epoch.
+    "CREATE TABLE traces (
+        id              INTEGER PRIMARY KEY,
+        call_id         TEXT NOT NULL UNIQUE,
+        request_id      TEXT NOT NULL,
+        parent_id       TEXT,
+        step            TEXT NOT NULL,
+        provider        TEXT NOT NULL,
+        model           TEXT NOT NULL,
+        prompt_version  TEXT,
+        input_tokens    INTEGER,
+        output_tokens   INTEGER,
+        cost_usd        REAL,
+        usage_estimated INTEGER NOT NULL CHECK (usage_estimated IN (0, 1)),
+        latency_ms      INTEGER NOT NULL,
+        ttft_ms         INTEGER,
+        status          TEXT NOT NULL,
+        error_kind      TEXT NOT NULL,
+        http_status     INTEGER,
+        fallback_level  INTEGER NOT NULL CHECK (fallback_level BETWEEN 0 AND 3),
+        app_version     TEXT NOT NULL,
+        os              TEXT NOT NULL,
+        created_at      INTEGER NOT NULL
+    );
+    CREATE INDEX traces_by_request ON traces (request_id);",
+    // 4. Extracted text, one row per page, cached by file hash (spec §7.2), so a file is
+    // only read or sent to the model once. Keyed by hash, not path: copies share one
+    // extraction. version names the extractor and prompt that made the rows
+    // (`extract::EXTRACTION_VERSION`), so a new prompt or extractor misses the cache
+    // instead of reusing old text. page counts from 1; an image is page 1.
+    // source is `text_layer`, `vision` or `no_text_layer` (a scanned PDF page, text NULL
+    // until it is rendered and transcribed). prompt_version is set for `vision` rows only.
+    // This table holds document text: it stays in the local database and never goes into
+    // a trace. created_at: seconds since the Unix epoch.
+    "CREATE TABLE extractions (
+        hash           TEXT NOT NULL,
+        version        TEXT NOT NULL,
+        page           INTEGER NOT NULL CHECK (page >= 1),
+        source         TEXT NOT NULL,
+        text           TEXT,
+        prompt_version TEXT,
+        created_at     INTEGER NOT NULL,
+        PRIMARY KEY (hash, version, page)
+    );",
+    // 5. One classification per file hash (spec §7.3), replaced when the file is
+    // classified again. Holds names, dates and issuers read from the document, so like
+    // `extractions` it stays in the local database and never goes into a trace. Dates are
+    // ISO `YYYY-MM-DD`. fallback_level is the hop that produced the answer (0-3); model is
+    // `heuristic` at level 3, where prompt_version is NULL. created_at: seconds since the
+    // Unix epoch.
+    "CREATE TABLE classifications (
+        hash           TEXT PRIMARY KEY NOT NULL,
+        doc_type       TEXT NOT NULL,
+        confidence     REAL NOT NULL CHECK (confidence BETWEEN 0 AND 1),
+        person_name    TEXT,
+        issue_date     TEXT,
+        expiry_date    TEXT,
+        period_start   TEXT,
+        period_end     TEXT,
+        issuer         TEXT,
+        evidence       TEXT,
+        fallback_level INTEGER NOT NULL CHECK (fallback_level BETWEEN 0 AND 3),
+        model          TEXT NOT NULL,
+        prompt_version TEXT,
+        created_at     INTEGER NOT NULL
     );",
 ];
 
@@ -51,6 +129,28 @@ pub enum DbError {
     /// meaning with the working directory. Callers canonicalize roots first.
     #[error("index root must be an absolute path: {root}")]
     RelativeRoot { root: PathBuf },
+    /// An extraction row holds a `source` this version does not know. Names the page
+    /// only, never the hash or the text.
+    #[error("extraction page {page} has an unknown source")]
+    UnknownExtractionSource { page: u32 },
+    /// A trace id is not a UUID made by core. Names the field only: the bad value could be
+    /// a path or a name, which must never reach a log.
+    #[error("trace {field} is not a UUID")]
+    InvalidTraceId { field: &'static str },
+    /// A classification row holds a value this version cannot read (an unknown doc type,
+    /// a malformed date). Names the column only, never the value.
+    #[error("stored classification has an unreadable {column}")]
+    BadClassification { column: &'static str },
+}
+
+/// The stored traces, for the debug panel (spec §9).
+#[derive(Debug, Clone, PartialEq)]
+pub struct StoredTraces {
+    /// Oldest first.
+    pub traces: Vec<TraceRecord>,
+    /// Rows left out because they hold a `step` or `error_kind` this version does not know
+    /// (written by a newer app). Counted, so the panel can say some are hidden.
+    pub skipped: usize,
 }
 
 /// What one re-index did. `errors` lists paths that could not be read; their rows are kept.
@@ -329,6 +429,315 @@ impl IndexDb {
     }
 }
 
+impl IndexDb {
+    /// Store one trace record. `status` is worked out from `error_kind` here, so the two
+    /// never disagree. Storing the same `call_id` twice is an error.
+    ///
+    /// Every id must be a UUID: core makes them all (telemetry.rs), so anything else is a
+    /// bug, and refusing it keeps a stray path or name out of a row that may be uploaded.
+    pub fn insert_trace(&self, trace: &TraceRecord) -> Result<(), DbError> {
+        check_trace_id("call_id", Some(trace.call_id()))?;
+        check_trace_id("request_id", Some(trace.request_id()))?;
+        check_trace_id("parent_id", trace.parent_id())?;
+        self.conn.execute(
+            "INSERT INTO traces (
+                call_id, request_id, parent_id, step, provider, model, prompt_version,
+                input_tokens, output_tokens, cost_usd, usage_estimated, latency_ms, ttft_ms,
+                status, error_kind, http_status, fallback_level, app_version, os, created_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
+                      ?17, ?18, ?19, ?20)",
+            params![
+                trace.call_id,
+                trace.request_id,
+                trace.parent_id,
+                trace.step.as_str(),
+                trace.provider,
+                trace.model,
+                trace.prompt_version,
+                trace.input_tokens,
+                trace.output_tokens,
+                trace.cost_usd,
+                trace.usage_estimated,
+                millis_to_db(trace.latency_ms),
+                trace.ttft_ms.map(millis_to_db),
+                trace.status(),
+                trace.error_kind.as_str(),
+                trace.http_status,
+                trace.fallback_level,
+                trace.app_version,
+                trace.os,
+                trace.created_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Every stored trace this version can read, oldest first.
+    pub fn traces(&self) -> Result<StoredTraces, DbError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT call_id, request_id, parent_id, step, provider, model, prompt_version,
+                    input_tokens, output_tokens, cost_usd, usage_estimated, latency_ms,
+                    ttft_ms, error_kind, http_status, fallback_level, app_version, os,
+                    created_at
+             FROM traces ORDER BY id",
+        )?;
+        let mut rows = stmt.query([])?;
+        let mut stored = StoredTraces {
+            traces: Vec::new(),
+            skipped: 0,
+        };
+        while let Some(row) = rows.next()? {
+            let step_text: String = row.get(3)?;
+            let kind_text: String = row.get(13)?;
+            // A newer app may add kinds; one such row must not hide all the others.
+            let (Some(step), Some(error_kind)) = (
+                Step::from_name(&step_text),
+                ErrorKind::from_name(&kind_text),
+            ) else {
+                stored.skipped += 1;
+                continue;
+            };
+            let latency_ms: i64 = row.get(11)?;
+            let ttft_ms: Option<i64> = row.get(12)?;
+            stored.traces.push(TraceRecord {
+                call_id: row.get(0)?,
+                request_id: row.get(1)?,
+                parent_id: row.get(2)?,
+                step,
+                provider: row.get(4)?,
+                model: row.get(5)?,
+                prompt_version: row.get(6)?,
+                input_tokens: row.get(7)?,
+                output_tokens: row.get(8)?,
+                cost_usd: row.get(9)?,
+                usage_estimated: row.get(10)?,
+                latency_ms: millis_from_db(latency_ms),
+                ttft_ms: ttft_ms.map(millis_from_db),
+                error_kind,
+                http_status: row.get(14)?,
+                fallback_level: row.get(15)?,
+                app_version: row.get(16)?,
+                os: row.get(17)?,
+                created_at: row.get(18)?,
+            });
+        }
+        Ok(stored)
+    }
+}
+
+impl IndexDb {
+    /// The `files` row for `path`, stale or not, or `None` if the path is not indexed.
+    /// Extraction reads only files found here (spec §11: only folders the user added).
+    pub fn indexed_file(&self, path: &Path) -> Result<Option<IndexedFile>, DbError> {
+        // A path that is not UTF-8 is never stored (see `reindex`), so it is not indexed.
+        let Some(path_text) = path.to_str() else {
+            return Ok(None);
+        };
+        let file = self
+            .conn
+            .query_row(
+                "SELECT path, size, mtime_ns, hash FROM files WHERE path = ?1",
+                params![path_text],
+                |row| {
+                    Ok(IndexedFile {
+                        path: PathBuf::from(row.get::<_, String>(0)?),
+                        size: size_from_db(row.get(1)?),
+                        mtime: from_unix_nanos(row.get(2)?),
+                        hash: row.get(3)?,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(file)
+    }
+
+    /// The cached pages for a file `hash` made by extractor `version`, in page order, or
+    /// `None` if there are none (spec §7.2: cache by hash).
+    pub fn extraction(&self, hash: &str, version: &str) -> Result<Option<Vec<Page>>, DbError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT page, source, text, prompt_version FROM extractions
+             WHERE hash = ?1 AND version = ?2 ORDER BY page",
+        )?;
+        let mut rows = stmt.query(params![hash, version])?;
+        let mut pages = Vec::new();
+        while let Some(row) = rows.next()? {
+            let page: u32 = row.get(0)?;
+            let source: String = row.get(1)?;
+            let text: Option<String> = row.get(2)?;
+            let prompt_version: Option<String> = row.get(3)?;
+            // A text column that is NULL where text is expected means a broken row; read
+            // it as empty text rather than fail the whole file.
+            let page_value = match source.as_str() {
+                "text_layer" => Page::Text(text.unwrap_or_default()),
+                "vision" => Page::Transcribed {
+                    text: text.unwrap_or_default(),
+                    prompt_version: prompt_version.unwrap_or_default(),
+                },
+                "no_text_layer" => Page::NoTextLayer,
+                _ => return Err(DbError::UnknownExtractionSource { page }),
+            };
+            pages.push(page_value);
+        }
+        if pages.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(pages))
+        }
+    }
+
+    /// Store every page of one file's extraction by extractor `version`, replacing any
+    /// earlier rows for `hash`, whatever their version: only the newest is ever read.
+    /// One transaction, so the cache never holds half a file.
+    pub fn store_extraction(
+        &mut self,
+        hash: &str,
+        version: &str,
+        pages: &[Page],
+    ) -> Result<(), DbError> {
+        let created_at = unix_seconds(SystemTime::now());
+        let tx = self.conn.transaction()?;
+        tx.execute("DELETE FROM extractions WHERE hash = ?1", params![hash])?;
+        for (index, page) in pages.iter().enumerate() {
+            let (source, text, prompt_version) = match page {
+                Page::Text(text) => ("text_layer", Some(text.as_str()), None),
+                Page::Transcribed {
+                    text,
+                    prompt_version,
+                } => ("vision", Some(text.as_str()), Some(prompt_version.as_str())),
+                Page::NoTextLayer => ("no_text_layer", None, None),
+            };
+            tx.execute(
+                "INSERT INTO extractions
+                    (hash, version, page, source, text, prompt_version, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    hash,
+                    version,
+                    index as i64 + 1,
+                    source,
+                    text,
+                    prompt_version,
+                    created_at
+                ],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+}
+
+impl IndexDb {
+    /// Store the classification of the file with `hash`, replacing any earlier one.
+    pub fn store_classification(
+        &self,
+        hash: &str,
+        classification: &Classification,
+    ) -> Result<(), DbError> {
+        let fields = &classification.fields;
+        // NaiveDate writes and reads ISO `YYYY-MM-DD`.
+        let date = |d: Option<NaiveDate>| d.map(|d| d.to_string());
+        self.conn.execute(
+            "INSERT OR REPLACE INTO classifications (
+                hash, doc_type, confidence, person_name, issue_date, expiry_date,
+                period_start, period_end, issuer, evidence, fallback_level, model,
+                prompt_version, created_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+            params![
+                hash,
+                fields.doc_type.as_str(),
+                fields.confidence,
+                fields.person_name,
+                date(fields.issue_date),
+                date(fields.expiry_date),
+                date(fields.period_start),
+                date(fields.period_end),
+                fields.issuer,
+                fields.evidence,
+                classification.fallback_level,
+                classification.model,
+                classification.prompt_version,
+                unix_seconds(SystemTime::now()),
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// The stored classification of the file with `hash`, or `None` if it has none.
+    pub fn classification(&self, hash: &str) -> Result<Option<Classification>, DbError> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT doc_type, confidence, person_name, issue_date, expiry_date,
+                        period_start, period_end, issuer, evidence, fallback_level, model,
+                        prompt_version
+                 FROM classifications WHERE hash = ?1",
+                params![hash],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, f64>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                        [
+                            row.get::<_, Option<String>>(3)?,
+                            row.get::<_, Option<String>>(4)?,
+                            row.get::<_, Option<String>>(5)?,
+                            row.get::<_, Option<String>>(6)?,
+                        ],
+                        row.get::<_, Option<String>>(7)?,
+                        row.get::<_, Option<String>>(8)?,
+                        row.get::<_, u8>(9)?,
+                        row.get::<_, String>(10)?,
+                        row.get::<_, Option<String>>(11)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((doc_type, confidence, person_name, dates, issuer, evidence, level, model, pv)) =
+            row
+        else {
+            return Ok(None);
+        };
+        let doc_type = DocType::from_name(&doc_type)
+            .ok_or(DbError::BadClassification { column: "doc_type" })?;
+        let [issue_date, expiry_date, period_start, period_end] = dates;
+        Ok(Some(Classification {
+            fields: DocumentFields {
+                doc_type,
+                confidence,
+                person_name,
+                issue_date: date_from_db("issue_date", issue_date)?,
+                expiry_date: date_from_db("expiry_date", expiry_date)?,
+                period_start: date_from_db("period_start", period_start)?,
+                period_end: date_from_db("period_end", period_end)?,
+                issuer,
+                evidence,
+            },
+            fallback_level: level,
+            model,
+            prompt_version: pv,
+        }))
+    }
+}
+
+/// Refuses a trace id that is not a UUID. `None` is fine (a record with no parent).
+fn check_trace_id(field: &'static str, id: Option<&str>) -> Result<(), DbError> {
+    match id {
+        Some(id) if !is_uuid(id) => Err(DbError::InvalidTraceId { field }),
+        _ => Ok(()),
+    }
+}
+
+/// Reads an ISO date column back; a malformed one is an error naming the column.
+fn date_from_db(column: &'static str, text: Option<String>) -> Result<Option<NaiveDate>, DbError> {
+    match text {
+        None => Ok(None),
+        Some(text) => text
+            .parse::<NaiveDate>()
+            .map(Some)
+            .map_err(|_| DbError::BadClassification { column }),
+    }
+}
+
 /// SQL for the latest re-index's marker; 0 before the first run, so no row is stale then.
 const LATEST_RUN: &str = "COALESCE((SELECT seen_at FROM reindex_runs WHERE id = 1), 0)";
 
@@ -353,6 +762,15 @@ fn migrate(conn: &mut Connection) -> Result<(), DbError> {
 // clamp values that cannot occur.
 fn size_to_db(size: u64) -> i64 {
     i64::try_from(size).unwrap_or(i64::MAX)
+}
+
+// A call never takes 292 million years, so these only clamp values that cannot occur.
+fn millis_to_db(millis: u64) -> i64 {
+    i64::try_from(millis).unwrap_or(i64::MAX)
+}
+
+fn millis_from_db(millis: i64) -> u64 {
+    u64::try_from(millis).unwrap_or(0)
 }
 
 fn size_from_db(size: i64) -> u64 {
@@ -427,12 +845,12 @@ mod tests {
         let db_path = dir.path().join("index.sqlite");
 
         let mut db = IndexDb::open(&db_path).unwrap();
-        assert_eq!(user_version(&db), 2);
+        assert_eq!(user_version(&db), MIGRATIONS.len() as i64);
         db.reindex(&[&docs]).unwrap();
         drop(db);
 
         let db = IndexDb::open(&db_path).unwrap();
-        assert_eq!(user_version(&db), 2);
+        assert_eq!(user_version(&db), MIGRATIONS.len() as i64);
         assert_eq!(db.files().unwrap().len(), 1);
     }
 
@@ -450,8 +868,8 @@ mod tests {
             result,
             Err(DbError::NewerSchema {
                 found: 99,
-                supported: 2
-            })
+                supported
+            }) if supported == MIGRATIONS.len() as i64
         ));
     }
 
@@ -901,7 +1319,7 @@ mod tests {
 
         let db = IndexDb::open(&db_path).unwrap();
 
-        assert_eq!(user_version(&db), 2);
+        assert_eq!(user_version(&db), MIGRATIONS.len() as i64);
         assert_eq!(
             paths(db.current_files().unwrap()),
             [PathBuf::from("/docs/a.pdf")]
@@ -912,6 +1330,256 @@ mod tests {
             .query_row("SELECT last_seen FROM files", [], |row| row.get(0))
             .unwrap();
         assert_eq!(last_seen, 1_700_000_000_000_000_000);
+    }
+
+    #[test]
+    fn migrating_a_version_2_database_keeps_files_and_adds_an_empty_traces_table() {
+        let (_db_dir, db_path) = temp_db();
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch(MIGRATIONS[0]).unwrap();
+        conn.execute_batch(MIGRATIONS[1]).unwrap();
+        conn.pragma_update(None, "user_version", 2).unwrap();
+        conn.execute(
+            "INSERT INTO files (path, size, mtime_ns, hash, indexed_at, last_seen)
+             VALUES ('/docs/a.pdf', 1, 0, 'h', 1700000000, 1)",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+
+        let db = IndexDb::open(&db_path).unwrap();
+
+        assert_eq!(user_version(&db), MIGRATIONS.len() as i64);
+        assert_eq!(paths(db.files().unwrap()), [PathBuf::from("/docs/a.pdf")]);
+        assert!(db.traces().unwrap().traces.is_empty());
+    }
+
+    #[test]
+    fn migrating_a_version_3_database_keeps_traces_and_adds_an_empty_extractions_table() {
+        let (_db_dir, db_path) = temp_db();
+        let conn = Connection::open(&db_path).unwrap();
+        for sql in &MIGRATIONS[..3] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 3).unwrap();
+        conn.execute(
+            "INSERT INTO files (path, size, mtime_ns, hash, indexed_at, last_seen)
+             VALUES ('/docs/a.pdf', 1, 0, 'h', 1700000000, 1)",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+
+        let db = IndexDb::open(&db_path).unwrap();
+
+        assert_eq!(user_version(&db), MIGRATIONS.len() as i64);
+        assert_eq!(paths(db.files().unwrap()), [PathBuf::from("/docs/a.pdf")]);
+        assert_eq!(db.extraction("h", "v1").unwrap(), None);
+    }
+
+    #[test]
+    fn migrating_a_version_4_database_keeps_extractions_and_adds_classifications() {
+        let (_db_dir, db_path) = temp_db();
+        let conn = Connection::open(&db_path).unwrap();
+        for sql in &MIGRATIONS[..4] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 4).unwrap();
+        conn.execute(
+            "INSERT INTO extractions (hash, version, page, source, text, created_at)
+             VALUES ('h', 'v', 1, 'text_layer', 'kept', 0)",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+
+        let db = IndexDb::open(&db_path).unwrap();
+
+        assert_eq!(user_version(&db), MIGRATIONS.len() as i64);
+        assert_eq!(
+            db.extraction("h", "v").unwrap(),
+            Some(vec![Page::Text("kept".into())])
+        );
+        assert_eq!(db.classification("h").unwrap(), None);
+    }
+
+    fn sample_classification(level: u8) -> Classification {
+        Classification {
+            fields: DocumentFields {
+                doc_type: DocType::P60,
+                confidence: 0.93,
+                person_name: Some("Alex Example".into()),
+                issue_date: NaiveDate::from_ymd_opt(2025, 5, 20),
+                expiry_date: None,
+                period_start: NaiveDate::from_ymd_opt(2024, 4, 6),
+                period_end: NaiveDate::from_ymd_opt(2025, 4, 5),
+                issuer: Some("Example Ltd".into()),
+                evidence: Some("Title 'P60 End of Year Certificate'".into()),
+            },
+            fallback_level: level,
+            model: "MiniMaxAI/MiniMax-M3.1-Flash".into(),
+            prompt_version: Some("classify-v1".into()),
+        }
+    }
+
+    #[test]
+    fn a_classification_round_trips_and_a_new_one_replaces_it() {
+        let db = IndexDb::open_in_memory().unwrap();
+        let first = sample_classification(0);
+        db.store_classification("h1", &first).unwrap();
+        assert_eq!(db.classification("h1").unwrap(), Some(first));
+        assert_eq!(db.classification("other").unwrap(), None);
+
+        let mut second = sample_classification(2);
+        second.model = "Qwen/Qwen3.8-27B".into();
+        db.store_classification("h1", &second).unwrap();
+        assert_eq!(db.classification("h1").unwrap(), Some(second));
+    }
+
+    #[test]
+    fn the_classifications_table_refuses_a_fallback_level_over_3() {
+        let db = IndexDb::open_in_memory().unwrap();
+        assert!(
+            db.store_classification("h1", &sample_classification(4))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn an_unreadable_classification_names_the_column_not_the_value() {
+        let db = IndexDb::open_in_memory().unwrap();
+        db.store_classification("h1", &sample_classification(0))
+            .unwrap();
+        db.conn
+            .execute(
+                "UPDATE classifications SET issue_date = 'secret 20 May' WHERE hash = 'h1'",
+                [],
+            )
+            .unwrap();
+        let err = db.classification("h1").unwrap_err();
+        assert!(matches!(
+            err,
+            DbError::BadClassification {
+                column: "issue_date"
+            }
+        ));
+        assert!(!err.to_string().contains("secret"));
+
+        db.conn
+            .execute(
+                "UPDATE classifications SET doc_type = 'library_card' WHERE hash = 'h1'",
+                [],
+            )
+            .unwrap();
+        assert!(matches!(
+            db.classification("h1").unwrap_err(),
+            DbError::BadClassification { column: "doc_type" }
+        ));
+    }
+
+    #[test]
+    fn an_extraction_round_trips_in_page_order() {
+        let mut db = IndexDb::open_in_memory().unwrap();
+        let pages = vec![
+            Page::Text("typed letter".into()),
+            Page::NoTextLayer,
+            Page::Transcribed {
+                text: "scanned page".into(),
+                prompt_version: "transcribe-v1".into(),
+            },
+        ];
+
+        db.store_extraction("h1", "v1", &pages).unwrap();
+
+        assert_eq!(db.extraction("h1", "v1").unwrap(), Some(pages));
+        assert_eq!(db.extraction("other", "v1").unwrap(), None);
+        // Another extractor or prompt version is a cache miss.
+        assert_eq!(db.extraction("h1", "v2").unwrap(), None);
+    }
+
+    #[test]
+    fn storing_an_extraction_again_replaces_every_page() {
+        let mut db = IndexDb::open_in_memory().unwrap();
+        db.store_extraction("h1", "v1", &[Page::NoTextLayer, Page::NoTextLayer])
+            .unwrap();
+
+        // #58 fills in rendered pages by storing the whole file again.
+        let filled = vec![Page::Transcribed {
+            text: "page one".into(),
+            prompt_version: "transcribe-v1".into(),
+        }];
+        db.store_extraction("h1", "v2", &filled).unwrap();
+
+        assert_eq!(db.extraction("h1", "v2").unwrap(), Some(filled));
+        assert_eq!(db.extraction("h1", "v1").unwrap(), None);
+    }
+
+    #[test]
+    fn indexed_file_finds_only_indexed_paths() {
+        let dir = TempDir::new().unwrap();
+        let docs = dir.path().join("docs");
+        let path = write(&docs, "a.pdf", b"x");
+        let mut db = IndexDb::open_in_memory().unwrap();
+        db.reindex(&[&docs]).unwrap();
+
+        let found = db.indexed_file(&path).unwrap().unwrap();
+
+        assert_eq!(Some(found.hash), stored_hash(&db, &path));
+        assert_eq!(db.indexed_file(&docs.join("b.pdf")).unwrap(), None);
+    }
+
+    #[test]
+    fn an_unknown_extraction_source_is_an_error_naming_the_page_only() {
+        let db = IndexDb::open_in_memory().unwrap();
+        db.conn
+            .execute(
+                "INSERT INTO extractions (hash, version, page, source, text, created_at)
+                 VALUES ('h1', 'v1', 2, 'telepathy', 'secret text', 0)",
+                [],
+            )
+            .unwrap();
+
+        let err = db.extraction("h1", "v1").unwrap_err();
+
+        assert!(matches!(err, DbError::UnknownExtractionSource { page: 2 }));
+        assert!(!err.to_string().contains("secret"));
+    }
+
+    #[test]
+    fn the_traces_table_refuses_a_fallback_level_over_3() {
+        let db = IndexDb::open_in_memory().unwrap();
+        let result = db.conn.execute(
+            "INSERT INTO traces (call_id, request_id, step, provider, model, usage_estimated,
+                latency_ms, status, error_kind, fallback_level, app_version, os, created_at)
+             VALUES ('c', 'r', 'classify', 'mock', 'm', 0, 1, 'ok', 'ok', 4, '0.1.0', 'macos',
+                0)",
+            [],
+        );
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn trace_rows_with_an_unknown_step_or_error_kind_are_skipped_and_counted() {
+        let db = IndexDb::open_in_memory().unwrap();
+        for (call_id, step, kind) in [
+            ("c1", "classify", "ok"),
+            ("c2", "classify", "from_the_future"),
+            ("c3", "summarise", "ok"),
+        ] {
+            db.conn
+                .execute(
+                    "INSERT INTO traces (call_id, request_id, step, provider, model,
+                        usage_estimated, latency_ms, status, error_kind, fallback_level,
+                        app_version, os, created_at)
+                     VALUES (?1, 'r', ?2, 'mock', 'm', 0, 1, 'ok', ?3, 0, '9.0.0', 'macos', 0)",
+                    params![call_id, step, kind],
+                )
+                .unwrap();
+        }
+        let stored = db.traces().unwrap();
+        assert_eq!(stored.skipped, 2);
+        assert_eq!(stored.traces.len(), 1);
+        assert_eq!(stored.traces[0].call_id, "c1");
     }
 
     #[test]

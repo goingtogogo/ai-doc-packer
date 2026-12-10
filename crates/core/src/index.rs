@@ -198,7 +198,7 @@ pub fn hash_file(path: &Path) -> io::Result<IndexedFile> {
 /// outside the roots. Only the last path component is checked: folders above it were
 /// walked without following links.
 #[cfg(unix)]
-fn open_no_follow(path: &Path) -> io::Result<File> {
+pub(crate) fn open_no_follow(path: &Path) -> io::Result<File> {
     use std::fs::OpenOptions;
     use std::os::unix::fs::OpenOptionsExt;
 
@@ -210,7 +210,7 @@ fn open_no_follow(path: &Path) -> io::Result<File> {
 
 /// Non-unix builds (none ship yet) fall back to a plain open.
 #[cfg(not(unix))]
-fn open_no_follow(path: &Path) -> io::Result<File> {
+pub(crate) fn open_no_follow(path: &Path) -> io::Result<File> {
     File::open(path)
 }
 

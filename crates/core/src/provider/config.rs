@@ -114,6 +114,7 @@ impl RoleConfig {
         let mut request = ChatRequest::new(self.model.clone(), messages);
         request.max_tokens = Some(self.max_tokens);
         request.extra = self.extra.clone();
+        request.timeout_secs = Some(self.timeout_secs);
         request
     }
 }
@@ -448,6 +449,7 @@ mod tests {
         assert_eq!(request.model, "MiniMaxAI/MiniMax-M3.1-Flash");
         assert_eq!(request.max_tokens, Some(4000));
         assert_eq!(request.messages.len(), 1);
+        assert_eq!(request.timeout_secs, Some(20));
     }
 
     #[test]

@@ -12,6 +12,8 @@ path = "src/main.rs"
 [dependencies]
 aidm-core = { path = "../core" }
 anyhow.workspace = true
+# `clock` only here: the CLI reads today's date once, for the `--as-of` default.
+chrono = { workspace = true, features = ["clock"] }
 clap = { version = "4.6.10", features = ["derive"] }
 dirs = "7.0.0"
 serde = { version = "1.0.230", features = ["derive"] }

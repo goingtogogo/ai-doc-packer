@@ -76,12 +76,15 @@ impl DocType {
 }
 
 /// The fields the classifier extracts from one document (spec §7.3).
+/// At `fallback_level` 3 (heuristic classifier) only `doc_type`, `confidence` and
+/// `evidence` are filled; every other field is `None`.
 /// Missing values are `None` rather than empty strings, so rules can tell
 /// "not found" apart from "found but wrong".
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DocumentFields {
     pub doc_type: DocType,
-    /// Model confidence in `doc_type`, 0.0 to 1.0.
+    /// Confidence in `doc_type`, 0.0 to 1.0. From the model at `fallback_level` 0 to 2.
+    /// At level 3 the heuristic classifier sets it on its own scale, at most 0.9.
     pub confidence: f64,
     pub person_name: Option<String>,
     /// Dates are ISO `YYYY-MM-DD` on the wire.
@@ -90,7 +93,8 @@ pub struct DocumentFields {
     pub period_start: Option<NaiveDate>,
     pub period_end: Option<NaiveDate>,
     pub issuer: Option<String>,
-    /// Short quote or reason the model gives for its answer.
+    /// Short quote or reason the model gives for its answer. At `fallback_level` 3 it is
+    /// the heuristic's matched keywords, never document text.
     pub evidence: Option<String>,
 }
 

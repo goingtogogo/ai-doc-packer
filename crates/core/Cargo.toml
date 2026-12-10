@@ -16,9 +16,37 @@ serde_json.workspace = true
 serde_yaml_ng.workspace = true
 toml = "0.8"
 walkdir = "2"
+# PDF text layer to text, page by page (spec §7.2). Pure Rust, so it builds on Ubuntu CI too.
+pdf-extract = "0.12"
+# Images go to the vision model inline as base64 (provider `ContentPart::Image`). The
+# version already in Cargo.lock.
+base64 = "0.22"
+# OpenAI-compatible HTTP client (spec §7 "Providers"). `byot` lets us send our own JSON body,
+# so extra fields such as `chat_template_kwargs` reach the server as-is. `middleware` lets us
+# install the plain transport without the crate's built-in retry (the fallback chain retries).
+async-openai = { version = "0.43", features = ["chat-completion", "byot", "middleware"] }
+# Named only by the provider's transport wrapper (openai.rs `CheckedTransport`); the same
+# major versions async-openai uses, so no second copy is built.
+http = "1"
+# `stream` for `Body::wrap_stream`: the transport re-wraps a checked event stream.
+reqwest = { version = "0.13", default-features = false, features = ["stream"] }
+# Reading the event stream chunk by chunk; the version async-openai already builds.
+futures-util = { version = "0.3", default-features = false }
+tower = { version = "0.5", default-features = false }
+# A small runtime inside the HTTP provider only; the `LlmProvider` trait stays blocking.
+tokio = { version = "1", features = ["rt", "time", "net"] }
+# Spans around each pipeline step (spec §9), so logs and trace rows line up. async-openai
+# already builds this crate.
+tracing = "0.1"
+# Random trace ids (spec §9), made in core so no caller can put a path or name in one.
+uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
 tempfile = "3.27.0"
+# Local mock HTTP server for the OpenAI-compatible provider tests: no live calls.
+mockito = "1"
+# Captures log output in tests that check no request or reply body is ever logged.
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
 
 [target."cfg(unix)".dependencies]
 libc = "0.2"
@@ -26,3 +54,9 @@ libc = "0.2"
 # Keychain access for the provider API key (spec §11). macOS only, so core still builds on Ubuntu.
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = "3"
+# Scanned PDF pages to PNG with the system's CoreGraphics and ImageIO (spike #39: pixel-
+# identical to PDFKit, honours /Rotate, detects locked files). System frameworks only,
+# nothing bundled; core-foundation and core-graphics already come in through GPUI.
+objc2-core-foundation = "0.3"
+objc2-core-graphics = { version = "0.3", features = ["CGPDFDocument", "CGPDFPage", "CGContext", "CGBitmapContext", "CGColorSpace", "CGImage", "CGGeometry", "CGAffineTransform", "CGDataProvider"] }
+objc2-image-io = "0.3"

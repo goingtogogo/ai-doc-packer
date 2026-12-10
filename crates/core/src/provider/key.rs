@@ -24,11 +24,18 @@ const STORE_HINT: &str = "copy the key, then run: security add-generic-password 
 pub struct ApiKey(String);
 
 impl ApiKey {
-    /// Wraps a key, trimming the newline a copy-paste may add. An empty key is an error.
+    /// Wraps a key, trimming the newline a copy-paste may add. An empty key is an error,
+    /// and so is a key with characters an HTTP header can't carry.
     pub fn new(key: impl Into<String>) -> Result<ApiKey, KeyError> {
         let key = key.into().trim().to_string();
         if key.is_empty() {
             return Err(KeyError::Empty);
+        }
+        // The key goes into the `Authorization` header, and the HTTP crate panics on a
+        // header value with a control character, a space inside it or non-ASCII text. API
+        // keys are plain visible ASCII, so anything else means a bad paste.
+        if !key.chars().all(|c| c.is_ascii_graphic()) {
+            return Err(KeyError::BadCharacters);
         }
         Ok(ApiKey(key))
     }
@@ -65,6 +72,13 @@ pub enum KeyError {
     Empty,
     #[error("the API key in Keychain is not valid UTF-8 text; {STORE_HINT}")]
     NotText,
+    /// The key holds a control character, a space or non-ASCII text, so it can't be sent
+    /// in an HTTP header. The message never says which character, so it can't leak part
+    /// of the key.
+    #[error(
+        "the API key has characters an API key can't contain (control characters, spaces or non-ASCII); {STORE_HINT}"
+    )]
+    BadCharacters,
     /// Any other Keychain failure, for example the user denied access. `message` is the
     /// system's text for the error code.
     #[error("Keychain error {code}: {message}")]
@@ -220,6 +234,22 @@ mod tests {
     #[test]
     fn empty_key_is_an_error() {
         assert_eq!(ApiKey::new(" \n"), Err(KeyError::Empty));
+    }
+
+    #[test]
+    fn key_with_characters_a_header_cannot_carry_is_an_error() {
+        for bad in [
+            "sk-ab\ncd",
+            "sk-ab\u{7}cd",
+            "sk-ab cd",
+            "sk-abé",
+            "sk-ab\u{7f}",
+        ] {
+            let err = ApiKey::new(bad).unwrap_err();
+            assert_eq!(err, KeyError::BadCharacters, "{bad:?}");
+            // The message must not echo any part of the key.
+            assert!(!err.to_string().contains("sk-ab"), "{err}");
+        }
     }
 
     #[test]
