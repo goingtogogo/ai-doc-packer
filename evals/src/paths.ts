@@ -1,4 +1,4 @@
-// Paths are resolved from this file, never from the working folder, so `npm run eval`
+// Paths are resolved from this file, never from the working folder, so the runner
 // works from anywhere.
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";

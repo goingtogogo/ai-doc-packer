@@ -1,19 +1,9 @@
-//! Plans: the documents an agent may offer, the plan it proposes, and `Planner`, which
-//! runs the agent on one pack.
+//! Plans: the documents an agent may offer and the plan it proposes.
 
 use std::collections::HashSet;
-use std::ops::ControlFlow;
 
-use chrono::NaiveDate;
-
-use crate::agent::{Agent, AgentError, AgentEvent, Context};
 use crate::db::{DbError, IndexDb};
 use crate::extract::{Page, extraction_version};
-use crate::packs::Pack;
-use crate::pricing::Pricing;
-use crate::provider::{Provider, RoleConfig};
-use crate::rules::OwnerProfile;
-use crate::telemetry::{Step, TraceContext};
 use crate::types::DocumentFields;
 
 /// One classified document the planner may offer, under a short id.
@@ -28,6 +18,9 @@ pub struct PlanDoc {
     /// The extracted text. Searched by `search_index`, but only `get_document` sends any
     /// of it, cut to `tools::EXCERPT_CHARS`.
     pub text: String,
+    /// Some page was read by the vision model: a scan or a photo. Of a scan and its PDF,
+    /// verify keeps the PDF.
+    pub transcribed: bool,
 }
 
 /// One item of a proposed plan: the documents chosen for one requirement.
@@ -48,84 +41,6 @@ pub struct Plan {
     pub items: Vec<PlanItem>,
     /// How many model turns it took, 1 to `MAX_TURNS`.
     pub turns: u32,
-}
-
-/// Why a run gave no plan.
-#[derive(Debug, thiserror::Error)]
-pub enum PlanError {
-    /// The user stopped the run. Every turn so far is traced.
-    #[error("planning cancelled by the user")]
-    Cancelled,
-    #[error(transparent)]
-    Agent(AgentError),
-    #[error(transparent)]
-    Db(#[from] DbError),
-}
-
-impl From<AgentError> for PlanError {
-    fn from(error: AgentError) -> PlanError {
-        match error {
-            AgentError::Cancelled => PlanError::Cancelled,
-            other => PlanError::Agent(other),
-        }
-    }
-}
-
-/// What planning needs from the app: the provider and the plan role's config.
-pub struct Planner<'a> {
-    pub provider: &'a Provider,
-    /// The plan role's config (`ProviderConfig::role(ModelRole::Plan)`). Also used for
-    /// `classify_document`, as the plan step has no classify config of its own.
-    pub role: &'a RoleConfig,
-    pub pricing: &'a Pricing,
-}
-
-/// One run's inputs.
-pub struct PlanInput<'a> {
-    pub pack: &'a Pack,
-    /// From `load_documents`.
-    pub documents: &'a [PlanDoc],
-    /// Every rule is judged on this date; the rules never read the clock.
-    pub as_of: NaiveDate,
-    /// Used by the rules only; the name is never sent to the model.
-    pub owner: &'a OwnerProfile,
-}
-
-impl Planner<'_> {
-    /// Runs the chat agent on the pack until it proposes a plan. Its turns are traced
-    /// under an `agent` step of `trace`'s run. `on_token` is the stop button.
-    pub fn plan(
-        &self,
-        db: &IndexDb,
-        input: &PlanInput,
-        trace: &TraceContext,
-        on_token: &mut dyn FnMut(&str) -> ControlFlow<()>,
-    ) -> Result<Plan, PlanError> {
-        let agent = Agent {
-            provider: self.provider,
-            role: self.role,
-            classify: self.role,
-            secondary: self.role,
-            pricing: self.pricing,
-        };
-        let context = Context {
-            packs: None,
-            as_of: input.as_of,
-            owner: input.owner,
-        };
-        let run = agent.build_pack_from(
-            db,
-            &context,
-            input.pack,
-            input.documents.to_vec(),
-            &trace.next_step(Step::Agent),
-            &mut |event| match event {
-                AgentEvent::Text(text) => on_token(text),
-                AgentEvent::ToolCall(_) => on_token(""),
-            },
-        )?;
-        Ok(run.plan)
-    }
 }
 
 /// One document per classified content of the latest run, in path order so ids are stable
@@ -150,6 +65,9 @@ pub fn load_documents(db: &IndexDb) -> Result<Vec<PlanDoc>, DbError> {
             hash: file.hash,
             fields: classification.fields,
             text: page_text(&pages),
+            transcribed: pages
+                .iter()
+                .any(|page| matches!(page, Page::Transcribed { .. })),
         });
     }
     Ok(documents)
@@ -168,12 +86,15 @@ fn page_text(pages: &[Page]) -> String {
     texts.join("\n\n")
 }
 
-/// Documents, a pack and scripted turns shared by the planner and tool tests.
+/// Documents, a pack and scripted turns shared by the agent and verify tests.
 #[cfg(test)]
 pub(crate) mod fixtures {
+    use chrono::NaiveDate;
+
     use super::*;
-    use crate::packs::parse_pack;
+    use crate::packs::{Pack, parse_pack};
     use crate::provider::{ChatResponse, FinishReason, MockStep, ToolCall, Usage};
+    use crate::rules::OwnerProfile;
     use crate::types::DocType;
 
     pub const PACK_YAML: &str = "
@@ -235,6 +156,7 @@ requirements:
             hash: "hash-passport".into(),
             fields: passport,
             text: "PASSPORT text of d1".into(),
+            transcribed: false,
         }];
         for (n, month) in ["01", "02", "03"].iter().enumerate() {
             let mut payslip = fields(DocType::Payslip);
@@ -246,6 +168,7 @@ requirements:
                 hash: format!("hash-payslip-{month}"),
                 fields: payslip,
                 text: format!("Payslip for month {month}"),
+                transcribed: false,
             });
         }
         docs
@@ -291,50 +214,7 @@ mod tests {
     use super::fixtures::*;
     use super::*;
     use crate::classify::Classification;
-    use crate::provider::{MockProvider, ModelRole};
     use crate::types::DocType;
-
-    #[test]
-    fn the_planner_runs_the_agent_and_returns_its_plan() {
-        let db = IndexDb::open_in_memory().unwrap();
-        let mock = MockProvider::new(vec![
-            turn(
-                "",
-                vec![call(
-                    "call_1",
-                    "propose_pack",
-                    &GOOD_PLAN.replace("{\"items\"", "{\"pack_id\": \"test\", \"items\""),
-                )],
-            ),
-            turn("Done.", Vec::new()),
-        ]);
-        let role = RoleConfig::default_for(ModelRole::Plan);
-        let pricing = Pricing::bundled().unwrap();
-        let planner = Planner {
-            provider: &Provider::mock(&mock),
-            role: &role,
-            pricing: &pricing,
-        };
-        let (pack, documents, owner) = (pack(), documents(), owner());
-        let input = PlanInput {
-            pack: &pack,
-            documents: &documents,
-            as_of: as_of(),
-            owner: &owner,
-        };
-        let trace = TraceContext::new_run(Step::Plan);
-        let plan = planner
-            .plan(&db, &input, &trace, &mut |_| ControlFlow::Continue(()))
-            .unwrap();
-        assert_eq!(plan.turns, 2);
-        assert_eq!(
-            plan.items[1].hashes,
-            ["hash-payslip-01", "hash-payslip-02", "hash-payslip-03"]
-        );
-        let traces = db.traces().unwrap().traces;
-        assert!(traces.iter().all(|t| t.step == Step::Agent));
-        assert!(traces.iter().all(|t| t.request_id() == trace.request_id()));
-    }
 
     fn classification(doc_type: DocType) -> Classification {
         Classification {

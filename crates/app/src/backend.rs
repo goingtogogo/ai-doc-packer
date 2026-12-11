@@ -45,7 +45,8 @@ impl Backend {
     ) -> anyhow::Result<Backend> {
         if let Some(script) = non_blank(mock_script) {
             let mock = MockProvider::from_file(Path::new(script))
-                .with_context(|| format!("{MOCK_SCRIPT_ENV} {script}"))?;
+                .with_context(|| format!("{MOCK_SCRIPT_ENV} {script}"))?
+                .without_log();
             return Ok(Backend::Mock(mock));
         }
         Ok(match non_blank(replay_dir) {
@@ -128,7 +129,9 @@ pub fn list_packs(packs: &Packs) -> anyhow::Result<Vec<Pack>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aidm_core::provider::{ChatRequest, Message};
     use std::fs;
+    use std::ops::ControlFlow;
     use tempfile::TempDir;
 
     fn shipped() -> Vec<Pack> {
@@ -156,7 +159,27 @@ mod tests {
         let mock = Backend::from_env(Some("x"), script.to_str()).unwrap();
         assert!(matches!(mock, Backend::Mock(_)));
         assert!(mock.is_offline());
+
         assert!(Backend::from_env(None, Some("/no/such/script.json")).is_err());
+    }
+
+    #[test]
+    fn the_mock_from_the_environment_keeps_no_request_log() {
+        let dir = TempDir::new().unwrap();
+        let script = dir.path().join("script.json");
+        let reply = r#"[{"kind": "reply", "content": "ok", "finish_reason": "stop"}]"#;
+        fs::write(&script, reply).unwrap();
+        let backend = Backend::from_env(None, script.to_str()).unwrap();
+        let provider = backend.provider(&ProviderConfig::default(), None).unwrap();
+        let request = ChatRequest::new("model", vec![Message::user("hi")]);
+        let answer = provider.chat(&request, &mut |_| ControlFlow::Continue(()));
+        assert_eq!(answer.unwrap().content, "ok");
+        // One mock serves the whole app session: a log would keep every request.
+        let Backend::Mock(mock) = backend else {
+            panic!("expected the mock backend")
+        };
+        assert!(mock.requests().is_empty());
+        assert!(mock.bodies().is_empty());
     }
 
     /// A Keychain service that holds no key, as in the CLI's tests.

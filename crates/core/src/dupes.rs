@@ -164,7 +164,7 @@ fn key_date(fields: &DocumentFields) -> Option<NaiveDate> {
         | DocType::Brp
         | DocType::RightToRent => fields.expiry_date,
         DocType::TenancyAgreement | DocType::EmploymentLetter => fields.issue_date,
-        DocType::Other => None,
+        DocType::Receipt | DocType::Other => None,
     }
 }
 

@@ -18,7 +18,7 @@ a pack folder, and copies the files after you approve — with undo.
 - **Why an agent:** the hard part is judgement over messy files (scans, odd filenames, near
   duplicates) plus rules. That is classification + extraction + rule checking — measurable.
 - **Portfolio goal:** prove Rust, a multi-step AI pipeline with structured output and tool use,
-  versioned evals with quotable numbers, observability with fallbacks, PostgreSQL, tests and CI.
+  versioned evals with quotable numbers, observability with fallbacks, tests and CI.
 
 ## 3. Goals and non-goals
 
@@ -30,7 +30,7 @@ a pack folder, and copies the files after you approve — with undo.
 - G3. Never modify user files without explicit approval; copy by default; every apply is undoable.
 - G4. Versioned eval set + scoring; at least one documented before/after improvement.
 - G5. Per-request trace: provider, model, tokens, cost, latency, status, fallback level.
-- G6. Public repo with README story, demo video, downloadable macOS build, live dashboard link.
+- G6. Public repo with README story, demo video, downloadable macOS build.
 
 ### Non-goals (MVP)
 - Dual-pane file manager, general file operations (rename/delete/move outside a pack apply).
@@ -123,7 +123,7 @@ Rule vocabulary (owner-approved; every rule is checked against the explicit `as_
 | `most_recent` | bare | of several candidates, take the newest |
 | `max_age_days` | `{ max_age_days: N }` | issued at most N days before `as_of` |
 | `name_matches_owner` | bare | person name matches the owner profile (name + aliases) |
-| `count` | requirement field `count: N` | the slot needs at least N distinct files (N ≥ 1) of an accepted type; more is fine; the same file twice counts once; not written in `rules` |
+| `count` | requirement field `count: N` | the slot needs at least N distinct documents (N ≥ 1) of an accepted type; more is fine; the same file twice, or a scan, photo or re-saved copy of a file in the slot, counts once; not written in `rules` |
 | `latest_tax_year` | bare | covers the latest complete UK tax year as of `as_of` |
 | `consecutive_months` | bare | the documents' periods follow month by month, no gaps |
 | `covers_last_months` | `{ covers_last_months: N }` | only full periods (start and end both known) are checked: none may end after `as_of`; the newest ends no more than 31 days before `as_of`; together the periods cover every day of the N months back from that newest end, with no gaps (overlaps count once) |
@@ -200,7 +200,9 @@ change: documents are labelled up front, so search and answers are fast.
    }
    ```
    `doc_type` enum: `passport, driving_licence, evisa, brp, right_to_rent, p60, p45, payslip,
-   bank_statement, utility_bill, council_tax_bill, tenancy_agreement, employment_letter, other`.
+   bank_statement, utility_bill, council_tax_bill, tenancy_agreement, employment_letter,
+   receipt, other`. `receipt` (a shop or purchase receipt) and `other` have no rules and are
+   in no pack.
    `issuer` is defined per document type in the classify prompt. P60 and P45: the employer,
    not HMRC (HMRC's name is printed on the form, so without a definition the model reads
    either one).
@@ -233,6 +235,8 @@ change: documents are labelled up front, so search and answers are fast.
 5. **Verify** — deterministic checks re-run on the proposed plan (dates vs **as-of date**, counts,
    consecutive months, person name match, no duplicate files). Failures become Plan card warnings;
    the model cannot override them.
+   - **Copies:** a scan, photo or re-saved copy of a file already in the slot is left out of
+     Apply; the file with a text layer is kept, whichever the model listed first.
    - **As-of date:** every rule is evaluated against an explicit `as_of` date (app: today;
      CLI: `--as-of YYYY-MM-DD`, default today). Eval cases pin it so results never drift.
    - **Owner:** `name_matches_owner` compares against an **owner profile** (name + aliases)
@@ -287,7 +291,7 @@ outage falls through to the heuristic classifier.
 
 ## 8. Architecture
 
-Cargo workspace + a TS eval package + a small server.
+Cargo workspace + a TS eval package (no server: ADR 0008).
 
 ```
 crates/
@@ -295,8 +299,7 @@ crates/
             # apply/undo, telemetry. No UI deps. All logic lives here.
   cli/      # binary `aidm`: index | classify | pack | ask | apply | undo | dupes (all --json)
   app/      # GPUI + gpui-component desktop app; thin layer over core
-  server/   # Axum + PostgreSQL: trace ingest + dashboard pages
-evals/      # TypeScript + Braintrust; calls `aidm ... --json`
+evals/      # TypeScript golden set; calls `aidm ... --json`
 fixtures/   # synthetic document generator (TS) + generated corpus
 packs/      # pack definitions (YAML)
 prompts/    # versioned prompt files
@@ -305,13 +308,9 @@ docs/       # spec, decisions (ADRs), shaping notes
 
 - **Local storage:** SQLite (via `rusqlite` or `sqlx`) in the app data dir: `files`,
   `extractions`, `classifications`, `plans`, `plan_items`, `operations`, `traces`.
-- **Server storage (PostgreSQL):** `traces` (metadata only — never document text, names or
-  paths), `eval_runs` (summary rows mirrored from Braintrust results).
-- **Dashboard (live link):** Axum server-rendered pages: eval accuracy over time per metric,
-  cost/latency percentiles, error and fallback rates. Seeded from eval runs so it has data
-  without real users.
 - **Decision records:** `docs/decisions/NNNN-title.md` for: GPUI over Tauri, TS eval harness
-  over Rust, hosted models over local, copy-not-move, SQLite local + Postgres server.
+  over Rust, hosted models over local, copy-not-move, agent-first on rig, golden set only
+  with no server.
 
 ## 9. Observability
 
@@ -341,14 +340,14 @@ a model call's `parent_id` is its step's id, which is in the same id space as `c
 whose prices are $ per token. Nebius bills images as prompt tokens (`pricing.image` is 0 on
 every image model today); `pricing.toml` keeps an `image` field anyway, in case that changes.
 
-Local: stored in SQLite, viewable in a debug panel. Upload to server: opt-in, batched.
+Stored locally in SQLite, viewable in a debug panel. Nothing is uploaded.
 Rust `tracing` spans wrap each step so logs and traces line up: a `step` span around the
 whole step, and a `model_call` span (model, fallback level) inside it for each call.
 
 ## 10. Evals
 
-Harness: TypeScript + Braintrust in `evals/`, invoking the CLI. Results also written to
-`evals/results/<timestamp>.json` (committed) and mirrored to Postgres.
+Harness: the golden set in `evals/` (TypeScript, invoking the CLI; `evals/README.md`). It runs
+live, by the owner only; each run writes `evals/results/golden/<timestamp>.json`.
 
 ### Dataset (synthetic, versioned)
 - `fixtures/generator/` renders fake documents from templates (HTML → PDF; some rasterised to
@@ -356,26 +355,16 @@ Harness: TypeScript + Braintrust in `evals/`, invoking the CLI. Results also wri
 - **v1 target:** ~60 files, 2 people, 13 doc types, including distractors: expired passport,
   P45 vs P60, 5-month-old bill, statement from another person, duplicates (re-download,
   scan-of-PDF), unrelated files (receipts, memes).
-- Ground truth in `evals/datasets/v1/*.json`. Dataset version is recorded in every run.
+- Ground truth in `evals/datasets/v1/*.json`; golden cases are worked out by hand from it.
 
-### Suites and metrics
-Quotable phrasings below are **templates** — never publish a number that isn't in `evals/results/`.
+### Cases and metrics
+Never publish a number that isn't in `evals/results/`.
 
-| suite | metric | quotable as |
-|---|---|---|
-| classify | doc-type accuracy, macro-F1 | "classification X% → Y% after Z" |
-| extract | exact-match on dates / tax year / issuer (§7.3 definition; P60 → employer) | "date extraction X% → Y%" |
-| pack | pack precision / recall / exact-pack rate; rule-violation catch rate; pass rate over k runs | "correct packs X% → Y%" |
-| qa | answer accuracy, citation accuracy, pass rate over k runs | "answers right in X% of runs" |
-| dupes | near-duplicate pair precision / recall vs hash-only baseline | "+N pts recall over hashing" |
-| cost | $ per document, $ per pack, p50/p95 latency | "$X per document" |
-
-Agent suites (pack, qa) run each case k times (`k` in `evals/eval.config.json`) and report
-the pass rate: each case's share of passing runs, averaged over cases.
-
-Each eval case records `as_of`, `owner`, dataset version and prompt versions.
-
-Baselines: heuristic classifier (no LLM) is run every time, so every number has a floor.
+Golden cases (`evals/golden/cases.json`) are of four kinds: classify, ask, refuse and pack,
+each scored by one plain function (`evals/README.md`). Agent cases run k times (default 3),
+as the agent's path can vary; a run reports each case's pass rate and their mean, the cost,
+and the model and prompt versions. Each case pins `as_of` and `owner`.
+`npm run eval:compare` lists what got better or worse between two runs.
 
 ### Improvement log
 `evals/EXPERIMENTS.md`: one entry per change — hypothesis, change (prompt / model / step),
@@ -383,20 +372,20 @@ before → after per metric, cost delta, decision. At least **two** documented e
 (candidates: adding the deterministic verify step; vision transcription before classify vs
 direct image classify; small vs large model for classify).
 
-### In CI
-- PRs: eval suites run against **recorded model responses** → free, deterministic, catches
-  pipeline regressions. Interface: `aidm ... --record <dir>` writes responses keyed by
+### Record and replay
+- Tests and CI never call a live model: they use the mock or **recorded model responses**
+  (free, deterministic). Interface: `aidm ... --record <dir>` writes responses keyed by
   (model, prompt version, input hash); `--replay <dir>` serves them and fails on a cache miss.
   The cache lives in `evals/cassettes/` and is committed.
 - **Replay uses a fixed date.** Requests carry the `as_of` date (and the owner profile), so
-  a recording made with today's date missed the next day. Eval cases already pin `as_of`.
+  a recording made with today's date missed the next day. Tests and golden cases pin `as_of`.
   For runs with no date given (the app's demo mode, a bare CLI run), each cassette folder
   stores a default `as_of` and owner, and replay uses those instead of today. An explicit
   `--as-of` or a case's pinned date always wins. Changing a prompt without bumping its
   version still misses, on purpose. Moving to rig changes the
   request shape, so cassettes are recorded once more after the switch.
-- Live run against the real provider: **manual only** (`workflow_dispatch`), never scheduled —
-  I pay for every call. Results posted as a job summary.
+- Live runs (the golden set) are started by the owner only, never scheduled: I pay for
+  every call.
 
 ## 11. Privacy and safety
 
@@ -410,7 +399,7 @@ direct image classify; small vs large model for classify).
   not retained when zero data retention is on)".
 - **Region:** public Nebius endpoints are "Global", not pinned to the EU; only dedicated
   endpoints are. Accepted risk (ADR 0003); revisit if EU-only processing becomes a requirement.
-- Telemetry upload is off by default and never includes content, names, paths or filenames.
+- Telemetry stays local and never includes content, names, paths or filenames.
 - API keys in Keychain, never in plain files or logs.
 - File operations: copy only, no overwrite, operations log, hash-checked undo.
 - Repo contains synthetic data only.
@@ -419,11 +408,10 @@ direct image classify; small vs large model for classify).
 
 - Rust: unit tests in `core` (rules, pack resolution, undo, heuristic classifier, schema
   parsing), integration tests for CLI on fixtures with a mock provider.
-- Server: integration tests against Postgres (testcontainers or CI service container).
-- Evals: replay mode as above.
+- Replay tests on the recorded v1 cassettes, as above.
 - GitHub Actions on every PR: `cargo fmt --check`, `cargo clippy -- -D warnings`,
-  `cargo test`, server tests with Postgres service, eval replay, TS typecheck.
-  `core`, `cli`, `server` run on Ubuntu; the GPUI `app` crate builds and lints on a **macOS
+  `cargo test`, TS typecheck and tests (`fixtures/`, `evals/`).
+  `core` and `cli` run on Ubuntu; the GPUI `app` crate builds and lints on a **macOS
   runner** (avoids Linux windowing/graphics deps; free for public repos).
 - The repo is private for now, so macOS minutes are billed (about 10x Linux). The macOS job
   (`app.yml`) is path-filtered: it runs only when `crates/app/**`, `Cargo.toml`, `Cargo.lock`,
@@ -465,14 +453,15 @@ Issues should be ≤ half a day. Week 1 runs sequentially; parallel agents from 
 **Week 3 — Agent, evals, app**
 - Planner tool loop + verify step.
 - TS/Braintrust harness: classify, extract, pack, dupes suites; replay cache; first baseline run.
+  (Later replaced by the golden set; Braintrust and the replay suites were dropped: ADR 0008.
+  The baseline results are kept in `evals/results/replay/`.)
 - App: wire file list + agent panel + Plan card + apply/undo.
 
-**Week 4 — Server, polish, story**
-- Axum + Postgres server: trace ingest, eval_runs, dashboard; deploy.
+**Week 4 — Polish, story** (the planned server and dashboard were dropped: ADR 0008)
 - Two documented experiments with before/after numbers.
 - Release build, demo video, README.
 
-Cut order if behind: dupes suite → server dashboard polish → vision path (text PDFs only) →
+Cut order if behind: dupes suite → vision path (text PDFs only) →
 second pack.
 
 ## 15. Open questions (defaults in use)
@@ -488,7 +477,7 @@ second pack.
 | 7 | Weekly hours? | ~12 h |
 | 8 | Name? | ai-doc-manager (working); CLI binary `aidm` |
 | 9 | Nebius: tool calling, structured output, vision on chosen models; pricing; retention; EU region | **decided:** GO, `MiniMaxAI/MiniMax-M3` for all roles (M3.1-Flash was removed by Nebius, 2026-12-10); ZDR to be enabled by the owner before real documents (§11); no EU pinning (`docs/spikes/provider.md`) |
-| 10 | Dashboard hosting (Fly/Railway + Neon?) | decide in week 4 |
+| 10 | Dashboard hosting (Fly/Railway + Neon?) | **dropped:** no server or dashboard (ADR 0008) |
 | 11 | Rust LLM client crate vs hand-rolled `reqwest` | **decided:** an OpenAI client crate (e.g. `async-openai`), owner decision; #35 confirms it works with Nebius |
 | 12 | HEIC + scanned-PDF rendering | **decided:** HEIC via macOS `sips`; scanned PDFs via CoreGraphics (spike #39, GO); pdfium not needed |
 | 13 | Agent shape (2026-12-10, owner) | **decided:** one chat agent with the whole harness, on `rig-core`; classify stays up front; custom packs from a list of types; replay keeps the hash and uses the recording's date (ADR 0007) |
@@ -498,15 +487,13 @@ agent-first design (ADR 0007). The timeline
 is a guide, not a cap — if agents move faster, pull stretch items in. If behind, use the cut
 order in §14.
 
-**Storage, to be clear:** the desktop app uses **SQLite only**. PostgreSQL exists solely in the
-hosted `server` (traces + eval-run summaries, powering the live dashboard), to cover the
-"PostgreSQL" skill requirement. The app works fully offline from the server.
+**Storage, to be clear:** the app uses **SQLite only**; there is no server (ADR 0008).
 
 ## 16. Definition of done (MVP)
 
 - Flow A works end-to-end on the synthetic corpus and on my real folders.
-- Eval suites run in CI (replay) and live; README shows a results table + ≥ 2 experiments.
-- Traces visible locally and on the hosted dashboard; fallback demonstrated (e.g. forced timeout).
+- The golden set runs live; README shows a results table + ≥ 2 experiments.
+- Traces visible locally; fallback demonstrated (e.g. forced timeout).
 - macOS build downloadable from Releases; 90-second demo video linked.
 - README covers: problem, why it matters, how it works (diagram), key decisions and trade-offs,
   eval results, known limits, how to run.

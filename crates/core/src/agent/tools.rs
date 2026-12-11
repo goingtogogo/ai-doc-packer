@@ -183,7 +183,14 @@ impl Session {
             .map(|doc| summary(doc))
             .collect();
         let more = matches.len().saturating_sub(MAX_SEARCH_RESULTS);
-        json!({ "documents": listed, "more": more })
+        let mut answer = json!({ "documents": listed, "more": more });
+        if matches.is_empty()
+            && let Some(types) = &args.doc_types
+            && let Some(note) = none_of_these_types(types, &documents)
+        {
+            answer["note"] = json!(note);
+        }
+        answer
     }
 
     fn read(&self, args: &IdArgs) -> Value {
@@ -331,14 +338,18 @@ impl Session {
             })
             .collect();
         let checks: Vec<Value> = picked.set_checks.iter().map(rule_json).collect();
-        json!({
+        let mut slot = json!({
             "requirement_id": req.id,
             "label": req.label,
             "status": picked.status.as_str(),
             "chosen": chosen,
             "rejected": rejected,
             "checks": checks,
-        })
+        });
+        if let Some(note) = none_of_these_types(&req.doc_types, documents) {
+            slot["note"] = json!(note);
+        }
+        slot
     }
 
     fn verified_slots(
@@ -350,7 +361,19 @@ impl Session {
         let plan = Plan { items, turns: 0 };
         let verified = verify(pack, &plan, documents, self.as_of, &self.owner)
             .map_err(|e| error(e.to_string()))?;
-        Ok(verified.items.iter().map(verified_json).collect())
+        Ok(verified
+            .items
+            .iter()
+            .map(|item| {
+                let doc_ids = plan
+                    .items
+                    .iter()
+                    .find(|planned| planned.requirement_id == item.requirement_id)
+                    .map(|planned| planned.doc_ids.as_slice())
+                    .unwrap_or_default();
+                verified_json(item, doc_ids)
+            })
+            .collect())
     }
 
     /// The model's items as plan items: known requirements, known ids, one item each.
@@ -474,6 +497,23 @@ impl Session {
     }
 }
 
+/// Said plainly when no document has any of `types`: without it, models kept searching for
+/// a missing document until the turn limit and never proposed a plan (#134).
+fn none_of_these_types(types: &[DocType], documents: &[PlanDoc]) -> Option<String> {
+    if types.is_empty()
+        || documents
+            .iter()
+            .any(|doc| types.contains(&doc.fields.doc_type))
+    {
+        return None;
+    }
+    let names: Vec<&str> = types.iter().map(|t| t.as_str()).collect();
+    Some(format!(
+        "No document is classified as {}. In a pack, give this slot an empty doc_ids list.",
+        names.join(" or ")
+    ))
+}
+
 fn error(message: impl Into<String>) -> Value {
     json!({ "error": message.into() })
 }
@@ -522,16 +562,20 @@ fn rule_json(result: &RuleResult) -> Value {
     })
 }
 
-fn verified_json(item: &VerifiedItem) -> Value {
+/// `doc_ids`: the item's ids in the model's order. A warning about one file names its id,
+/// so the model can drop that document instead of guessing from a position.
+fn verified_json(item: &VerifiedItem, doc_ids: &[String]) -> Value {
     let warnings: Vec<Value> = item
         .warnings
         .iter()
         .map(|w| {
+            let doc_id = w.file.and_then(|n| doc_ids.get(n.checked_sub(1)?));
             json!({
                 "check": w.check,
                 "outcome": w.outcome.name(),
                 "reason": w.reason,
                 "file": w.file,
+                "doc_id": doc_id,
             })
         })
         .collect();

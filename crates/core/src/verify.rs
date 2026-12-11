@@ -109,17 +109,27 @@ pub fn verify(
         let proposed = plan.items.iter().find(|item| item.requirement_id == req.id);
         let hashes = proposed.map(|item| item.hashes.clone()).unwrap_or_default();
 
-        let mut candidates = Vec::new();
+        let mut docs = Vec::new();
         for hash in &hashes {
             let Some(doc) = docs_by_hash.get(hash.as_str()) else {
                 return Err(VerifyError::UnknownDocument {
                     requirement_id: req.id.clone(),
                 });
             };
-            candidates.push(Candidate {
-                hash: hash.clone(),
-                fields: doc.fields.clone(),
-            });
+            docs.push(*doc);
+        }
+        let copy_of = copies_in_slot(&docs);
+        // Copies stay out of every rule, so a scan never counts as a second payslip.
+        let mut candidates = Vec::new();
+        let mut positions = Vec::new();
+        for (i, doc) in docs.iter().enumerate() {
+            if copy_of[i].is_none() {
+                candidates.push(Candidate {
+                    hash: doc.hash.clone(),
+                    fields: doc.fields.clone(),
+                });
+                positions.push(i + 1);
+            }
         }
 
         let check = check_requirement(req, &candidates, as_of, owner);
@@ -133,15 +143,13 @@ pub fn verify(
         {
             warnings.push(warning);
         }
-        if let Some(warning) = near_copy_proposed(&hashes, &docs_by_hash) {
-            warnings.push(warning);
-        }
+        warnings.extend(copy_warnings(&copy_of));
         // The owner's files of an accepted type: with none, the slot is missing, not a
         // problem, as in `aidm pack`. Another person's passport never fills the slot.
         let mut owner_files = 0;
-        for (i, results) in check.per_candidate.iter().enumerate() {
+        for (results, &file) in check.per_candidate.iter().zip(&positions) {
             for result in results {
-                push_warning(&mut warnings, result, Some(i + 1));
+                push_warning(&mut warnings, result, Some(file));
             }
             if is_owner_file(results) {
                 owner_files += 1;
@@ -172,37 +180,60 @@ pub fn verify(
     })
 }
 
-/// Two files of one item holding the same document (scan, photo, re-save): the content
-/// version of `no_duplicate_files`.
-fn near_copy_proposed(
-    hashes: &[String],
-    docs_by_hash: &HashMap<&str, &PlanDoc>,
-) -> Option<Warning> {
-    let docs: Vec<Option<&&PlanDoc>> = hashes
-        .iter()
-        .map(|h| docs_by_hash.get(h.as_str()))
-        .collect();
-    for (j, later) in docs.iter().enumerate() {
-        for (i, earlier) in docs[..j].iter().enumerate() {
-            let (Some(a), Some(b)) = (earlier, later) else {
-                continue;
-            };
-            if a.hash != b.hash && near_duplicate(&a.fields, &a.text, &b.fields, &b.text).is_some()
-            {
-                return Some(Warning {
-                    check: Check::NoDuplicateFiles.name().to_string(),
-                    outcome: Outcome::Fail,
-                    reason: format!(
-                        "files {} and {} are the same document (a scan, photo or re-saved copy)",
-                        i + 1,
-                        j + 1
-                    ),
-                    file: None,
-                });
-            }
+/// For each proposed file, the file (counted from 1) it is a copy of, or `None`. Of two
+/// copies the one with a text layer is kept, then the earlier: a photo never beats its PDF.
+fn copies_in_slot(docs: &[&PlanDoc]) -> Vec<Option<usize>> {
+    let mut order: Vec<usize> = (0..docs.len()).collect();
+    order.sort_by_key(|&i| (docs[i].transcribed, i));
+    let mut copy_of = vec![None; docs.len()];
+    let mut kept: Vec<usize> = Vec::new();
+    for i in order {
+        match kept.iter().find(|&&k| same_document(docs[k], docs[i])) {
+            Some(&k) => copy_of[i] = Some(k + 1),
+            None => kept.push(i),
         }
     }
-    None
+    copy_of
+}
+
+fn same_document(a: &PlanDoc, b: &PlanDoc) -> bool {
+    a.hash == b.hash || near_duplicate(&a.fields, &a.text, &b.fields, &b.text).is_some()
+}
+
+/// One `no_duplicate_files` warning for the slot, then one on each copy, which is what
+/// `files_to_copy` reads to leave it out. Positions only: a reason never holds a file name.
+fn copy_warnings(copy_of: &[Option<usize>]) -> Vec<Warning> {
+    let warning = |reason: String, file| Warning {
+        check: Check::NoDuplicateFiles.name().to_string(),
+        outcome: Outcome::Fail,
+        reason,
+        file,
+    };
+    let mut pairs = Vec::new();
+    let mut on_files = Vec::new();
+    for (i, original) in copy_of.iter().enumerate() {
+        let Some(original) = *original else {
+            continue;
+        };
+        let copy = i + 1;
+        let (first, second) = (original.min(copy), original.max(copy));
+        pairs.push(format!(
+            "files {first} and {second} are the same document (a scan, photo or re-saved \
+             copy); file {copy} is left out"
+        ));
+        on_files.push(warning(
+            format!(
+                "a copy of file {original} (a scan, photo or re-saved copy), so it is left out"
+            ),
+            Some(copy),
+        ));
+    }
+    if pairs.is_empty() {
+        return Vec::new();
+    }
+    let mut warnings = vec![warning(pairs.join("; "), None)];
+    warnings.extend(on_files);
+    warnings
 }
 
 /// `most_recent` over the whole index: otherwise a model could propose an old passport
@@ -301,6 +332,35 @@ fn is_owner_file(results: &[RuleResult]) -> bool {
         .iter()
         .any(|r| r.check == Check::Rule(Rule::NameMatchesOwner) && r.outcome == Outcome::Fail);
     right_type && !other_person
+}
+
+/// The hashes of `item` that go into the pack, in the model's order.
+pub fn files_to_copy(item: &VerifiedItem) -> Vec<String> {
+    item.hashes
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| is_copied(item, i + 1))
+        .map(|(_, hash)| hash.clone())
+        .collect()
+}
+
+/// Whether file `n` (counted from 1) of `item` goes into the pack: an owner's file of an
+/// accepted type, one copy of each document. A missing slot copies none, so a model that
+/// stuffs every slot with every file copies nothing extra. Read from the stored warnings,
+/// so a saved plan agrees.
+pub fn is_copied(item: &VerifiedItem, n: usize) -> bool {
+    if item.status == ItemStatus::Missing || n == 0 || n > item.hashes.len() {
+        return false;
+    }
+    let doc_type = Check::DocType.name();
+    let name_matches = Check::Rule(Rule::NameMatchesOwner).name();
+    let copy = Check::NoDuplicateFiles.name();
+    !item.warnings.iter().any(|w| {
+        w.file == Some(n)
+            && (w.check == doc_type
+                || w.check == copy
+                || (w.check == name_matches && w.outcome == Outcome::Fail))
+    })
 }
 
 #[cfg(test)]

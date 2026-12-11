@@ -32,29 +32,120 @@ pub enum MockScriptError {
     Parse(#[from] serde_json::Error),
 }
 
+/// A script file: one list for every call (the original format), or one list per role
+/// so stored classifications skipped on a second run cannot shift the agent's replies.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ScriptFile {
+    Shared(Vec<MockStep>),
+    ByRole(RoleScripts),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RoleScripts {
+    #[serde(default)]
+    classify: Vec<MockStep>,
+    #[serde(default)]
+    agent: Vec<MockStep>,
+}
+
+/// Which list a call takes its step from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MockRole {
+    /// Calls with no tools: classify, vision and transcribe.
+    Classify,
+    /// Agent turns, the only calls that send tools.
+    Agent,
+}
+
+enum Script {
+    Shared(VecDeque<MockStep>),
+    ByRole {
+        classify: VecDeque<MockStep>,
+        agent: VecDeque<MockStep>,
+    },
+}
+
+impl Default for Script {
+    fn default() -> Script {
+        Script::Shared(VecDeque::new())
+    }
+}
+
+impl Script {
+    /// The next step for `role`, or the name of the list that ran out.
+    fn next(&mut self, role: MockRole) -> Result<MockStep, &'static str> {
+        let (queue, name) = match self {
+            Script::Shared(queue) => (queue, "script"),
+            Script::ByRole { classify, .. } if role == MockRole::Classify => {
+                (classify, "classify list")
+            }
+            Script::ByRole { agent, .. } => (agent, "agent list"),
+        };
+        queue.pop_front().ok_or(name)
+    }
+
+    fn remaining(&self, role: Option<MockRole>) -> usize {
+        match (self, role) {
+            (Script::Shared(queue), _) => queue.len(),
+            (Script::ByRole { classify, agent }, None) => classify.len() + agent.len(),
+            (Script::ByRole { classify, .. }, Some(MockRole::Classify)) => classify.len(),
+            (Script::ByRole { agent, .. }, Some(MockRole::Agent)) => agent.len(),
+        }
+    }
+}
+
 /// Returns its script's steps in order, one per call. Use it through `Provider::mock`.
 /// Clones share the script and the request log.
 #[derive(Clone, Default)]
 pub struct MockProvider {
-    script: Arc<Mutex<VecDeque<MockStep>>>,
+    script: Arc<Mutex<Script>>,
     requests: Arc<Mutex<Vec<ChatRequest>>>,
     bodies: Arc<Mutex<Vec<Value>>>,
+    /// Set by `without_log`: nothing goes into `requests` or `bodies`.
+    no_log: bool,
 }
 
 impl MockProvider {
+    /// One list for every call, in the order the calls are made.
     pub fn new(script: Vec<MockStep>) -> MockProvider {
+        MockProvider::with_script(Script::Shared(script.into()))
+    }
+
+    /// One list per role: classify calls and agent turns each take the next step of
+    /// their own list.
+    pub fn by_role(classify: Vec<MockStep>, agent: Vec<MockStep>) -> MockProvider {
+        MockProvider::with_script(Script::ByRole {
+            classify: classify.into(),
+            agent: agent.into(),
+        })
+    }
+
+    fn with_script(script: Script) -> MockProvider {
         MockProvider {
-            script: Arc::new(Mutex::new(script.into())),
+            script: Arc::new(Mutex::new(script)),
             requests: Arc::new(Mutex::new(Vec::new())),
             bodies: Arc::new(Mutex::new(Vec::new())),
+            no_log: false,
         }
     }
 
-    /// Reads a script from JSON: an array of steps, for example
-    /// `[{"kind": "reply", "content": "hi", "finish_reason": "stop"}, {"kind": "timeout"}]`.
+    /// The same script, keeping no request log. For the app's mock mode: one mock serves
+    /// the whole session, and the log would keep every request (and its history) forever.
+    pub fn without_log(mut self) -> MockProvider {
+        self.no_log = true;
+        self
+    }
+
+    /// Reads a script from JSON: an array of steps for every call, for example
+    /// `[{"kind": "reply", "content": "hi", "finish_reason": "stop"}, {"kind": "timeout"}]`,
+    /// or an object with one array per role: `{"classify": [...], "agent": [...]}`.
     pub fn from_json(json: &str) -> Result<MockProvider, serde_json::Error> {
-        let script: Vec<MockStep> = serde_json::from_str(json)?;
-        Ok(MockProvider::new(script))
+        Ok(match serde_json::from_str(json)? {
+            ScriptFile::Shared(steps) => MockProvider::new(steps),
+            ScriptFile::ByRole(roles) => MockProvider::by_role(roles.classify, roles.agent),
+        })
     }
 
     /// Reads a script from a JSON file (format as in `from_json`), for CLI tests.
@@ -82,15 +173,24 @@ impl MockProvider {
             .clone()
     }
 
-    /// How many scripted steps are left.
+    /// How many scripted steps are left, in all lists.
     pub fn remaining(&self) -> usize {
-        self.script
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .len()
+        self.lock_script().remaining(None)
+    }
+
+    /// How many steps are left for `role`. With one shared list, that whole list.
+    pub fn remaining_for(&self, role: MockRole) -> usize {
+        self.lock_script().remaining(Some(role))
+    }
+
+    fn lock_script(&self) -> std::sync::MutexGuard<'_, Script> {
+        self.script.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub(crate) fn log_request(&self, request: &ChatRequest) {
+        if self.no_log {
+            return;
+        }
         self.requests
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -99,27 +199,43 @@ impl MockProvider {
 
     /// The next step as the HTTP reply rig reads.
     pub(crate) fn answer(&self, body: &[u8]) -> http_client::Result<StreamingResponse> {
-        let body = serde_json::from_slice(body).unwrap_or(Value::Null);
-        self.bodies
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(body);
-        let step = self
-            .script
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .pop_front();
-        match step {
-            Some(MockStep::Reply(response)) => Ok(event_stream(&reply_events(&response))),
-            Some(MockStep::Timeout) => Err(http_client::Error::transient(MockTimeout)),
-            Some(MockStep::Http { status, message }) => Err(http_error(status, &message)),
-            Some(MockStep::Network { message }) => Err(http_client::Error::transient(
-                std::io::Error::other(message),
-            )),
+        let body: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
+        let role = role_of(&body);
+        if !self.no_log {
+            self.bodies
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(body);
+        }
+        let step = match self.lock_script().next(role) {
+            Ok(step) => step,
             // Running out is a test bug, so fail loudly rather than invent a reply. 400
             // because, like a bad request, retrying the same call cannot help.
-            None => Err(http_error(400, "mock provider: script has no steps left")),
+            Err(list) => {
+                let message = format!("mock provider: {list} has no steps left");
+                return Err(http_error(400, &message));
+            }
+        };
+        match step {
+            MockStep::Reply(response) => Ok(event_stream(&reply_events(&response))),
+            MockStep::Timeout => Err(http_client::Error::transient(MockTimeout)),
+            MockStep::Http { status, message } => Err(http_error(status, &message)),
+            MockStep::Network { message } => Err(http_client::Error::transient(
+                std::io::Error::other(message),
+            )),
         }
+    }
+}
+
+/// Only agent turns send tools, so a body with tools is the agent's.
+fn role_of(body: &Value) -> MockRole {
+    let has_tools = body["tools"]
+        .as_array()
+        .is_some_and(|tools| !tools.is_empty());
+    if has_tools {
+        MockRole::Agent
+    } else {
+        MockRole::Classify
     }
 }
 
@@ -442,6 +558,15 @@ mod tests {
     }
 
     #[test]
+    fn a_mock_without_log_still_answers_but_keeps_no_requests() {
+        let mock = MockProvider::new(vec![text_reply("ok")]).without_log();
+        let reply = mock.chat(&request(), &mut |_| ControlFlow::Continue(()));
+        assert_eq!(reply.unwrap().content, "ok");
+        assert!(mock.requests().is_empty());
+        assert!(mock.bodies().is_empty());
+    }
+
+    #[test]
     fn script_loads_from_json() {
         let json = r#"[
             {"kind": "reply", "content": "", "finish_reason": "tool_calls",
@@ -468,6 +593,84 @@ mod tests {
             .chat(&request(), &mut |_| ControlFlow::Continue(()))
             .unwrap();
         assert_eq!(second.finish_reason, FinishReason::Length);
+    }
+
+    fn agent_request() -> ChatRequest {
+        let mut req = request();
+        req.tools = vec![crate::provider::ToolDef {
+            name: "search_documents".into(),
+            description: "Search.".into(),
+            parameters: json!({ "type": "object", "properties": {} }),
+        }];
+        req
+    }
+
+    fn content(mock: &MockProvider, req: &ChatRequest) -> String {
+        mock.chat(req, &mut |_| ControlFlow::Continue(()))
+            .unwrap()
+            .content
+    }
+
+    #[test]
+    fn requests_with_tools_take_the_agent_list_and_the_rest_the_classify_list() {
+        let mock = MockProvider::by_role(
+            vec![text_reply("classified")],
+            vec![text_reply("agent one"), text_reply("agent two")],
+        );
+        // An agent turn first, as on a second run with every file already classified.
+        assert_eq!(content(&mock, &agent_request()), "agent one");
+        assert_eq!(content(&mock, &request()), "classified");
+        assert_eq!(content(&mock, &agent_request()), "agent two");
+        assert_eq!(mock.remaining(), 0);
+    }
+
+    #[test]
+    fn unused_classify_replies_do_not_shift_the_agent_list() {
+        let mock =
+            MockProvider::by_role(vec![text_reply("classified")], vec![text_reply("answer")]);
+        assert_eq!(content(&mock, &agent_request()), "answer");
+        assert_eq!(mock.remaining_for(MockRole::Classify), 1);
+        assert_eq!(mock.remaining_for(MockRole::Agent), 0);
+    }
+
+    #[test]
+    fn an_empty_role_list_names_itself_in_the_error() {
+        let mock = MockProvider::by_role(vec![text_reply("classified")], Vec::new());
+        let err = mock
+            .chat(&agent_request(), &mut |_| ControlFlow::Continue(()))
+            .unwrap_err();
+        let ProviderError::Http { status, message } = err else {
+            panic!("expected an HTTP error, got {err:?}");
+        };
+        assert_eq!(status, 400);
+        assert!(
+            message.contains("agent list has no steps left"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn a_shared_list_serves_every_call_in_order() {
+        let mock = MockProvider::new(vec![text_reply("first"), text_reply("second")]);
+        assert_eq!(content(&mock, &agent_request()), "first");
+        assert_eq!(content(&mock, &request()), "second");
+        assert_eq!(mock.remaining_for(MockRole::Agent), 0);
+    }
+
+    #[test]
+    fn script_with_one_list_per_role_loads_from_json() {
+        let json = r#"{
+            "classify": [{"kind": "reply", "content": "c", "finish_reason": "stop"}],
+            "agent": [{"kind": "reply", "content": "a", "finish_reason": "stop"}]
+        }"#;
+        let mock = MockProvider::from_json(json).unwrap();
+        assert_eq!(content(&mock, &agent_request()), "a");
+        assert_eq!(content(&mock, &request()), "c");
+    }
+
+    #[test]
+    fn script_with_an_unknown_list_is_an_error() {
+        assert!(MockProvider::from_json(r#"{"chat": []}"#).is_err());
     }
 
     #[test]

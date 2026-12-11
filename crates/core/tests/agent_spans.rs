@@ -5,9 +5,10 @@ use std::io::Write;
 use std::ops::ControlFlow;
 use std::sync::{Arc, Mutex};
 
+use aidm_core::agent::{Agent, Context};
 use aidm_core::db::IndexDb;
 use aidm_core::packs::parse_pack;
-use aidm_core::planner::{PlanDoc, PlanInput, Planner};
+use aidm_core::planner::PlanDoc;
 use aidm_core::pricing::Pricing;
 use aidm_core::provider::{
     ChatResponse, FinishReason, MockProvider, MockStep, ModelRole, Provider, RoleConfig, ToolCall,
@@ -81,6 +82,7 @@ fn every_agent_turn_logs_inside_the_agent_step_with_no_content() {
             evidence: None,
         },
         text: "DOCUMENT-BODY-TEXT".into(),
+        transcribed: false,
     }];
     let owner = OwnerProfile {
         name: "Robin Sample".into(),
@@ -109,14 +111,15 @@ fn every_agent_turn_logs_inside_the_agent_step_with_no_content() {
     let role = RoleConfig::default_for(ModelRole::Plan);
     let pricing = Pricing::bundled().unwrap();
     let db = IndexDb::open_in_memory().unwrap();
-    let planner = Planner {
+    let agent = Agent {
         provider: &Provider::mock(&provider),
         role: &role,
+        classify: &role,
+        secondary: &role,
         pricing: &pricing,
     };
-    let input = PlanInput {
-        pack: &pack,
-        documents: &documents,
+    let context = Context {
+        packs: None,
         as_of: NaiveDate::from_ymd_opt(2026, 4, 10).unwrap(),
         owner: &owner,
     };
@@ -124,9 +127,17 @@ fn every_agent_turn_logs_inside_the_agent_step_with_no_content() {
 
     // Scoped, not global, so nothing outlives the test; safe here as no other test runs.
     let plan = tracing::subscriber::with_default(subscriber, || {
-        planner.plan(&db, &input, &trace, &mut |_| ControlFlow::Continue(()))
+        agent.build_pack_from(
+            &db,
+            &context,
+            &pack,
+            documents,
+            &trace.next_step(Step::Agent),
+            &mut |_| ControlFlow::Continue(()),
+        )
     })
-    .unwrap();
+    .unwrap()
+    .plan;
     assert_eq!(plan.turns, 3);
 
     let written = String::from_utf8_lossy(&logs.0.lock().unwrap()).to_string();

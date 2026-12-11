@@ -39,8 +39,8 @@ export type Distractor =
   | "unrelated"; // not an admin document at all
 
 export interface CorpusFile extends Omit<FixtureDoc, "docType"> {
-  /** `other` for unrelated files, which have no doc type. */
-  docType: DocType | "other";
+  /** `receipt` or `other` for unrelated files: types with no template and no rules. */
+  docType: DocType | "receipt" | "other";
   output: Output;
   /** For image versions and duplicates: the clean PDF this file shows. */
   variantOf?: string;
@@ -130,7 +130,7 @@ function receipt(file: string, output: Output): CorpusFile {
 <p>CARD ************0000<br>14/11/2026 18:42<br>Thank you for shopping!</p>
 </div>`;
   return {
-    file, docType: "other", person: file.split("/")[0], title: "Shop receipt", issuer: "Sample Grocers (fictional)",
+    file, docType: "receipt", person: file.split("/")[0], title: "Shop receipt", issuer: "Sample Grocers (fictional)",
     issueDate: "2026-11-14", html: pageHtml("Shop receipt", body), output, distractor: "unrelated",
   };
 }

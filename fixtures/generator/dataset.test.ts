@@ -31,6 +31,10 @@ interface DuplicateGroup {
   copies: { file: string; kind: "exact" | "near" }[];
 }
 
+function unrelated(docType: string): boolean {
+  return docType === "receipt" || docType === "other";
+}
+
 function readJson<T>(name: string): T {
   return JSON.parse(readFileSync(DATASET_DIR + name, "utf8")) as T;
 }
@@ -61,7 +65,7 @@ test("every entry pins the exact bytes it describes", () => {
 });
 
 test("entries use real doc types, ISO dates and the folder as owner", () => {
-  const types: string[] = [...DOC_TYPES, "other"];
+  const types: string[] = [...DOC_TYPES, "receipt", "other"];
   const iso = /^\d{4}-\d{2}-\d{2}$/;
   for (const d of truth.documents) {
     assert.ok(types.includes(d.doc_type), `${d.file}: doc_type ${d.doc_type}`);
@@ -69,8 +73,8 @@ test("entries use real doc types, ISO dates and the folder as owner", () => {
     for (const date of [d.issue_date, d.expiry_date, d.period_start, d.period_end]) {
       if (date !== null) assert.match(date, iso, d.file);
     }
-    // Admin documents always name a person and an issuer; only `other` files may not.
-    if (d.doc_type !== "other") assert.ok(d.person_name && d.issuer, `${d.file}: person_name and issuer`);
+    // Admin documents always name a person and an issuer; only receipts and memes may not.
+    if (!unrelated(d.doc_type)) assert.ok(d.person_name && d.issuer, `${d.file}: person_name and issuer`);
   }
 });
 
@@ -87,7 +91,7 @@ test("each entry matches its manifest row, with nulls only for receipts and meme
     assert.equal(d.period_start, row.periodStart ?? null, d.file);
     assert.equal(d.period_end, row.periodEnd ?? null, d.file);
     assert.equal(d.distractor, row.distractor ?? null, d.file);
-    if (d.doc_type === "other") {
+    if (unrelated(d.doc_type)) {
       // The one documented exception: receipts and memes name no one, and the manifest
       // writes "none" as a meme's issuer, which the ground truth stores as null.
       assert.equal(d.person_name, null, d.file);

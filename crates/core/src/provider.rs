@@ -22,7 +22,7 @@ pub use client::{AfterReply, BeforeSend, ErrorProbe, Provider};
 pub(crate) use client::{chat_response, map_error};
 pub use config::{ConfigError, ModelRole, ProviderConfig, RoleConfig};
 pub use key::{ApiKey, KeyError, KeySource, KeychainKeySource};
-pub use mock::{MockProvider, MockStep};
+pub use mock::{MockProvider, MockRole, MockStep};
 pub(crate) use transport::CallTag;
 
 /// Who wrote a message, in OpenAI chat terms.

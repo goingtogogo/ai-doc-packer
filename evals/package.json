@@ -2,7 +2,7 @@
   "name": "aidm-evals",
   "version": "0.1.0",
   "private": true,
-  "description": "Eval harness for ai-doc-manager: runs `aidm ... --json` on replay and scores it against the synthetic dataset.",
+  "description": "Golden set for ai-doc-manager: runs `aidm ... --json` live and scores it by hand-checked expected values.",
   "type": "module",
   "engines": {
     "node": ">=22.13"
@@ -10,16 +10,12 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "tsx --test src/*.test.ts",
-    "eval": "tsx src/run.ts",
-    "eval:record": "tsx src/record.ts",
-    "eval:upload": "tsx src/upload.ts"
+    "eval:golden": "tsx src/golden-run.ts",
+    "eval:compare": "tsx src/golden-compare.ts"
   },
   "devDependencies": {
     "@types/node": "22.20.7",
     "tsx": "4.23.15",
     "typescript": "5.9.3"
-  },
-  "dependencies": {
-    "braintrust": "4.1.0"
   }
 }

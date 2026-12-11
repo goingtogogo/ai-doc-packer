@@ -227,11 +227,25 @@ mod tests {
     }
 
     #[test]
-    fn every_type_but_other_has_defaults_and_each_names_the_owner() {
+    fn no_shipped_pack_asks_for_a_receipt() {
+        let packs = shipped();
+        for id in ["uk-visa", "rental"] {
+            for req in packs.named(id).unwrap().requirements {
+                assert!(
+                    !req.doc_types.contains(&DocType::Receipt),
+                    "{id}: {}",
+                    req.id
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn every_type_but_receipt_and_other_has_defaults_and_each_names_the_owner() {
         let packs = shipped();
         for doc_type in DocType::ALL {
             let rules = packs.defaults().of(doc_type);
-            if doc_type == DocType::Other {
+            if doc_type == DocType::Receipt || doc_type == DocType::Other {
                 assert!(rules.is_none());
             } else {
                 let rules = rules.unwrap_or_else(|| panic!("{doc_type:?} has no defaults"));
@@ -305,6 +319,8 @@ mod tests {
         ));
         let error = packs.custom(&[DocType::Other]).unwrap_err().to_string();
         assert!(error.contains("`other` cannot be checked"), "{error}");
+        let error = packs.custom(&[DocType::Receipt]).unwrap_err().to_string();
+        assert!(error.contains("`receipt` cannot be checked"), "{error}");
     }
 
     #[test]

@@ -1,12 +1,12 @@
 //! The Plan card (spec §7.6): one row per requirement, with the status the rules gave,
-//! the chosen files, the model's reason and every check that did not pass.
+//! the files Apply will copy, the model's reason and one short reason for a problem.
 
 use std::collections::HashMap;
 
 use aidm_core::db::IndexDb;
 use aidm_core::packs::Pack;
 use aidm_core::rules::Outcome;
-use aidm_core::verify::{ItemStatus, VerifiedPlan};
+use aidm_core::verify::{ItemStatus, VerifiedItem, VerifiedPlan, files_to_copy};
 use anyhow::Context as _;
 use chrono::NaiveDate;
 
@@ -26,12 +26,19 @@ pub struct PlanCard {
 pub struct CardItem {
     pub label: String,
     pub status: ItemStatus,
-    /// File names (no folder) of the chosen files.
+    /// File names (no folder) of the files Apply will copy. Empty for a missing item.
     pub files: Vec<String>,
-    /// The model's reason. `None` when its plan had no item for this requirement.
+    /// The model's reason. `None` for a missing item, or when the plan had none.
     pub rationale: Option<String>,
-    /// One line per check that did not pass.
-    pub warnings: Vec<String>,
+    /// A problem item's first failed check, in plain words. The full list is in the CLI.
+    pub reason: Option<String>,
+}
+
+impl PlanCard {
+    /// How many files Apply will copy: the same files the rows list.
+    pub fn file_count(&self) -> usize {
+        self.items.iter().map(|item| item.files.len()).sum()
+    }
 }
 
 /// Saves a verified plan for Apply and builds its card.
@@ -80,40 +87,7 @@ pub fn plan_card(
                 .find(|req| req.id == item.requirement_id)
                 .map(|req| req.label.clone())
                 .unwrap_or_else(|| item.requirement_id.clone());
-            let files: Vec<String> = item
-                .hashes
-                .iter()
-                .map(|hash| {
-                    names
-                        .get(hash)
-                        .cloned()
-                        .unwrap_or_else(|| "(file no longer indexed)".to_string())
-                })
-                .collect();
-            let warnings = item
-                .warnings
-                .iter()
-                .map(|warning| {
-                    // An unknown result means the data was not found: the user decides.
-                    let lead = match warning.outcome {
-                        Outcome::Unknown => "could not check",
-                        _ => "failed",
-                    };
-                    let file = warning
-                        .file
-                        .and_then(|n| files.get(n.saturating_sub(1)))
-                        .map(|name| format!("{name}: "))
-                        .unwrap_or_default();
-                    format!("{file}{lead} {}: {}", warning.check, warning.reason)
-                })
-                .collect();
-            CardItem {
-                label,
-                status: item.status,
-                files,
-                rationale: item.rationale.clone(),
-                warnings,
-            }
+            card_item(label, item, names)
         })
         .collect();
     PlanCard {
@@ -122,5 +96,196 @@ pub fn plan_card(
         as_of: plan.as_of,
         items,
         warning,
+    }
+}
+
+/// A missing item is its label alone: the reasons why would only repeat "not found".
+fn card_item(label: String, item: &VerifiedItem, names: &HashMap<String, String>) -> CardItem {
+    let name_of = |hash: &String| {
+        names
+            .get(hash)
+            .cloned()
+            .unwrap_or_else(|| "(file no longer indexed)".to_string())
+    };
+    let copied = files_to_copy(item);
+    let (rationale, reason) = match item.status {
+        ItemStatus::Missing => (None, None),
+        _ => (
+            item.rationale.clone(),
+            problem_reason(item, &copied, &name_of),
+        ),
+    };
+    CardItem {
+        label,
+        status: item.status,
+        files: copied.iter().map(name_of).collect(),
+        rationale,
+        reason,
+    }
+}
+
+/// The first failed check on the set or on a copied file (an unchecked one if none failed).
+/// If only files left out had checks, the row says which one was left out and why.
+fn problem_reason(
+    item: &VerifiedItem,
+    copied: &[String],
+    name_of: &dyn Fn(&String) -> String,
+) -> Option<String> {
+    // Warnings with their file's hash; a check on the whole set has none.
+    let mut on_copied = Vec::new();
+    let mut on_dropped = Vec::new();
+    for warning in &item.warnings {
+        let hash = warning
+            .file
+            .and_then(|n| item.hashes.get(n.saturating_sub(1)));
+        match hash {
+            Some(hash) if !copied.contains(hash) => on_dropped.push((hash, warning)),
+            _ => on_copied.push((hash, warning)),
+        }
+    }
+    let shown = on_copied
+        .iter()
+        .find(|(_, w)| w.outcome == Outcome::Fail)
+        .or_else(|| on_copied.first());
+    if let Some((hash, warning)) = shown {
+        return Some(match hash {
+            Some(hash) => format!("{}: {}", name_of(hash), warning.reason),
+            None => warning.reason.clone(),
+        });
+    }
+    let (hash, warning) = on_dropped.first()?;
+    Some(format!(
+        "{} is not copied: {}",
+        name_of(hash),
+        warning.reason
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aidm_core::packs::parse_pack;
+    use aidm_core::verify::Warning;
+
+    const PACK_YAML: &str = "
+id: test
+name: Test pack
+requirements:
+  - id: passport
+    label: Passport
+    doc_types: [passport]
+    count: 1
+  - id: payslips
+    label: Payslips, last 3 months
+    doc_types: [payslip]
+    count: 3
+";
+
+    fn warning(check: &str, outcome: Outcome, reason: &str, file: Option<usize>) -> Warning {
+        Warning {
+            check: check.into(),
+            outcome,
+            reason: reason.into(),
+            file,
+        }
+    }
+
+    fn card(items: Vec<VerifiedItem>) -> PlanCard {
+        let plan = VerifiedPlan {
+            pack_id: "test".into(),
+            as_of: "2026-12-11".parse().unwrap(),
+            items,
+        };
+        let names = HashMap::from([
+            ("h-passport".to_string(), "passport.pdf".to_string()),
+            ("h-payslip".to_string(), "payslip.pdf".to_string()),
+        ]);
+        plan_card(&parse_pack(PACK_YAML).unwrap(), &plan, 1, &names, None)
+    }
+
+    #[test]
+    fn a_missing_item_is_its_label_only() {
+        let card = card(vec![VerifiedItem {
+            requirement_id: "payslips".into(),
+            status: ItemStatus::Missing,
+            hashes: vec!["h-passport".into()],
+            rationale: Some("The closest match.".into()),
+            warnings: vec![
+                warning("doc_type", Outcome::Fail, "is a passport", Some(1)),
+                warning("count", Outcome::Fail, "0 of 3 files", None),
+            ],
+        }]);
+
+        let item = &card.items[0];
+        assert_eq!(item.label, "Payslips, last 3 months");
+        assert!(item.files.is_empty());
+        assert_eq!(item.rationale, None);
+        assert_eq!(item.reason, None);
+        assert_eq!(card.file_count(), 0);
+    }
+
+    #[test]
+    fn a_problem_item_gets_one_reason_about_a_file_it_copies() {
+        let card = card(vec![VerifiedItem {
+            requirement_id: "payslips".into(),
+            status: ItemStatus::Problem,
+            hashes: vec!["h-passport".into(), "h-payslip".into()],
+            rationale: None,
+            warnings: vec![
+                warning("doc_type", Outcome::Fail, "is a passport", Some(1)),
+                warning("period_end", Outcome::Unknown, "no end date found", Some(2)),
+                warning("count", Outcome::Fail, "1 of 3 files", None),
+            ],
+        }]);
+
+        let item = &card.items[0];
+        assert_eq!(item.files, ["payslip.pdf"]);
+        assert_eq!(item.reason.as_deref(), Some("1 of 3 files"));
+        assert_eq!(card.file_count(), 1);
+    }
+
+    #[test]
+    fn an_unchecked_file_is_the_reason_when_nothing_failed() {
+        let card = card(vec![VerifiedItem {
+            requirement_id: "passport".into(),
+            status: ItemStatus::Problem,
+            hashes: vec!["h-passport".into()],
+            rationale: None,
+            warnings: vec![warning(
+                "not_expired",
+                Outcome::Unknown,
+                "no expiry date found",
+                Some(1),
+            )],
+        }]);
+
+        assert_eq!(
+            card.items[0].reason.as_deref(),
+            Some("passport.pdf: no expiry date found")
+        );
+    }
+
+    #[test]
+    fn a_problem_from_a_file_left_out_still_gets_a_reason() {
+        // Three good payslips and a passport: only the passport failed, and it is dropped.
+        let card = card(vec![VerifiedItem {
+            requirement_id: "payslips".into(),
+            status: ItemStatus::Problem,
+            hashes: vec!["h-payslip".into(), "h-passport".into()],
+            rationale: None,
+            warnings: vec![warning(
+                "doc_type",
+                Outcome::Fail,
+                "passport is not an accepted type (accepts: payslip)",
+                Some(2),
+            )],
+        }]);
+
+        let item = &card.items[0];
+        assert_eq!(item.files, ["payslip.pdf"]);
+        assert_eq!(
+            item.reason.as_deref(),
+            Some("passport.pdf is not copied: passport is not an accepted type (accepts: payslip)")
+        );
     }
 }

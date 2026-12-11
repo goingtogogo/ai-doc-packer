@@ -19,10 +19,10 @@ use super::heuristic::classify_heuristic;
 
 /// The classify prompt. Built into the binary so a missing file can never change what is
 /// sent; a new prompt is a new file (`v2.md`) and a new version id.
-pub const CLASSIFY_PROMPT: &str = include_str!("../../../../prompts/classify/v1.md");
+pub const CLASSIFY_PROMPT: &str = include_str!("../../../../prompts/classify/v2.md");
 
 /// Recorded in every request, trace and cassette key built from `CLASSIFY_PROMPT`.
-pub const CLASSIFY_PROMPT_VERSION: &str = "classify-v1";
+pub const CLASSIFY_PROMPT_VERSION: &str = "classify-v2";
 
 /// Sent after the model's own invalid reply on the repair retry.
 pub const REPAIR_INSTRUCTION: &str = "Your last reply was not valid JSON that matches the \
@@ -40,7 +40,7 @@ pub struct Classification {
     pub fallback_level: u8,
     /// The model that answered, or `heuristic` at level 3.
     pub model: String,
-    /// `classify-v1` for a model answer; `None` at level 3, where no prompt is used.
+    /// `classify-v2` for a model answer; `None` at level 3, where no prompt is used.
     pub prompt_version: Option<String>,
 }
 

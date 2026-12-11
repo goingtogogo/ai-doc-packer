@@ -101,7 +101,7 @@ prompt or model always takes effect.
 | `--db <path>` | Index database file, as for `aidm index`. It must exist: run `aidm index` first, or the command fails with exit `1`. |
 | `--config <path>` | Provider config (`provider.toml`). Default: `provider.toml` in the app data folder. A missing file means the built-in defaults. |
 | `--provider mock\|live` | Who answers the model calls. Required unless `--replay` is given; there is no default, so a forgotten flag never starts paid calls. `live` reads the API key from Keychain and **costs money**: tests and CI never use it. |
-| `--mock-script <path>` | With `--provider mock` (required there): a JSON array of scripted replies, one per model call, in order (format: `MockProvider::from_json`). |
+| `--mock-script <path>` | With `--provider mock` (required there): scripted replies as JSON (format: `MockProvider::from_json`): either one array used by every model call in order, or an object with one array per role, `{"classify": [...], "agent": [...]}`, so classify calls never use up the agent's replies. |
 | `--record <dir>` | Save every model reply as a cassette in `<dir>`. An existing cassette is never overwritten. |
 | `--replay <dir>` | Serve replies from the cassettes in `<dir>`, with no network. Cannot be combined with `--record`, `--provider` or `--mock-script` (exit `2`). |
 | `--json` | Print the result as JSON (shape below) instead of one line per file. |
@@ -170,7 +170,7 @@ partial result. With any other exit `1`, stdout is empty.
 |---|---|---|
 | `path` | string | Absolute path, as in the index. |
 | `hash` | string | BLAKE3 of the content, 64 lower-case hex characters. |
-| `doc_type` | string | One of the §7.3 types: `passport, driving_licence, evisa, brp, right_to_rent, p60, p45, payslip, bank_statement, utility_bill, council_tax_bill, tenancy_agreement, employment_letter, other`. |
+| `doc_type` | string | One of the §7.3 types: `passport, driving_licence, evisa, brp, right_to_rent, p60, p45, payslip, bank_statement, utility_bill, council_tax_bill, tenancy_agreement, employment_letter, receipt, other`. |
 | `confidence` | number | 0 to 1. At `fallback_level` 3, the heuristic's own scale (at most 0.9). |
 | `person_name`, `issuer`, `evidence` | string or null | `null` when not found. |
 | `issue_date`, `expiry_date`, `period_start`, `period_end` | string or null | `YYYY-MM-DD`, or `null`. |
@@ -202,7 +202,7 @@ called.
 | Argument | Meaning |
 |---|---|
 | `<id>` | The pack to build, read from `<packs-dir>/<id>.yaml` on every run, so an edited or new pack needs no rebuild (spec §5). Only `a-z`, `0-9` and `-` are accepted. The file's `id:` must equal `<id>`. An unknown id fails with exit `1` and lists the packs in the folder. |
-| `--types <a,b>` | Instead of `<id>`: a **custom pack** with one slot per document type (comma-separated, e.g. `passport,evisa`), each checked with that type's default rules from `<packs-dir>/types/doc-types.yaml`. Its `pack.id` is `custom`. An unknown type is exit `2`; a type with no default rules (`other`), a repeat, or both `<id>` and `--types` is refused. |
+| `--types <a,b>` | Instead of `<id>`: a **custom pack** with one slot per document type (comma-separated, e.g. `passport,evisa`), each checked with that type's default rules from `<packs-dir>/types/doc-types.yaml`. Its `pack.id` is `custom`. An unknown type is exit `2`; a type with no default rules (`receipt`, `other`), a repeat, or both `<id>` and `--types` is refused. |
 | `--as-of <date>` | `YYYY-MM-DD`. Default: today (local date), or with `--replay` the `as_of` in the cassette folder's `defaults.toml` when it has one. Every rule is checked against this date; the CLI reads the clock once, only to fill the default, and the JSON echoes the date used. Eval cases always pass it. A bad date is exit `2`. |
 | `--packs-dir <dir>` | Folder of pack YAML files. Default: `packs`, relative to the working folder (the repo root). The eval harness passes it. Named packs also get the default rules of `types/doc-types.yaml` for their types, after their own (a rule the pack already names is not added twice). |
 | `--owner <name>` | The owner's name, for `name_matches_owner`. Required, unless `--replay` is given and the cassette folder's `defaults.toml` has an `[owner]` (then its `name` and `aliases` are used; `--owner-alias` applies only with `--owner`). Never sent to the model. |
@@ -329,15 +329,18 @@ A requirement:
 | `status` | string | `ok`: every check passes, or an optional slot with no chosen file (none found, or all rejected). `problem`: files were found, but a check fails or is `unknown`. `missing`: a required slot with no file of an accepted type, or only files rejected as `other_person` (the owner has none). |
 | `checks` | array | Checks on the chosen files as a set: `count`, `no_duplicate_files`, then the pack's multi-document rules in pack order. An empty optional slot has only the first two. |
 | `chosen` | array | The picked files, in path order. |
-| `rejected` | array | Files of an accepted type that were left out, in path order. |
+| `rejected` | array | Files of an accepted type that were left out, in path order. With the agent, also any file the model chose that verify leaves out. |
 | `rationale` | string or null | The agent's one-sentence reason for its choice. `null` from the rules-only picker. |
 
-With the agent, `chosen` lists the files the model chose (in its order), `status` comes
-from verify, and `checks` lists every check on them. Verify also compares `most_recent`
-with the owner's files the model left out; if a newer one was left out, the `most_recent`
-check shows that `fail` (or `unknown`). If two chosen files are the same document (a scan,
-photo or re-saved copy), the `no_duplicate_files` check shows `fail`. `rejected` lists
-every other file of an accepted type, each with the first code that fits: `duplicate` (a copy of a chosen file),
+With the agent, `chosen` lists the files of the model's choice that Apply copies (in its
+order), `status` comes from verify, and `checks` lists every check on them. A file the
+model chose that verify leaves out is in `rejected`: `duplicate` (a scan, photo or
+re-saved copy of a chosen file; a scan never wins over its PDF), `other_person`, or
+`failed_check` (also a file of a type the slot does not accept). Verify also compares
+`most_recent` with the owner's files the model left out; if a newer one was left out, the
+`most_recent` check shows that `fail` (or `unknown`). If two files the model chose are the
+same document, the `no_duplicate_files` check shows `fail`. `rejected` also lists every
+other file of an accepted type, each with the first code that fits: `duplicate` (a copy of a chosen file),
 `other_person`, `failed_check`, else `not_chosen`.
 
 A file in `chosen` or `rejected`:
@@ -421,6 +424,9 @@ Calls no model.
 - **Only what was checked.** Every file is hashed again before anything is copied. If one
   changed since it was indexed, or is no longer in the index, the command fails with exit
   `1` and copies nothing.
+- **Only the owner's documents.** A `missing` requirement copies nothing, even if the
+  plan named files for it, and a file of the wrong type or in another person's name is
+  never copied.
 - A plan with requirements that are not `ok` is still applied (stderr names them); a plan
   with no files at all fails with exit `1`.
 

@@ -18,7 +18,7 @@ expression: "stdout.replace(tmp.to_str().unwrap(), \"[TMP]\")"
       "evidence": "synthetic",
       "fallback_level": 0,
       "model": "MiniMaxAI/MiniMax-M3",
-      "prompt_version": "classify-v1"
+      "prompt_version": "classify-v2"
     },
     {
       "path": "[TMP]/docs/passport.pdf",
@@ -34,7 +34,7 @@ expression: "stdout.replace(tmp.to_str().unwrap(), \"[TMP]\")"
       "evidence": "synthetic",
       "fallback_level": 0,
       "model": "MiniMaxAI/MiniMax-M3",
-      "prompt_version": "classify-v1"
+      "prompt_version": "classify-v2"
     }
   ],
   "errors": [],

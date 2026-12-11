@@ -120,7 +120,7 @@ fn a_near_copy_of_a_file_the_model_chose_is_listed_as_a_duplicate() {
 }
 
 /// Verify looks for near duplicates too: a document and its re-saved copy, both chosen
-/// by the model, make the slot a problem (#114).
+/// by the model, make the slot a problem, and only one goes in the pack (#114, #137).
 #[test]
 fn a_document_and_its_near_copy_both_chosen_by_the_model_are_flagged() {
     let setup = Setup::with(multi_files(), true);
@@ -137,15 +137,18 @@ fn a_document_and_its_near_copy_both_chosen_by_the_model_are_flagged() {
         done()
     ]));
     let payslips = req(&out, "payslips");
+    // `chosen` is what Apply copies: the first listed of two text-layer copies.
     assert_eq!(
         names(&payslips["chosen"]),
-        [
-            "pay-2026-05-reissued.pdf",
-            "pay-2026-05.pdf",
-            "pay-2026-06.pdf"
-        ]
+        ["pay-2026-05-reissued.pdf", "pay-2026-06.pdf"]
     );
-    // The hashes differ, but the content is the same document.
+    let copy = payslips["rejected"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["path"].as_str().unwrap().ends_with("/pay-2026-05.pdf"))
+        .unwrap();
+    assert_eq!(copy["rejected_because"], "duplicate");
     assert_eq!(payslips["status"], "problem");
     let duplicates: Vec<&Value> = payslips["checks"]
         .as_array()
@@ -161,6 +164,52 @@ fn a_document_and_its_near_copy_both_chosen_by_the_model_are_flagged() {
             .as_str()
             .unwrap()
             .contains("re-saved copy")
+    );
+}
+
+/// Another person's bill or a file of the wrong type, listed by the model, is never in
+/// `chosen`: the golden set scores `chosen`, and Apply copies exactly that (#137).
+#[test]
+fn files_verify_leaves_out_are_rejected_with_their_reason() {
+    let setup = Setup::new(true);
+    // d4 is a bill in another name; d5 is the eVisa, not a passport.
+    let (out, _) = setup.plan_json(json!([
+        propose(&[
+            ("passport", &["d1", "d5"], "The passport and the eVisa."),
+            (
+                "right_to_work",
+                &["d5"],
+                "The eVisa shows the right to work."
+            ),
+            ("p60", &["d3"], "P60 for the latest tax year."),
+            ("payslips", &[], "No payslips were found."),
+            ("bank_statements", &[], "No statements were found."),
+            ("proof_of_address", &["d4"], "The only bill."),
+        ]),
+        done()
+    ]));
+    let rejected_as = |slot: &Value, name: &str| {
+        slot["rejected"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["path"].as_str().unwrap().ends_with(name))
+            .map(|f| f["rejected_because"].as_str().unwrap().to_string())
+    };
+
+    let passport = req(&out, "passport");
+    assert_eq!(names(&passport["chosen"]), ["a-passport-new.pdf"]);
+    assert_eq!(
+        rejected_as(passport, "e-evisa.pdf").as_deref(),
+        Some("failed_check")
+    );
+
+    let address = req(&out, "proof_of_address");
+    assert_eq!(address["status"], "missing");
+    assert!(names(&address["chosen"]).is_empty());
+    assert_eq!(
+        rejected_as(address, "d-bill.pdf").as_deref(),
+        Some("other_person")
     );
 }
 

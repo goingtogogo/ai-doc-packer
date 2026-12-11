@@ -24,12 +24,14 @@ pub enum DocType {
     CouncilTaxBill,
     TenancyAgreement,
     EmploymentLetter,
+    /// A shop or purchase receipt. No rules and in no pack: it is only named (#136).
+    Receipt,
     Other,
 }
 
 impl DocType {
     /// Every variant, in spec order. Used to list valid names in error messages.
-    pub const ALL: [DocType; 14] = [
+    pub const ALL: [DocType; 15] = [
         DocType::Passport,
         DocType::DrivingLicence,
         DocType::Evisa,
@@ -43,6 +45,7 @@ impl DocType {
         DocType::CouncilTaxBill,
         DocType::TenancyAgreement,
         DocType::EmploymentLetter,
+        DocType::Receipt,
         DocType::Other,
     ];
 
@@ -62,6 +65,7 @@ impl DocType {
             DocType::CouncilTaxBill => "council_tax_bill",
             DocType::TenancyAgreement => "tenancy_agreement",
             DocType::EmploymentLetter => "employment_letter",
+            DocType::Receipt => "receipt",
             DocType::Other => "other",
         }
     }

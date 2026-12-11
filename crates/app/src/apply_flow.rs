@@ -8,7 +8,7 @@ use aidm_core::apply::{ApplyError, ApplyPlan, KeepReason, PlanItem, UndoReport, 
 use aidm_core::db::IndexDb;
 use aidm_core::index::hash_file;
 use aidm_core::packs::Pack;
-use aidm_core::verify::ItemStatus;
+use aidm_core::verify::{ItemStatus, files_to_copy};
 use anyhow::{Context as _, bail};
 
 /// What an apply did, for the panel.
@@ -41,20 +41,21 @@ pub fn apply_saved_plan(db_path: &Path, plan_id: i64, pack: &Pack, target: &Path
     };
     match apply(&db, &plan, target) {
         Ok(report) => {
-            // The README is a file the apply made too; the user counts their documents.
             let copies = report
                 .files
                 .iter()
                 .filter(|file| file.source.is_some())
                 .count();
+            let readme = report.files.iter().find(|file| file.source.is_none());
             let mut lines = vec![format!(
-                "Copied {copies} files and a README.txt checklist into {}. Undo (⌘Z) removes them.",
+                "Copied {} into {}. Undo (⌘Z) removes them.",
+                files_and_readme(copies, readme.map(|file| file.path.as_path())),
                 target.display()
             )];
             if not_ok > 0 {
                 // Copied anyway, as the CLI does: the user may want what there is.
                 lines.push(format!(
-                    "{not_ok} items of the plan are not ok; their gaps are listed in README.txt."
+                    "{not_ok} items of the plan are not ok; the Plan card lists them."
                 ));
             }
             ApplyOutcome {
@@ -101,7 +102,10 @@ pub fn build_apply_plan(
             .find(|r| r.id == item.requirement_id)
             .map(|r| r.label.clone())
             .unwrap_or_else(|| item.requirement_id.clone());
-        for (n, hash) in item.hashes.iter().enumerate() {
+        // Only the files the Plan card lists: a missing slot the model filled anyway, or
+        // a file of the wrong type, is never copied.
+        let hashes = files_to_copy(item);
+        for (n, hash) in hashes.iter().enumerate() {
             let Some(source) = sources.get(hash) else {
                 bail!("a file of the plan is no longer indexed; run the pack again");
             };
@@ -114,7 +118,7 @@ pub fn build_apply_plan(
                 );
             }
             // Same names as `aidm apply`: `passport`, or `payslips-1`, `payslips-2`.
-            let name = if item.hashes.len() == 1 {
+            let name = if hashes.len() == 1 {
                 item.requirement_id.clone()
             } else {
                 format!("{}-{}", item.requirement_id, n + 1)
@@ -159,13 +163,30 @@ pub struct UndoOutcome {
 /// Undoes operation `operation_id`.
 pub fn undo_operation(db_path: &Path, operation_id: i64) -> anyhow::Result<UndoOutcome> {
     let db = IndexDb::open(db_path).context("cannot open the index")?;
+    // The README is the one logged file with no source; on a name clash it is README-2.txt.
+    let readme = db
+        .operation_files(operation_id)
+        .context("cannot read the apply log")?
+        .unwrap_or_default()
+        .into_iter()
+        .find(|file| file.source.is_none())
+        .map(|file| file.path);
     let report = undo(&db, operation_id)?;
-    Ok(undo_outcome(&report))
+    Ok(undo_outcome(&report, readme.as_deref()))
 }
 
-/// One summary line, then one line per kept file with its reason.
-pub fn undo_outcome(report: &UndoReport) -> UndoOutcome {
-    let mut summary = format!("Undo removed {} files.", report.removed.len());
+/// One summary line, then one line per kept file with its reason. `readme` is the README
+/// the apply wrote, so the summary counts it as Apply's did.
+pub fn undo_outcome(report: &UndoReport, readme: Option<&Path>) -> UndoOutcome {
+    let removed_readme = report
+        .removed
+        .iter()
+        .find(|path| Some(path.as_path()) == readme);
+    let copies = report.removed.len() - usize::from(removed_readme.is_some());
+    let mut summary = format!(
+        "Undo removed {}.",
+        files_and_readme(copies, removed_readme.map(PathBuf::as_path))
+    );
     if !report.missing.is_empty() {
         summary.push_str(&format!(" {} were already gone.", report.missing.len()));
     }
@@ -193,6 +214,20 @@ pub fn undo_outcome(report: &UndoReport) -> UndoOutcome {
     UndoOutcome {
         lines,
         retry_possible,
+    }
+}
+
+/// "2 files and README.txt", or "2 files" with no README. Apply and Undo both say it this
+/// way, so their counts match.
+fn files_and_readme(copies: usize, readme: Option<&Path>) -> String {
+    let files = if copies == 1 {
+        "1 file".to_string()
+    } else {
+        format!("{copies} files")
+    };
+    match readme.and_then(Path::file_name) {
+        Some(name) => format!("{files} and {}", name.to_string_lossy()),
+        None => files,
     }
 }
 
@@ -317,7 +352,7 @@ requirements:
         let applied = apply_saved_plan(&setup.db_path, setup.plan_id, &setup.pack, &target);
         assert!(!applied.failed, "{:?}", applied.lines);
         assert!(
-            applied.lines[0].starts_with("Copied 2 files"),
+            applied.lines[0].starts_with("Copied 2 files and README.txt into "),
             "{:?}",
             applied.lines
         );
@@ -326,10 +361,34 @@ requirements:
         assert_eq!(files_in(setup.docs.path()), vec!["p60.pdf", "passport.pdf"]);
 
         let undone = undo_operation(&setup.db_path, applied.operation_id.unwrap()).unwrap();
-        assert_eq!(undone.lines, vec!["Undo removed 3 files.".to_string()]);
+        assert_eq!(
+            undone.lines,
+            vec!["Undo removed 2 files and README.txt.".to_string()]
+        );
         assert!(!undone.retry_possible);
         assert!(files_in(&target).is_empty());
         assert_eq!(files_in(setup.docs.path()), vec!["p60.pdf", "passport.pdf"]);
+    }
+
+    #[test]
+    fn apply_and_undo_name_the_readme_it_wrote_on_a_name_clash() {
+        let setup = setup(ItemStatus::Ok);
+        let target = setup.data.path().join("pack");
+        fs::create_dir(&target).unwrap();
+        fs::write(target.join("README.txt"), b"the user's own").unwrap();
+
+        let applied = apply_saved_plan(&setup.db_path, setup.plan_id, &setup.pack, &target);
+        assert!(
+            applied.lines[0].starts_with("Copied 2 files and README-2.txt into "),
+            "{:?}",
+            applied.lines
+        );
+        let undone = undo_operation(&setup.db_path, applied.operation_id.unwrap()).unwrap();
+        assert_eq!(
+            undone.lines,
+            vec!["Undo removed 2 files and README-2.txt.".to_string()]
+        );
+        assert_eq!(files_in(&target), vec!["README.txt"]);
     }
 
     #[test]
@@ -342,7 +401,10 @@ requirements:
         fs::write(&edited, b"edited by the user").unwrap();
 
         let undone = undo_operation(&setup.db_path, applied.operation_id.unwrap()).unwrap();
-        assert_eq!(undone.lines[0], "Undo removed 2 files. Kept 1:");
+        assert_eq!(
+            undone.lines[0],
+            "Undo removed 1 file and README.txt. Kept 1:"
+        );
         // Core reports the canonical path (`/private/var/...` on macOS), so match the end.
         assert!(
             undone.lines[1].ends_with("/01-passport.pdf: kept, it was edited after the copy"),
@@ -403,6 +465,65 @@ requirements:
     }
 
     #[test]
+    fn missing_slots_the_model_filled_anyway_copy_nothing_and_the_card_agrees() {
+        // The owner's 12 vs 3: every slot named the same files, and verify marked the extra
+        // slots missing.
+        let setup = setup(ItemStatus::Ok);
+        let mut db = IndexDb::open(&setup.db_path).unwrap();
+        let mut plan = db.saved_plan(setup.plan_id).unwrap().unwrap();
+        let every_file: Vec<String> = plan.items.iter().flat_map(|i| i.hashes.clone()).collect();
+        plan.items.push(VerifiedItem {
+            requirement_id: "payslips".into(),
+            status: ItemStatus::Missing,
+            hashes: every_file,
+            rationale: Some("Best I could find.".into()),
+            warnings: Vec::new(),
+        });
+        let plan_id = db.save_plan(&plan).unwrap();
+        let names = crate::plan_card::file_names(&db).unwrap();
+        let card = crate::plan_card::plan_card(&setup.pack, &plan, plan_id, &names, None);
+
+        let (apply_plan, not_ok) = build_apply_plan(&db, plan_id, &setup.pack).unwrap();
+        assert_eq!(not_ok, 1);
+        assert_eq!(card.file_count(), 2);
+        assert_eq!(apply_plan.items.len(), card.file_count());
+        let target = setup.data.path().join("pack");
+        let applied = apply_saved_plan(&setup.db_path, plan_id, &setup.pack, &target);
+        assert!(
+            applied.lines[0].starts_with("Copied 2 files"),
+            "{:?}",
+            applied.lines
+        );
+        assert_eq!(files_in(&target).len(), 3, "two copies and README.txt");
+    }
+
+    #[test]
+    fn a_file_from_a_removed_folder_is_never_copied() {
+        let setup = setup(ItemStatus::Ok);
+        let old = TempDir::new().unwrap();
+        fs::write(old.path().join("other.pdf"), b"only in the old folder").unwrap();
+        let mut db = IndexDb::open(&setup.db_path).unwrap();
+        db.reindex(&[setup.docs.path(), old.path()]).unwrap();
+        let old_hash = hash_file(&old.path().join("other.pdf")).unwrap().hash;
+        let mut plan = db.saved_plan(setup.plan_id).unwrap().unwrap();
+        plan.items[1].hashes.push(old_hash);
+        let plan_id = db.save_plan(&plan).unwrap();
+
+        // The user removes the old folder; the next run re-indexes without it.
+        db.reindex(&[setup.docs.path()]).unwrap();
+
+        let target = setup.data.path().join("pack");
+        let applied = apply_saved_plan(&setup.db_path, plan_id, &setup.pack, &target);
+        assert!(applied.failed);
+        assert!(
+            applied.lines[0].contains("no longer indexed"),
+            "{:?}",
+            applied.lines
+        );
+        assert!(!target.exists());
+    }
+
+    #[test]
     fn a_failed_delete_leaves_undo_available() {
         let report = UndoReport {
             removed: Vec::new(),
@@ -413,7 +534,7 @@ requirements:
             }],
             already_undone: 0,
         };
-        let outcome = undo_outcome(&report);
+        let outcome = undo_outcome(&report, None);
         assert!(outcome.retry_possible);
         assert!(outcome.lines[1].ends_with("Undo again to retry"));
     }

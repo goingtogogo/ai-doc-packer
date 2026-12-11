@@ -4,33 +4,29 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
 use aidm_core::agent::ChatTurn;
 use aidm_core::packs::{Pack, Packs};
-use aidm_core::provider::ProviderConfig;
 use aidm_core::rules::OwnerProfile;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::text::TextViewState;
 use gpui_kit::{
-    AppContext as _, Context, Entity, EventEmitter, PathPromptOptions, ScrollHandle, Subscription,
-    Task, Window,
+    AppContext as _, Context, Entity, EventEmitter, ScrollHandle, Subscription, Task, Window,
 };
 
-use crate::apply_flow::{ApplyOutcome, UndoOutcome, apply_saved_plan, undo_operation};
-use crate::backend::{
-    AS_OF_ENV, Backend, KEYCHAIN_SERVICE_ENV, MOCK_SCRIPT_ENV, PACKS_DIR_ENV, REPLAY_ENV,
-    list_packs, packs_dir, run_as_of,
-};
-use crate::chat::{Transcript, history_turn};
+use crate::backend::{Backend, MOCK_SCRIPT_ENV, PACKS_DIR_ENV, REPLAY_ENV, list_packs, packs_dir};
+use crate::chat::Transcript;
 use crate::consent::Consent;
 use crate::meter::{MeterStats, SessionMeter};
-use crate::pipeline::{Event, Message, Reply, RunEnd, RunInput, run_message};
+use crate::pipeline::{Event, Message, Reply};
 use crate::plan_card::PlanCard;
 
+mod components;
+mod file_ops;
+mod run;
 mod view;
-use view::{failure_message, intro};
 
 /// The first-run notice's wording, from spec §11.
 const PROVIDER_NOTICE: &str =
@@ -47,13 +43,16 @@ pub enum PanelEvent {
     RunFinished,
     /// The user accepted the first-run notice: the root stores it so it never shows again.
     NoticeAcknowledged,
-    /// Apply (⌘↩) or Undo: the root checks no index run is going. Undo of `None` is ⌘Z;
+    /// The user refused the notice: the root stops a folder's classify run waiting on it.
+    NoticeRefused,
+    /// Apply or Undo: the root checks no index run is going. Undo of `None` is ⌘Z;
     /// `Some` is an undo the agent proposed and the user confirmed.
     ApplyRequested,
     UndoRequested(Option<i64>),
 }
 
 /// What the root hands over to start a run.
+#[derive(Debug)]
 pub struct RunSettings {
     pub db_path: PathBuf,
     pub folders: Vec<PathBuf>,
@@ -179,6 +178,17 @@ impl AgentPanel {
         }
     }
 
+    /// A folder's classify run has no ticker here, so the library's redraws show or hide
+    /// the notice.
+    pub fn redraw_notice(&self, cx: &mut Context<Self>) {
+        cx.notify();
+    }
+
+    /// A model call waits for the user's answer to the first-run notice.
+    pub fn notice_waiting(&self) -> bool {
+        self.consent.is_waiting()
+    }
+
     /// A message, or an Apply or Undo, is using the index database.
     pub fn is_busy(&self) -> bool {
         self.running || self.file_busy
@@ -199,125 +209,6 @@ impl AgentPanel {
             Some(Ending::Replied(reply)) => reply.card.as_ref(),
             _ => None,
         }
-    }
-
-    /// ⌘↩: asks for a folder, then copies the Plan card's files into it on a background
-    /// thread. The root has checked that no index run is going.
-    pub fn apply(&mut self, db_path: PathBuf, cx: &mut Context<Self>) {
-        if self.running || self.file_busy {
-            return self.show_message("Wait for the current step to finish.", cx);
-        }
-        let Some(card) = self.card() else {
-            return self.show_message("Nothing to apply yet: ask for a pack first.", cx);
-        };
-        let plan_id = card.plan_id;
-        let pack = card.pack.clone();
-        let chosen = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some("Copy here".into()),
-        });
-        self.file_busy = true;
-        self._file_op = cx.spawn(async move |this, cx| {
-            let target = match chosen.await {
-                Ok(Ok(Some(mut paths))) if !paths.is_empty() => paths.swap_remove(0),
-                Ok(Err(err)) => {
-                    let message = format!("Cannot open the folder dialog: {err:#}");
-                    let _ = this.update(cx, |panel, cx| {
-                        panel.file_busy = false;
-                        panel.show_message(&message, cx);
-                    });
-                    return;
-                }
-                // The user closed the dialog: nothing to do.
-                _ => {
-                    let _ = this.update(cx, |panel, cx| {
-                        panel.file_busy = false;
-                        cx.notify();
-                    });
-                    return;
-                }
-            };
-            let outcome = cx
-                .background_spawn(
-                    async move { apply_saved_plan(&db_path, plan_id, &pack, &target) },
-                )
-                .await;
-            let _ = this.update(cx, |panel, cx| panel.applied(outcome, cx));
-        });
-        cx.notify();
-    }
-
-    fn applied(&mut self, outcome: ApplyOutcome, cx: &mut Context<Self>) {
-        self.file_busy = false;
-        // A part-way apply has an id too: Undo removes what it copied.
-        if outcome.operation_id.is_some() {
-            self.last_operation = outcome.operation_id;
-        }
-        self.file_note = Some(FileNote {
-            lines: outcome.lines,
-            failed: outcome.failed,
-        });
-        self.scroll.scroll_to_bottom();
-        cx.notify();
-    }
-
-    /// Removes the copies of apply `operation`, where they are unchanged: ⌘Z passes
-    /// `None` for this session's last apply; a confirmed agent proposal passes its id.
-    pub fn undo(&mut self, db_path: PathBuf, operation: Option<i64>, cx: &mut Context<Self>) {
-        if self.running || self.file_busy {
-            return self.show_message("Wait for the current step to finish.", cx);
-        }
-        let Some(operation_id) = operation.or(self.last_operation) else {
-            self.file_note = Some(FileNote {
-                lines: vec!["Nothing to undo: no apply in this session.".to_string()],
-                failed: false,
-            });
-            cx.notify();
-            return;
-        };
-        // The offer is answered: it goes, whatever the undo finds. ⌘Z leaves it alone.
-        if operation.is_some()
-            && let Some(Ending::Replied(reply)) = &mut self.ending
-        {
-            reply.undo = None;
-        }
-        self.file_busy = true;
-        let work = cx.background_spawn(async move { undo_operation(&db_path, operation_id) });
-        self._file_op = cx.spawn(async move |this, cx| {
-            let result = work.await;
-            let _ = this.update(cx, |panel, cx| panel.undone(operation_id, result, cx));
-        });
-        cx.notify();
-    }
-
-    fn undone(
-        &mut self,
-        operation_id: i64,
-        result: anyhow::Result<UndoOutcome>,
-        cx: &mut Context<Self>,
-    ) {
-        self.file_busy = false;
-        self.file_note = Some(match result {
-            Ok(outcome) => {
-                // Kept files that only failed to delete can be retried with Undo again;
-                // the other kept files stay kept on every try.
-                if !outcome.retry_possible && self.last_operation == Some(operation_id) {
-                    self.last_operation = None;
-                }
-                FileNote {
-                    lines: outcome.lines,
-                    failed: false,
-                }
-            }
-            Err(err) => FileNote {
-                lines: vec![format!("Undo failed: {err:#}")],
-                failed: true,
-            },
-        });
-        self.scroll.scroll_to_bottom();
-        cx.notify();
     }
 
     /// "New chat": forgets the conversation. The index, the saved plans and ⌘Z's last
@@ -363,8 +254,7 @@ impl AgentPanel {
         };
         // The text box takes ⌘↩ before the window's key binding sees it.
         if *secondary {
-            cx.emit(PanelEvent::ApplyRequested);
-            return;
+            return cx.emit(PanelEvent::ApplyRequested);
         }
         let text = input.read(cx).value().trim().to_string();
         if text.is_empty() || self.running {
@@ -372,188 +262,5 @@ impl AgentPanel {
         }
         input.update(cx, |input, cx| input.set_value("", window, cx));
         cx.emit(PanelEvent::RunRequested(Message::typed(text)));
-    }
-
-    /// Sends `message` to the agent. The root has checked that there are folders and an
-    /// owner.
-    pub fn start(&mut self, message: Message, settings: RunSettings, cx: &mut Context<Self>) {
-        if self.running {
-            return;
-        }
-        // One writer at a time: Apply and Undo use the same database as the run.
-        if self.file_busy {
-            return self.show_message("Wait for Apply or Undo to finish.", cx);
-        }
-        if let Some(err) = &self.setup_error {
-            let err = err.clone();
-            return self.show_message(&err, cx);
-        }
-        let config = match ProviderConfig::load(&ProviderConfig::path_in(&settings.app_dir)) {
-            Ok(config) => config,
-            Err(err) => return self.show_message(&format!("{err:#}"), cx),
-        };
-        let Some(cache_dir) = dirs::cache_dir().map(|dir| dir.join(crate::settings::APP_DIR_NAME))
-        else {
-            return self.show_message("Cannot find the app cache folder.", cx);
-        };
-        // The one place a run reads the clock; rules only ever get this date.
-        let today = chrono::Local::now().date_naive();
-        let as_of = run_as_of(
-            &self.backend,
-            std::env::var(AS_OF_ENV).ok().as_deref(),
-            today,
-        );
-
-        let mut added = String::new();
-        if self.transcript.text().is_empty() {
-            added.push_str(&self.transcript.note(&intro(&self.backend, as_of)));
-        }
-        added.push_str(&self.transcript.user(&message.text));
-        self.markdown.update(cx, |md, cx| md.push_str(&added, cx));
-        self.scroll.scroll_to_bottom();
-
-        let request = message.request();
-        self.asked = message.text;
-        let input = RunInput {
-            db_path: settings.db_path,
-            folders: settings.folders,
-            request,
-            history: self.history.clone(),
-            packs_dir: packs_dir(std::env::var(PACKS_DIR_ENV).ok().as_deref()),
-            owner: settings.owner,
-            as_of,
-            cache_dir,
-            config,
-            meter: self.meter.clone(),
-        };
-        // The notice is about live sends: offline nothing is sent, and an accepted notice
-        // is stored, so neither asks.
-        if self.backend.is_offline() || settings.notice_acknowledged {
-            self.consent = Arc::new(Consent::allowed());
-        } else {
-            self.consent.start_run();
-        }
-        self.stop = Arc::new(AtomicBool::new(false));
-        self.running = true;
-        self.status = Some("Starting".to_string());
-        self.progress = None;
-        self.ending = None;
-        // The old card goes, so its Apply note goes too. Undo of that apply stays on ⌘Z.
-        self.file_note = None;
-
-        let (tx, rx) = mpsc::channel();
-        self.events = Some(rx);
-        let backend = self.backend.clone();
-        let consent = self.consent.clone();
-        let stop = self.stop.clone();
-        let work = cx.background_spawn(async move {
-            // Built here, not on the UI thread: a live key read may show a Keychain dialog.
-            let keychain_service = std::env::var(KEYCHAIN_SERVICE_ENV).ok();
-            let provider = backend.provider(&input.config, keychain_service.as_deref())?;
-            run_message(&input, &provider, &consent, &stop, &tx)
-        });
-        self._run = cx.spawn(async move |this, cx| {
-            let result = work.await;
-            // `Err` means the window was closed; nothing left to update.
-            let _ = this.update(cx, |panel, cx| panel.finish(result, cx));
-        });
-        self._ticker = cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(EVENT_TICK).await;
-                let running = this.update(cx, |panel, cx| {
-                    panel.drain_events(cx);
-                    panel.running
-                });
-                if !matches!(running, Ok(true)) {
-                    break;
-                }
-            }
-        });
-        cx.notify();
-    }
-
-    fn drain_events(&mut self, cx: &mut Context<Self>) {
-        let Some(events) = &self.events else { return };
-        let mut text = String::new();
-        for event in events.try_iter() {
-            if let Some(more) = self.transcript.apply(&event) {
-                text.push_str(&more);
-            }
-            match event {
-                Event::Status(status) => {
-                    self.status = Some(status);
-                    self.progress = None;
-                }
-                Event::Progress { done, total } => {
-                    self.status = Some("Classifying".to_string());
-                    self.progress = Some((done, total));
-                }
-                Event::Note(_) | Event::Text(_) | Event::Tool(_) => {}
-            }
-        }
-        if !text.is_empty() {
-            self.markdown.update(cx, |md, cx| md.push_str(&text, cx));
-            self.scroll.scroll_to_bottom();
-        }
-        // Also redraws the notice when a model call starts waiting for it.
-        cx.notify();
-    }
-
-    fn finish(&mut self, result: anyhow::Result<RunEnd>, cx: &mut Context<Self>) {
-        // Events sent just before the end are still queued.
-        self.drain_events(cx);
-        self.events = None;
-        self.running = false;
-        self.status = None;
-        self.progress = None;
-        self.ending = Some(match result {
-            Ok(RunEnd::Replied(reply)) => {
-                let reply = *reply;
-                self.transcript.end_reply();
-                self.markdown.update(cx, |md, cx| md.push_str("\n\n", cx));
-                self.history.push(history_turn(&self.asked, &reply));
-                Ending::Replied(reply)
-            }
-            Ok(RunEnd::Stopped) => {
-                self.take_back_reply(cx);
-                Ending::Stopped
-            }
-            Err(err) => {
-                self.take_back_reply(cx);
-                Ending::Failed(failure_message(&self.backend, &format!("{err:#}")))
-            }
-        });
-        self.scroll.scroll_to_bottom();
-        cx.emit(PanelEvent::RunFinished);
-        cx.notify();
-    }
-
-    /// Half a plan reads like a plan: with no reply, take the agent's text back.
-    fn take_back_reply(&mut self, cx: &mut Context<Self>) {
-        if self.transcript.end_without_reply() {
-            let text = self.transcript.text().to_string();
-            self.markdown.update(cx, |md, cx| md.set_text(&text, cx));
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn an_agent_replay_miss_explains_why_the_run_stopped() {
-        let replay = Backend::Replay(PathBuf::from("evals/cassettes/v1"));
-        let error = "replay has no cassette for an agent call";
-        assert!(failure_message(&replay, error).contains("stops there"));
-        assert_eq!(failure_message(&Backend::Live, error), error);
-    }
-
-    #[test]
-    fn a_new_conversation_says_its_date_and_mode() {
-        let as_of = "2026-12-10".parse().unwrap();
-        assert_eq!(intro(&Backend::Live, as_of), "*As of 2026-12-10.*\n\n");
-        let replay = intro(&Backend::Replay(PathBuf::from("cassettes")), as_of);
-        assert!(replay.contains("nothing is sent"), "{replay}");
     }
 }

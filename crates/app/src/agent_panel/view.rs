@@ -1,9 +1,7 @@
-//! Drawing the agent panel: pack buttons, status, notices, the Plan card and the input.
+//! Drawing the agent panel: pack buttons, status, notices, the reply and the input.
 
 use std::sync::atomic::Ordering;
 
-use aidm_core::agent::UndoProposal;
-use aidm_core::verify::ItemStatus;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::text::TextView;
@@ -13,13 +11,13 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Window, div,
 };
 
+use crate::agent_panel::components::{FileLinks, PlanCardView, UndoOffer};
 use crate::agent_panel::{AgentPanel, Ending, PROVIDER_NOTICE, PanelEvent};
-use crate::backend::Backend;
-use crate::pipeline::{FileLink, Message};
-use crate::plan_card::PlanCard;
+use crate::pipeline::Message;
+use crate::ui::{hint, notice_box, wrapping_line};
 
 impl AgentPanel {
-    pub(super) fn render_packs(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_packs(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let mut row = h_flex().gap_2().flex_wrap();
         for (ix, pack) in self.packs.iter().enumerate() {
             let message = Message::button(pack);
@@ -49,48 +47,32 @@ impl AgentPanel {
             );
         }
         if let Some(err) = &self.setup_error {
-            // `w_full`, so a long error wraps in the row instead of running off the panel.
-            row = row.child(
-                div()
-                    .w_full()
-                    .text_color(cx.theme().danger)
-                    .child(err.clone()),
-            );
+            row = row.child(wrapping_line(err.clone(), cx.theme().danger));
         }
         row
     }
 
     /// `● Classifying 3/12` while a message runs.
-    pub(super) fn render_status(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+    fn render_status(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let status = self.status.as_ref()?;
         let mut text = format!("● {status}");
         if let Some((done, total)) = self.progress {
             text.push_str(&format!(" {done}/{total}"));
         }
-        Some(
-            div()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child(text),
-        )
+        Some(hint(text, cx))
     }
 
-    /// The first-run notice (spec §11), shown once, before the first live send. Until
-    /// it is answered, the waiting model call sends nothing.
-    pub(super) fn render_notice(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        if !self.running || !self.consent.is_waiting() {
+    /// The first-run notice (spec §11), shown once, before the first live send: from a
+    /// message or from classifying a new folder. Until it is answered, nothing is sent.
+    fn render_notice(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        if !self.consent.is_waiting() {
             return None;
         }
         let allow = self.consent.clone();
         let refuse = self.consent.clone();
         let stop = self.stop.clone();
         Some(
-            v_flex()
-                .gap_2()
-                .p_2()
-                .border_1()
-                .border_color(cx.theme().warning)
-                .rounded_md()
+            notice_box(cx.theme().warning)
                 .child(
                     "To read your documents, their text, and images of photos and scanned \
                      pages, are sent to the model provider.",
@@ -112,6 +94,7 @@ impl AgentPanel {
                                 // notice shows again next time.
                                 refuse.answer(false);
                                 stop.store(true, Ordering::Relaxed);
+                                cx.emit(PanelEvent::NoticeRefused);
                                 cx.notify();
                             }),
                         )),
@@ -120,7 +103,7 @@ impl AgentPanel {
     }
 
     /// Apply and Undo under the Plan card.
-    pub(super) fn render_file_actions(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_file_actions(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let busy = self.running || self.file_busy;
         let buttons = h_flex()
             .gap_2()
@@ -146,7 +129,7 @@ impl AgentPanel {
 
     /// What the last Apply or Undo did. Shown with or without a Plan card, since ⌘Z
     /// works after a later message too.
-    pub(super) fn render_file_note(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+    fn render_file_note(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let note = self.file_note.as_ref()?;
         let color = if note.failed {
             cx.theme().danger
@@ -160,19 +143,28 @@ impl AgentPanel {
         Some(column)
     }
 
-    pub(super) fn render_ending(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn render_ending(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let element = match self.ending.as_ref()? {
             Ending::Replied(reply) => {
                 let mut column = v_flex().gap_2();
                 if !reply.links.is_empty() {
-                    column = column.child(render_links(&reply.links, cx));
+                    column = column.child(FileLinks {
+                        links: reply.links.clone(),
+                    });
                 }
                 if let Some(undo) = reply.undo {
-                    column = column.child(render_undo_offer(undo, self.is_busy(), cx));
+                    let operation = undo.operation_id;
+                    column = column.child(UndoOffer {
+                        files: undo.files,
+                        busy: self.is_busy(),
+                        on_confirm: Box::new(cx.listener(move |_, _, _, cx| {
+                            cx.emit(PanelEvent::UndoRequested(Some(operation)))
+                        })),
+                    });
                 }
                 if let Some(card) = &reply.card {
                     column = column
-                        .child(render_card(card, cx))
+                        .child(PlanCardView { card: card.clone() })
                         .child(self.render_file_actions(cx));
                 }
                 column.into_any_element()
@@ -181,169 +173,12 @@ impl AgentPanel {
                 .text_color(cx.theme().muted_foreground)
                 .child("Stopped. Documents classified so far are kept.")
                 .into_any_element(),
-            // A width to wrap at: without it the line takes its own length and runs off
-            // the panel.
-            Ending::Failed(message) => div()
-                .w_full()
-                .text_color(cx.theme().danger)
-                .child(message.clone())
-                .into_any_element(),
+            Ending::Failed(message) => {
+                wrapping_line(message.clone(), cx.theme().danger).into_any_element()
+            }
         };
         Some(element)
     }
-}
-
-/// The note at the top of a new conversation.
-pub(super) fn intro(backend: &Backend, as_of: chrono::NaiveDate) -> String {
-    let mode = match backend {
-        Backend::Live => String::new(),
-        Backend::Replay(dir) => format!(
-            " Replay mode: answers come from the recordings in `{}`; nothing is sent.",
-            dir.display()
-        ),
-        Backend::Mock(_) => " Mock mode: answers come from a script; nothing is sent.".into(),
-    };
-    format!("*As of {as_of}.{mode}*\n\n")
-}
-
-/// The files an answer cites, each to open or show in Finder.
-pub(super) fn render_links(links: &[FileLink], cx: &mut Context<AgentPanel>) -> impl IntoElement {
-    let mut column = v_flex().gap_1();
-    for (ix, link) in links.iter().enumerate() {
-        let open = link.path.clone();
-        let reveal = link.path.clone();
-        column = column.child(
-            h_flex()
-                .gap_2()
-                .text_sm()
-                .child(
-                    div()
-                        .flex_1()
-                        .truncate()
-                        .child(format!("[{}] {}", link.id, link.name)),
-                )
-                .child(
-                    Button::new(("open-file", ix))
-                        .label("Open")
-                        .on_click(cx.listener(move |_, _, _, cx| cx.open_with_system(&open))),
-                )
-                .child(
-                    Button::new(("reveal-file", ix))
-                        .label("Show in Finder")
-                        .on_click(cx.listener(move |_, _, _, cx| cx.reveal_path(&reveal))),
-                ),
-        );
-    }
-    column
-}
-
-/// The agent proposed an undo: nothing is removed until the user clicks.
-pub(super) fn render_undo_offer(
-    undo: UndoProposal,
-    busy: bool,
-    cx: &mut Context<AgentPanel>,
-) -> impl IntoElement {
-    v_flex()
-        .gap_2()
-        .p_2()
-        .border_1()
-        .border_color(cx.theme().warning)
-        .rounded_md()
-        .child(format!(
-            "Undo the last apply? It removes the {} copies it made that are unchanged. \
-             Nothing is removed until you click.",
-            undo.files
-        ))
-        .child(
-            h_flex().gap_2().child(
-                Button::new("confirm-undo")
-                    .label("Undo apply")
-                    .disabled(busy)
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        cx.emit(PanelEvent::UndoRequested(Some(undo.operation_id)))
-                    })),
-            ),
-        )
-}
-
-/// The Plan card: per requirement its status, chosen files, the model's reason and any
-/// check that did not pass.
-pub(super) fn render_card(card: &PlanCard, cx: &mut Context<AgentPanel>) -> impl IntoElement {
-    let theme = cx.theme();
-    let mut list = v_flex()
-        .gap_3()
-        .p_3()
-        .border_1()
-        .border_color(theme.border)
-        .rounded_md()
-        .child(div().text_lg().child(format!("Plan: {}", card.pack.name)));
-    if let Some(warning) = &card.warning {
-        list = list.child(
-            div()
-                .text_sm()
-                .text_color(theme.warning)
-                .child(format!("⚠ {warning}")),
-        );
-    }
-    for item in &card.items {
-        let status_color = match item.status {
-            ItemStatus::Ok => theme.success,
-            ItemStatus::Problem => theme.warning,
-            ItemStatus::Missing => theme.danger,
-        };
-        let files = if item.files.is_empty() {
-            "no file".to_string()
-        } else {
-            item.files.join(", ")
-        };
-        let mut row = v_flex()
-            .gap_1()
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        div()
-                            .w_16()
-                            .text_color(status_color)
-                            .child(item.status.as_str()),
-                    )
-                    .child(div().flex_1().child(item.label.clone())),
-            )
-            .child(div().pl_16().text_sm().child(files));
-        if let Some(rationale) = &item.rationale {
-            row = row.child(
-                div()
-                    .pl_16()
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
-                    .child(rationale.clone()),
-            );
-        }
-        for warning in &item.warnings {
-            row = row.child(
-                div()
-                    .pl_16()
-                    .text_sm()
-                    .text_color(status_color)
-                    .child(format!("⚠ {warning}")),
-            );
-        }
-        list = list.child(row);
-    }
-    list
-}
-
-/// The error line, with a hint where the next step is not obvious.
-pub(super) fn failure_message(backend: &Backend, error: &str) -> String {
-    if matches!(backend, Backend::Replay(_))
-        && error.contains("replay has no cassette for an agent call")
-    {
-        return format!(
-            "{error}. Replay has no recorded agent reply for this message, owner, date and \
-             set of documents, so the run stops there."
-        );
-    }
-    error.to_string()
 }
 
 impl Render for AgentPanel {

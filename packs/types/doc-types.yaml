@@ -2,7 +2,7 @@
 # and e-visa") gets one slot per type with these rules. A named pack keeps its own rules
 # and gets a default on top only where it names no rule of that name.
 # Keep these a subset of what the shipped packs ask for: a test checks the defaults change
-# neither uk-visa nor rental. `other` has no entry: it cannot be checked.
+# neither uk-visa nor rental. `receipt` and `other` have no entry: they cannot be checked.
 passport: [not_expired, most_recent, name_matches_owner]
 driving_licence: [not_expired, most_recent, name_matches_owner]
 evisa: [not_expired, most_recent, name_matches_owner]

@@ -331,3 +331,34 @@ fn trace_rows_with_an_unknown_step_or_error_kind_are_skipped_and_counted() {
     assert_eq!(stored.traces.len(), 1);
     assert_eq!(stored.traces[0].call_id, "c1");
 }
+
+#[test]
+fn a_removed_folders_classified_files_are_never_offered_to_a_plan() {
+    let dir = TempDir::new().unwrap();
+    let kept = dir.path().join("kept");
+    let removed = dir.path().join("removed");
+    let kept_file = write(&kept, "p60.pdf", b"kept document");
+    let old_file = write(&removed, "old.pdf", b"old document");
+    let mut db = IndexDb::open_in_memory().unwrap();
+    db.reindex(&[&kept, &removed]).unwrap();
+    let kept_hash = stored_hash(&db, &kept_file).unwrap();
+    let old_hash = stored_hash(&db, &old_file).unwrap();
+    db.store_classification(&kept_hash, &sample_classification(0))
+        .unwrap();
+    db.store_classification(&old_hash, &sample_classification(0))
+        .unwrap();
+
+    db.reindex(&[&kept]).unwrap();
+
+    // The classification outlives the folder (it is keyed by hash), but nothing reads it.
+    assert!(db.classification(&old_hash).unwrap().is_some());
+    let planned: Vec<String> = crate::planner::load_documents(&db)
+        .unwrap()
+        .into_iter()
+        .map(|doc| doc.hash)
+        .collect();
+    assert_eq!(planned, std::slice::from_ref(&kept_hash));
+    let (offered, _) = crate::picker::classified_files(&db).unwrap();
+    let picked: Vec<&str> = offered.iter().map(|o| o.candidate.hash.as_str()).collect();
+    assert_eq!(picked, [kept_hash.as_str()]);
+}
