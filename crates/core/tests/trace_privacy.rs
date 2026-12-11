@@ -1,8 +1,5 @@
-//! No document text, name, path or filename may reach a trace row or a trace log line
-//! (spec §9, §11). The request, the reply and every error message below carry them; the
-//! stored rows and the captured logs must not.
-//!
-//! A separate test binary with one test, so a global subscriber sees every log line.
+//! No text, name, path or filename may reach a trace row or log line (spec §9, §11).
+//! Own binary with one test, so a global subscriber sees every line.
 
 use std::io::Write;
 use std::ops::ControlFlow;
@@ -11,7 +8,8 @@ use std::sync::{Arc, Mutex};
 use aidm_core::db::IndexDb;
 use aidm_core::pricing::Pricing;
 use aidm_core::provider::{
-    ChatRequest, ChatResponse, FinishReason, Message, MockProvider, MockStep, ToolCall, Usage,
+    ChatRequest, ChatResponse, FinishReason, Message, MockProvider, MockStep, Provider, ToolCall,
+    Usage,
 };
 use aidm_core::telemetry::{Step, TraceContext, step_span, traced_chat};
 use rusqlite::Connection;
@@ -57,7 +55,7 @@ fn no_document_text_names_paths_or_filenames_reach_traces() {
     let pricing = Pricing::bundled().unwrap();
 
     let mut request = ChatRequest::new(
-        "MiniMaxAI/MiniMax-M3.1-Flash",
+        "MiniMaxAI/MiniMax-M3",
         vec![
             Message::system("Classify the document."),
             Message::user(leak()),
@@ -104,7 +102,7 @@ fn no_document_text_names_paths_or_filenames_reach_traces() {
     for call in 0..calls {
         let stop = call == calls - 1;
         let (_, record) = traced_chat(
-            &provider,
+            &Provider::mock(&provider),
             &request,
             &mut |_| {
                 if stop {

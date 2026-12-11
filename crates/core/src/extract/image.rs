@@ -1,8 +1,5 @@
-//! Preparing images for the vision role (spec §7.2): HEIC is converted to JPEG with macOS's
-//! built-in `sips`, behind the `ImageConverter` trait so other platforms can plug in later.
-//!
-//! The converter only ever sees our own copy in the cache folder, named by the file's hash.
-//! The user's file is never passed to `sips` and never written to.
+//! HEIC to JPEG for the vision role, with macOS `sips`. It only ever sees our copy in the
+//! cache folder, never the user's file.
 
 use std::path::Path;
 #[cfg(target_os = "macos")]
@@ -31,9 +28,8 @@ pub trait ImageConverter {
     fn heic_to_jpeg(&self, input: &Path, output: &Path) -> Result<(), ConvertError>;
 }
 
-/// The macOS converter: `sips -s format jpeg <input> --out <output>`.
-/// On other platforms it returns `ConvertError::NotSupported`, so core still builds and
-/// the file is reported as not readable instead of crashing.
+/// The macOS converter (`sips`). Elsewhere it returns `NotSupported`, so core still builds
+/// and the file is reported, not crashed on.
 pub struct SipsConverter;
 
 impl ImageConverter for SipsConverter {

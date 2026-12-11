@@ -1,0 +1,474 @@
+use super::*;
+use crate::backend::packs_dir;
+use aidm_core::packs::parse_pack;
+use aidm_core::provider::{
+    ChatResponse, FinishReason, MockProvider, MockStep, ReplayProvider, ToolCall, Usage,
+};
+use aidm_core::verify::ItemStatus;
+use std::fs;
+use std::path::Path;
+use std::sync::mpsc;
+use tempfile::TempDir;
+
+/// Synthetic corpus files (spec: repo holds synthetic documents only).
+fn corpus() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/corpus/v1/jordan")
+}
+
+const PACK_YAML: &str = "
+id: test
+name: Test pack
+requirements:
+  - id: passport
+    label: Passport
+    doc_types: [passport]
+    count: 1
+    rules: [not_expired, name_matches_owner]
+  - id: p60
+    label: P60
+    doc_types: [p60]
+    count: 1
+    rules: [name_matches_owner]
+";
+
+fn turn(content: &str, tool_calls: Vec<ToolCall>) -> MockStep {
+    let finish_reason = if tool_calls.is_empty() {
+        FinishReason::Stop
+    } else {
+        FinishReason::ToolCalls
+    };
+    MockStep::Reply(ChatResponse {
+        content: content.to_string(),
+        tool_calls,
+        usage: Usage::default(),
+        finish_reason,
+        latency_ms: 1,
+        ttft_ms: None,
+    })
+}
+
+fn call(name: &str, arguments: &str) -> Vec<ToolCall> {
+    vec![ToolCall {
+        id: format!("call-{name}"),
+        name: name.to_string(),
+        arguments: arguments.to_string(),
+    }]
+}
+
+fn classified(doc_type: &str, expiry: Option<&str>) -> MockStep {
+    let json = serde_json::json!({
+        "doc_type": doc_type,
+        "confidence": 0.95,
+        "person_name": "Jordan Fixture",
+        "issue_date": null,
+        "expiry_date": expiry,
+        "period_start": null,
+        "period_end": null,
+        "issuer": null,
+        "evidence": "synthetic"
+    });
+    turn(&json.to_string(), Vec::new())
+}
+
+const PLAN: &str = r#"{"pack_id": "test", "items": [
+    {"requirement_id": "passport", "doc_ids": ["d1"], "rationale": "The only passport."},
+    {"requirement_id": "p60", "doc_ids": ["d2"], "rationale": "The only P60."}
+]}"#;
+
+/// Classifies the two files, then the agent searches, proposes and closes.
+fn pack_script() -> Vec<MockStep> {
+    vec![
+        classified("passport", Some("2020-01-01")),
+        classified("p60", None),
+        turn("Looking.", call("search_documents", "{}")),
+        turn("", call("propose_pack", PLAN)),
+        turn("Picked the passport and the P60.", Vec::new()),
+    ]
+}
+
+/// A folder with two synthetic text PDFs from the corpus: `a-passport.pdf` and
+/// `b-p60.pdf`, so path order is passport first (`d1`).
+struct Setup {
+    _docs: TempDir,
+    _data: TempDir,
+    input: RunInput,
+}
+
+fn setup() -> Setup {
+    let docs = TempDir::new().unwrap();
+    fs::copy(
+        corpus().join("passport.pdf"),
+        docs.path().join("a-passport.pdf"),
+    )
+    .unwrap();
+    fs::copy(
+        corpus().join("p60-2025-26.pdf"),
+        docs.path().join("b-p60.pdf"),
+    )
+    .unwrap();
+    let data = TempDir::new().unwrap();
+    let input = RunInput {
+        db_path: data.path().join("index.sqlite"),
+        folders: vec![fs::canonicalize(docs.path()).unwrap()],
+        request: Request::Pack(parse_pack(PACK_YAML).unwrap()),
+        history: Vec::new(),
+        packs_dir: packs_dir(None),
+        owner: OwnerProfile {
+            name: "Jordan Fixture".into(),
+            aliases: Vec::new(),
+        },
+        as_of: "2026-12-10".parse().unwrap(),
+        cache_dir: data.path().join("cache"),
+        config: ProviderConfig::default(),
+        meter: Arc::new(SessionMeter::default()),
+    };
+    Setup {
+        _docs: docs,
+        _data: data,
+        input,
+    }
+}
+
+fn run(input: &RunInput, provider: &Provider) -> (anyhow::Result<RunEnd>, Vec<Event>) {
+    let (tx, rx) = mpsc::channel();
+    // Answered already: these tests are about the steps, not the notice.
+    let result = run_message(
+        input,
+        provider,
+        &Arc::new(Consent::allowed()),
+        &Arc::new(AtomicBool::new(false)),
+        &tx,
+    );
+    drop(tx);
+    (result, rx.into_iter().collect())
+}
+
+fn reply(result: anyhow::Result<RunEnd>) -> Reply {
+    match result.unwrap() {
+        RunEnd::Replied(reply) => *reply,
+        RunEnd::Stopped => panic!("expected a reply"),
+    }
+}
+
+fn shown(events: &[Event]) -> String {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Note(text) | Event::Text(text) => Some(text.clone()),
+            Event::Tool(name) => Some(format!("[{name}]")),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_pack_request_streams_the_steps_and_ends_with_a_plan_card() {
+    let setup = setup();
+    let mock = MockProvider::new(pack_script());
+
+    let (result, events) = run(&setup.input, &Provider::mock(&mock));
+
+    let reply = reply(result);
+    assert_eq!(reply.text, "Picked the passport and the P60.");
+    let card = reply.card.unwrap();
+    assert_eq!(card.pack.name, "Test pack");
+    assert_eq!(card.warning, None);
+    let passport = &card.items[0];
+    assert_eq!(passport.label, "Passport");
+    assert_eq!(passport.files, vec!["a-passport.pdf"]);
+    assert_eq!(passport.rationale.as_deref(), Some("The only passport."));
+    // Expired in 2020: the rule makes it a problem whatever the model said.
+    assert_eq!(passport.status, ItemStatus::Problem);
+    assert!(
+        passport.warnings[0].starts_with("a-passport.pdf: failed not_expired"),
+        "{:?}",
+        passport.warnings
+    );
+    assert_eq!(card.items[1].status, ItemStatus::Ok);
+    let text = shown(&events);
+    assert!(text.contains("Classified 2 of 2 new documents."), "{text}");
+    assert!(
+        text.contains("Looking.[search_documents][propose_pack]Picked the passport"),
+        "{text}"
+    );
+    // Saved for Apply; nothing is copied until the user clicks it.
+    let db = IndexDb::open(&setup.input.db_path).unwrap();
+    assert!(db.saved_plan(card.plan_id).unwrap().is_some());
+    assert_eq!(db.latest_apply().unwrap(), None);
+}
+
+#[test]
+fn a_second_message_does_not_classify_again() {
+    let setup = setup();
+    run(
+        &setup.input,
+        &Provider::mock(&MockProvider::new(pack_script())),
+    )
+    .0
+    .unwrap();
+
+    // Only the agent's turns are scripted: a classify call would get the mock's 400.
+    let second = MockProvider::new(pack_script().split_off(2));
+    let (result, events) = run(&setup.input, &Provider::mock(&second));
+
+    assert!(reply(result).card.is_some());
+    assert_eq!(second.remaining(), 0);
+    assert!(!shown(&events).contains("Classified"), "{}", shown(&events));
+}
+
+#[test]
+fn a_failed_agent_run_on_a_pack_falls_back_to_the_rules_with_a_warning() {
+    let setup = setup();
+    let mut script = pack_script();
+    script.truncate(3);
+    script.push(MockStep::Timeout);
+    let mock = MockProvider::new(script);
+
+    let (result, _) = run(&setup.input, &Provider::mock(&mock));
+
+    let reply = reply(result);
+    assert_eq!(reply.text, "");
+    let card = reply.card.unwrap();
+    let warning = card.warning.unwrap();
+    assert!(warning.starts_with("The agent gave no plan"), "{warning}");
+    assert!(warning.contains("picked by the rules only"), "{warning}");
+    // The rules still pick and check every slot: the expired passport is not picked.
+    assert!(card.items[0].files.is_empty());
+    assert_eq!(card.items[0].status, ItemStatus::Problem);
+    assert_eq!(card.items[1].files, vec!["b-p60.pdf"]);
+    assert_eq!(card.items[1].status, ItemStatus::Ok);
+    let db = IndexDb::open(&setup.input.db_path).unwrap();
+    assert!(db.saved_plan(card.plan_id).unwrap().is_some());
+}
+
+#[test]
+fn a_replay_miss_on_a_pack_is_an_error_with_no_fallback() {
+    let setup = setup();
+    // Classifications already stored, so only the agent's call reaches the empty folder.
+    run(
+        &setup.input,
+        &Provider::mock(&MockProvider::new(pack_script())),
+    )
+    .0
+    .unwrap();
+    let cassettes = TempDir::new().unwrap();
+    let replay = ReplayProvider::new(cassettes.path());
+
+    let (result, _) = run(&setup.input, &Provider::replay(&replay));
+
+    let err = result.unwrap_err().to_string();
+    assert_eq!(err, "replay has no cassette for an agent call");
+}
+
+/// The app's classify requests must match the CLI's byte for byte, or recordings miss.
+/// Text PDFs only: scans and HEIC bytes vary by macOS version.
+#[test]
+fn replay_v1_classifies_corpus_pdfs_then_stops_at_the_agent() {
+    let mut setup = setup();
+    let docs = TempDir::new().unwrap();
+    for name in ["passport.pdf", "p60-2025-26.pdf", "payslip-2026-11.pdf"] {
+        fs::copy(corpus().join(name), docs.path().join(name)).unwrap();
+    }
+    setup.input.folders = vec![fs::canonicalize(docs.path()).unwrap()];
+    let cassettes = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../evals/cassettes/v1");
+    let replay = ReplayProvider::new(cassettes);
+
+    let (result, events) = run(&setup.input, &Provider::replay(&replay));
+
+    let text = shown(&events);
+    assert!(text.contains("Classified 3 of 3 new documents."), "{text}");
+    let err = result.unwrap_err().to_string();
+    assert_eq!(err, "replay has no cassette for an agent call");
+}
+
+/// Classifies both files and stores them, so a question run needs agent turns only.
+fn classified_setup() -> Setup {
+    let setup = setup();
+    let mock = MockProvider::new(pack_script());
+    run(&setup.input, &Provider::mock(&mock)).0.unwrap();
+    setup
+}
+
+#[test]
+fn a_question_is_answered_with_links_to_the_files_it_cites() {
+    let mut setup = classified_setup();
+    setup.input.request = Request::Question("When does my passport expire?".into());
+    let mock = MockProvider::new(vec![
+        turn(
+            "",
+            call("search_documents", r#"{"doc_types": ["passport"]}"#),
+        ),
+        turn("Your passport [d1] expired on 2020-01-01.", Vec::new()),
+    ]);
+
+    let (result, events) = run(&setup.input, &Provider::mock(&mock));
+
+    let reply = reply(result);
+    assert_eq!(reply.card, None);
+    assert_eq!(reply.links.len(), 1);
+    let link = &reply.links[0];
+    assert_eq!(
+        (link.id.as_str(), link.name.as_str()),
+        ("d1", "a-passport.pdf")
+    );
+    assert!(link.path.is_file());
+    assert!(shown(&events).starts_with("[search_documents]Your passport"));
+}
+
+#[test]
+fn a_follow_up_sends_the_history_and_its_proposal_becomes_a_plan_card() {
+    let mut setup = classified_setup();
+    setup.input.request = Request::Question("Only the passport and the P60, please".into());
+    setup.input.history = vec![ChatTurn {
+        user: "A pack with my documents".into(),
+        assistant: "Which ones?".into(),
+    }];
+    let custom = r#"{"doc_types": ["passport", "p60"], "items": [
+        {"requirement_id": "passport", "doc_ids": ["d1"], "rationale": "a"},
+        {"requirement_id": "p60", "doc_ids": ["d2"], "rationale": "b"}
+    ]}"#;
+    let mock = MockProvider::new(vec![
+        turn("", call("propose_pack", custom)),
+        turn("Here it is.", Vec::new()),
+    ]);
+
+    let (result, _) = run(&setup.input, &Provider::mock(&mock));
+
+    let card = reply(result).card.unwrap();
+    assert_eq!(card.pack.id, "custom");
+    assert_eq!(card.items.len(), 2);
+    assert_eq!(card.items[1].files, vec!["b-p60.pdf"]);
+    let sent = mock.bodies()[0]["messages"].to_string();
+    assert!(sent.contains("Which ones?"), "{sent}");
+}
+
+#[test]
+fn a_failed_question_is_an_error_with_no_fallback() {
+    let mut setup = classified_setup();
+    setup.input.request = Request::Question("Do I have a P60?".into());
+    let mock = MockProvider::new(vec![MockStep::Timeout]);
+
+    let (result, _) = run(&setup.input, &Provider::mock(&mock));
+
+    let err = result.unwrap_err().to_string();
+    assert!(err.starts_with("the agent model call failed"), "{err}");
+}
+
+#[test]
+fn an_undo_the_agent_proposes_is_handed_back_not_done() {
+    let mut setup = setup();
+    let (result, _) = run(
+        &setup.input,
+        &Provider::mock(&MockProvider::new(pack_script())),
+    );
+    let card = reply(result).card.unwrap();
+    let target = TempDir::new().unwrap();
+    let applied = crate::apply_flow::apply_saved_plan(
+        &setup.input.db_path,
+        card.plan_id,
+        &card.pack,
+        target.path(),
+    );
+    assert!(!applied.failed, "{:?}", applied.lines);
+    setup.input.request = Request::Question("Undo that".into());
+    let mock = MockProvider::new(vec![
+        turn("", call("undo_last_apply", "{}")),
+        turn("Confirm to undo.", Vec::new()),
+    ]);
+
+    let (result, _) = run(&setup.input, &Provider::mock(&mock));
+
+    let undo = reply(result).undo.unwrap();
+    assert_eq!(Some(undo.operation_id), applied.operation_id);
+    assert!(target.path().join("README.txt").exists());
+}
+
+#[test]
+fn stop_before_the_run_stops_at_indexing() {
+    let setup = setup();
+    let mock = MockProvider::new(Vec::new());
+    let (tx, _rx) = mpsc::channel();
+
+    let result = run_message(
+        &setup.input,
+        &Provider::mock(&mock),
+        &Arc::new(Consent::default()),
+        &Arc::new(AtomicBool::new(true)),
+        &tx,
+    );
+
+    assert_eq!(result.unwrap(), RunEnd::Stopped);
+    assert!(mock.requests().is_empty());
+}
+
+#[test]
+fn no_folders_is_an_error_and_leaves_the_index_alone() {
+    let mut setup = setup();
+    setup.input.folders.clear();
+    let (result, events) = run(
+        &setup.input,
+        &Provider::mock(&MockProvider::new(Vec::new())),
+    );
+    assert!(result.unwrap_err().to_string().contains("add a folder"));
+    assert!(events.is_empty());
+}
+
+#[test]
+fn a_refused_image_file_is_counted_not_failed() {
+    let mut setup = setup();
+    let images = TempDir::new().unwrap();
+    fs::copy(
+        corpus().join("passport-photo.jpg"),
+        images.path().join("photo.jpg"),
+    )
+    .unwrap();
+    setup.input.folders = vec![fs::canonicalize(images.path()).unwrap()];
+    let mock = MockProvider::new(Vec::new());
+    let consent = Arc::new(Consent::default());
+    consent.answer(false);
+    let (tx, rx) = mpsc::channel();
+
+    let result = run_message(
+        &setup.input,
+        &Provider::mock(&mock),
+        &consent,
+        &Arc::new(AtomicBool::new(false)),
+        &tx,
+    );
+    drop(tx);
+    let events: Vec<Event> = rx.into_iter().collect();
+
+    // Nothing classified, so nothing for the agent to work with.
+    assert!(result.unwrap_err().to_string().contains("no classified"));
+    assert!(mock.requests().is_empty());
+    let text = shown(&events);
+    assert!(text.contains("1 images not sent"), "{text}");
+}
+
+#[test]
+fn a_run_fills_the_meter() {
+    let setup = setup();
+    let mock = MockProvider::new(pack_script());
+    let (result, _) = run(&setup.input, &Provider::mock(&mock));
+    assert!(result.is_ok());
+    let stats = setup.input.meter.stats();
+    assert!(stats.model.is_some());
+    assert!(stats.last_latency_ms.is_some());
+    assert!(!stats.fallback);
+}
+
+#[test]
+fn typed_text_always_goes_to_the_agent_as_a_question() {
+    for text in [
+        "when does my visa expire?",
+        "What is my rental deposit?",
+        "Build my UK visa pack",
+    ] {
+        assert_eq!(
+            Message::typed(text.to_string()).request(),
+            Request::Question(text.to_string())
+        );
+    }
+    let pack = parse_pack(PACK_YAML).unwrap();
+    assert_eq!(Message::button(&pack).request(), Request::Pack(pack));
+}

@@ -1,13 +1,12 @@
-//! What the file list shows for each indexed file, plus filtering and selection.
-//!
-//! Kept free of GPUI types so it can be unit-tested without opening a window.
+//! What the file list shows for each indexed file, plus filtering and selection. No GPUI
+//! types, so it unit-tests without a window.
 
 use std::path::{Path, PathBuf};
 
 use aidm_core::classify::Classification;
 use aidm_core::index::IndexedFile;
-use aidm_core::types::{DocType, DocumentFields};
-use chrono::NaiveDate;
+use aidm_core::types::DocType;
+use chrono::{DateTime, Local, NaiveDate};
 
 /// How sure the classifier was, as the colour of the dot in the list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,8 +29,9 @@ pub struct Row {
     pub name: String,
     /// "bank statement", or "—" when the file is not classified yet.
     pub doc_type: String,
-    /// "Dec 15, 2025", or "—" when there is no date to show.
-    pub key_date: String,
+    /// When the file was last changed (its mtime in the index), e.g. "Dec 15, 2025". The
+    /// document's own dates are in the Plan card and in answers, not in the list.
+    pub modified: String,
     /// "312 KB" or "1.4 MB": the size stored in the index.
     pub size: String,
     pub confidence: Confidence,
@@ -61,20 +61,20 @@ pub fn make_row(
         .map(|parent| short_folder(parent, home))
         .unwrap_or_default();
 
-    let (doc_type, key_date, confidence) = match classification {
+    let (doc_type, confidence) = match classification {
         Some(c) => (
             type_label(c.fields.doc_type),
-            key_date(&c.fields).unwrap_or_else(|| "—".to_string()),
             confidence_of(c.fields.confidence),
         ),
-        None => ("—".to_string(), "—".to_string(), Confidence::Unclassified),
+        None => ("—".to_string(), Confidence::Unclassified),
     };
+    let modified = date_label(DateTime::<Local>::from(file.mtime).date_naive());
 
     let search_text = format!("{name}\n{doc_type}\n{folder}").to_lowercase();
     Row {
         name,
         doc_type,
-        key_date,
+        modified,
         size: size_label(file.size),
         confidence,
         folder,
@@ -88,30 +88,13 @@ fn type_label(doc_type: DocType) -> String {
     doc_type.as_str().replace('_', " ")
 }
 
-/// The one date worth a column (spec §6: issue/expiry/period). For identity documents
-/// that is when they expire; for statements and payslips the end of the period they
-/// cover; otherwise the issue date. Falls back to whichever date the document has.
-pub fn key_date(fields: &DocumentFields) -> Option<String> {
-    let expires = matches!(
-        fields.doc_type,
-        DocType::Passport | DocType::DrivingLicence | DocType::Evisa | DocType::Brp
-    );
-    let preferred = if expires {
-        [fields.expiry_date, fields.issue_date, fields.period_end]
-    } else {
-        [fields.period_end, fields.issue_date, fields.expiry_date]
-    };
-    preferred.into_iter().flatten().next().map(date_label)
-}
-
 /// "Dec 15, 2025": easier to read at a glance than 2025-12-15.
 pub fn date_label(date: NaiveDate) -> String {
     date.format("%b %-d, %Y").to_string()
 }
 
-/// "312 KB", "1.4 MB", "2.0 GB". Uses 1000 per step, as Finder does, so the numbers match
-/// what the user sees there. KB is a whole number (a decimal adds nothing at that size);
-/// MB and GB keep one decimal place. A non-empty file never shows as "0 KB".
+/// "312 KB", "1.4 MB": 1000 per step like Finder, so sizes match what the user sees there.
+/// KB is whole; a non-empty file never shows "0 KB".
 pub fn size_label(bytes: u64) -> String {
     const KB: f64 = 1000.0;
     const MB: f64 = 1000.0 * KB;
@@ -220,6 +203,8 @@ mod tests {
         }
     }
 
+    use aidm_core::types::DocumentFields;
+
     fn fields(doc_type: DocType, confidence: f64) -> DocumentFields {
         DocumentFields {
             doc_type,
@@ -253,19 +238,28 @@ mod tests {
         assert_eq!(row.name, "scan.pdf");
         assert_eq!(row.folder, "/Users/alex/Docs");
         assert_eq!(row.doc_type, "—");
-        assert_eq!(row.key_date, "—");
         assert_eq!(row.size, "312 KB");
         assert_eq!(row.confidence, Confidence::Unclassified);
     }
 
     #[test]
-    fn classified_file_shows_type_date_and_confidence() {
+    fn classified_file_shows_type_and_confidence() {
         let mut f = fields(DocType::BankStatement, 0.9);
         f.period_end = date("2026-10-31");
         let row = make_row(&file("/d/statement.pdf"), Some(&classified(f)), None);
         assert_eq!(row.doc_type, "bank statement");
-        assert_eq!(row.key_date, "Oct 31, 2026");
         assert_eq!(row.confidence, Confidence::High);
+    }
+
+    #[test]
+    fn the_date_column_is_the_files_last_modified_day_not_the_documents_date() {
+        let mut f = fields(DocType::Passport, 0.9);
+        f.expiry_date = date("2030-01-01");
+        let mut changed = file("/d/passport.pdf");
+        // Midday UTC, so the local day is the same in every time zone the tests run in.
+        changed.mtime = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_765_800_000);
+        let row = make_row(&changed, Some(&classified(f)), None);
+        assert_eq!(row.modified, "Dec 15, 2025");
     }
 
     #[test]
@@ -278,23 +272,6 @@ mod tests {
         // Only a whole-folder prefix counts: /Users/alexandra is not under /Users/alex.
         let row = make_row(&file("/Users/alexandra/a.pdf"), None, Some(home));
         assert_eq!(row.folder, "/Users/alexandra");
-    }
-
-    #[test]
-    fn identity_documents_show_the_expiry_date() {
-        let mut f = fields(DocType::Passport, 0.9);
-        f.issue_date = date("2020-01-01");
-        f.expiry_date = date("2030-01-01");
-        assert_eq!(key_date(&f).as_deref(), Some("Jan 1, 2030"));
-    }
-
-    #[test]
-    fn statements_show_the_period_end_then_the_issue_date() {
-        let mut f = fields(DocType::Payslip, 0.9);
-        f.issue_date = date("2026-11-28");
-        assert_eq!(key_date(&f).as_deref(), Some("Nov 28, 2026"));
-        f.period_end = date("2026-11-30");
-        assert_eq!(key_date(&f).as_deref(), Some("Nov 30, 2026"));
     }
 
     #[test]
@@ -315,11 +292,6 @@ mod tests {
         assert_eq!(size_label(1_400_000), "1.4 MB");
         assert_eq!(size_label(999_990_000), "1.0 GB");
         assert_eq!(size_label(2_345_000_000), "2.3 GB");
-    }
-
-    #[test]
-    fn a_document_with_no_dates_has_no_key_date() {
-        assert_eq!(key_date(&fields(DocType::Passport, 0.9)), None);
     }
 
     #[test]

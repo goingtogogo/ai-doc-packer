@@ -61,6 +61,9 @@ sequenceDiagram
     Note over App: If the model fails, the CLI falls back<br/>to the rules-only picker
 ```
 
+Every model call goes through [rig](https://github.com/0xPlaygrounds/rig), an open-source
+Rust library for talking to AI models. The planner's turn loop is still our own code.
+
 The model never sees the owner name from your settings. It only sees the names printed
 on your documents.
 
@@ -92,7 +95,10 @@ flowchart TD
 
 Every model reply can be **recorded** once (`--record`) and **replayed** later
 (`--replay`) for free. CI and the evals only use replays, so tests never call a paid
-model. The recordings are in `evals/cassettes/v1`.
+model. The recordings are in `evals/cassettes/v1`. They sit below rig, at the HTTP level,
+so a replay runs the same code as a live call. A recording folder can hold a
+`defaults.toml` with the date and owner it was recorded with; a replay that is given
+neither uses those.
 
 ## The parts of the code
 
@@ -105,6 +111,7 @@ flowchart LR
     prompts[prompts/<br/>model instructions] --> core
 ```
 
-- **core** does everything. The CLI and the app are thin layers on top.
+- **core** does everything. The CLI and the app are thin layers on top. Model calls go
+  through core's `Provider` (live, mock, record or replay), which is built on rig.
 - **Packs are data.** A new pack is a new YAML file, with no code change.
 - **Prompts are files with a version**, so you can see when a prompt changed.

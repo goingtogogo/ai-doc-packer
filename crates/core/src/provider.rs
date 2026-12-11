@@ -1,11 +1,7 @@
-//! Model providers (spec §7 "Providers", ADR 0003): the plain types every model call uses,
-//! the `LlmProvider` trait, and the error kinds traced in spec §9.
-//!
-//! The trait is blocking on purpose: core has no async. The HTTP provider (`openai.rs`)
-//! uses an async client inside its own module, but callers only ever see `chat()`.
+//! Model calls (spec §7, ADR 0007). `Provider::chat` blocks on purpose: core has no async,
+//! so each rig call runs on a small runtime of its own.
 
 use std::fmt;
-use std::ops::ControlFlow;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -13,16 +9,21 @@ use serde_json::{Map, Value};
 use crate::types::DocType;
 
 pub mod cassette;
+mod client;
 pub mod config;
 pub mod key;
 pub mod mock;
-pub mod openai;
+#[cfg(test)]
+pub(crate) mod old_wire;
+mod transport;
 
-pub use cassette::{CassetteError, CassetteKey, RecordingProvider, ReplayProvider};
+pub use cassette::{CassetteError, CassetteKey, RecordingProvider, ReplayDefaults, ReplayProvider};
+pub use client::{AfterReply, BeforeSend, ErrorProbe, Provider};
+pub(crate) use client::{chat_response, map_error};
 pub use config::{ConfigError, ModelRole, ProviderConfig, RoleConfig};
 pub use key::{ApiKey, KeyError, KeySource, KeychainKeySource};
 pub use mock::{MockProvider, MockStep};
-pub use openai::OpenAiProvider;
+pub(crate) use transport::CallTag;
 
 /// Who wrote a message, in OpenAI chat terms.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,10 +59,8 @@ pub struct ToolCall {
     /// returns 400 (spec §7.4).
     pub id: String,
     pub name: String,
-    /// The arguments as the JSON string the model wrote. Kept as text because the model
-    /// may write invalid JSON, and the planner decides what to do about that. Every
-    /// provider's `chat()` passes valid JSON through `normalise_tool_arguments` first, so
-    /// `doc_type` values arrive in their snake_case form.
+    /// The arguments as the JSON text the model wrote. `Provider::chat` passes them through
+    /// `normalise_tool_arguments` first, so `doc_type` values arrive in their snake_case form.
     pub arguments: String,
 }
 
@@ -162,7 +161,7 @@ pub struct JsonSchema {
 /// Everything needed for one model call.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ChatRequest {
-    /// Full model id, for example `MiniMaxAI/MiniMax-M3.1-Flash`.
+    /// Full model id, for example `MiniMaxAI/MiniMax-M3`.
     pub model: String,
     pub messages: Vec<Message>,
     /// Each role sets its own budget (spec §7): thinking models need room or they stop
@@ -179,15 +178,12 @@ pub struct ChatRequest {
     /// means the provider's default. The mock provider ignores it.
     #[serde(default)]
     pub timeout_secs: Option<u64>,
-    /// The version id of the prompt file this request was built from (spec §7
-    /// "Providers"), for example `classify-v1`. Never sent to the server: it is part of
-    /// the cassette key (spec §10) and goes into the trace record (spec §9).
+    /// The prompt file's version id, e.g. `classify-v1`. Never sent: it goes into the
+    /// cassette key (spec §10) and the trace (spec §9).
     #[serde(default)]
     pub prompt_version: Option<String>,
-    /// Splits cassettes for requests that are identical but belong to different runs, for
-    /// example the planner's first turn for two owners of the same pack (the owner name
-    /// is never sent). Never sent to the server: it is only part of the cassette key
-    /// (spec §10). `None` leaves the key as it was before scopes existed.
+    /// Splits cassettes of identical requests from different runs (e.g. two owners of one
+    /// pack). Never sent; `None` keeps the key as it was before scopes.
     #[serde(default)]
     pub cassette_scope: Option<String>,
 }
@@ -217,9 +213,8 @@ pub enum FinishReason {
     /// Cut off at `max_tokens`. Traced as `error_kind = length` (spec §7.3, §9).
     Length,
     ToolCalls,
-    /// Anything else a server sends (for example `content_filter`), kept for the trace.
-    /// `untagged` so it reads and writes as the plain string the server sent, not as
-    /// `{"other": "content_filter"}`.
+    /// Any other value, e.g. `content_filter`. `untagged` so it reads and writes as the plain
+    /// string the server sent.
     #[serde(untagged)]
     Other(String),
 }
@@ -229,9 +224,8 @@ pub enum FinishReason {
 pub struct Usage {
     pub input_tokens: u32,
     pub output_tokens: u32,
-    /// True when the counts are our own guess, not the provider's: a stopped stream ends
-    /// before the server sends usage, and some servers never send it. The trace copies
-    /// this flag so dashboards can tell guessed cost from billed cost.
+    /// Our own guess, not the provider's (a stopped stream ends before usage arrives), so
+    /// dashboards can tell guessed cost from billed cost.
     #[serde(default)]
     pub estimated: bool,
 }
@@ -260,29 +254,20 @@ pub struct ChatResponse {
 pub enum ProviderError {
     #[error("the model did not answer in time")]
     Timeout,
-    /// Any non-2xx HTTP status. `message` is the server's error text, and a server may
-    /// quote the request in it, so it can hold document text. It must never be stored in a
-    /// trace row or logged: traces keep only `error_kind` and `status` (spec §9).
+    /// Any non-2xx status. A server may quote the request in `message`, so it must never be
+    /// logged or stored: traces keep only `error_kind` and `status` (spec §9).
     #[error("HTTP {status}: {message}")]
     Http { status: u16, message: String },
-    /// No usable HTTP answer: DNS or connection failure, a stream that broke off, or a
-    /// body that is not the API's response format. Kept apart from `Http` so Wi-Fi off
-    /// is not traced as a server or request fault.
+    /// No usable HTTP answer (DNS, a broken stream, an unreadable body). Apart from `Http` so
+    /// Wi-Fi off is not traced as a server fault.
     #[error("network error: {0}")]
     Network(String),
-    /// `on_token` returned `ControlFlow::Break`: the user stopped the reply. Carries what
-    /// the call used up to that point, because those tokens are still billed and the
-    /// trace records them. Never retried and never sent down the fallback chain: the user
-    /// asked to stop (spec §7).
-    ///
-    /// A stopped stream ends before the server sends its usage, so `usage` is usually an
-    /// estimate (`usage.estimated` is true): about four characters per token for the text
-    /// sent and received, plus a fixed guess per image.
+    /// The user stopped the reply. Carries the (usually estimated) usage so far, since those
+    /// tokens are billed. Never retried or sent down the fallback chain.
     #[error("cancelled by the user")]
     Cancelled { usage: Usage, latency_ms: u64 },
-    /// Replay found no usable cassette for the request (spec §10). Its own kind so a
-    /// replay run never shows a made-up HTTP error in traces. `cassette` is the key hash
-    /// (the file name without `.json`), never a path; `reason` says what was wrong.
+    /// Replay found no usable cassette (spec §10). Its own kind so replay never shows a made-up
+    /// HTTP error. `cassette` is the key hash, never a path.
     #[error("replay: {reason} for cassette {cassette}")]
     ReplayMiss { cassette: String, reason: String },
 }
@@ -344,19 +329,8 @@ impl fmt::Display for ErrorKind {
     }
 }
 
-/// Labels a call's outcome for its trace record.
-///
-/// `expects_json` is true when the caller asked for structured output: only then can a
-/// reply be `invalid_json`. A reply cut off at `max_tokens` is `length` even if its text
-/// is broken JSON, so budget problems show up as budget problems (spec §7.3).
-///
-/// This only checks that the text parses as JSON. A reply that is JSON but does not fit
-/// the caller's type or schema (for example `{"foo": 1}` to a classify request) comes
-/// back `ok` here: the caller must label the call `invalid_json` itself when its own
-/// serde or schema check fails.
-///
-/// A call the user stopped is `cancelled`, its own label, so dashboards can leave it out
-/// of error rates.
+/// Labels a call's outcome for its trace. Only parse errors count as `invalid_json`: a
+/// caller whose schema check fails labels that itself. A cut-off reply is `length`.
 pub fn error_kind(outcome: &Result<ChatResponse, ProviderError>, expects_json: bool) -> ErrorKind {
     match outcome {
         Err(ProviderError::Timeout) => ErrorKind::Timeout,
@@ -377,13 +351,8 @@ pub fn error_kind(outcome: &Result<ChatResponse, ProviderError>, expects_json: b
     }
 }
 
-/// `value` with object keys sorted at every depth. Use it for any JSON that is turned into
-/// text for a model request (a prompt, a tool answer): that text is part of the cassette
-/// key. serde_json keeps insertion order instead when some crate in the build turns on its
-/// `preserve_order` feature, and the app's UI crates do, while the CLI's build does not.
-/// Without this, the app sent the same plan request as the CLI with its keys in another
-/// order, and missed every recorded plan reply. Sorted output is what the CLI's build
-/// always wrote, so the recorded cassettes still match.
+/// `value` with keys sorted at every depth, for JSON sent to a model: serde_json's
+/// `preserve_order` (on in the app's build) would change the cassette key.
 pub fn sorted_json(value: &Value) -> Value {
     match value {
         Value::Object(map) => {
@@ -402,14 +371,8 @@ pub fn sorted_json(value: &Value) -> Value {
     }
 }
 
-/// Rewrites `doc_type` and `doc_types` values in a tool call's arguments to their
-/// snake_case names, ignoring case, spaces and hyphens: `"P60"` and `"Bank Statement"`
-/// become `"p60"` and `"bank_statement"`. Models write the enum loosely, and the rules
-/// match names exactly.
-///
-/// Keys are found at any depth, so the items inside `propose_plan` are covered too.
-/// Invalid JSON and values that match no type come back unchanged: the planner decides
-/// what to do with those. When nothing changes, the model's text is returned as-is.
+/// Rewrites `doc_type(s)` values at any depth to snake_case (`"Bank Statement"` →
+/// `"bank_statement"`): models write them loosely, rules match exactly.
 pub fn normalise_tool_arguments(arguments: &str) -> String {
     let Ok(mut value) = serde_json::from_str::<Value>(arguments) else {
         return arguments.to_string();
@@ -471,306 +434,5 @@ fn loose_doc_type(name: &str) -> Option<DocType> {
     DocType::from_name(&name)
 }
 
-/// Hands a finished reply to `on_token` word by word (each piece keeps its trailing
-/// space), then returns it. Providers that already hold the whole reply (the mock, cassette
-/// replay) use it, so callers exercise the same token path a real streaming provider drives.
-///
-/// If `on_token` asks to stop, returns `Cancelled`: the prompt was read in full, and output
-/// stops at the pieces sent so far (one piece counts as one token here). Marked as
-/// estimated, like a real stopped stream.
-pub(crate) fn play_back(
-    response: ChatResponse,
-    on_token: &mut dyn FnMut(&str) -> ControlFlow<()>,
-) -> Result<ChatResponse, ProviderError> {
-    for (sent, piece) in response.content.split_inclusive(' ').enumerate() {
-        if on_token(piece).is_break() {
-            return Err(ProviderError::Cancelled {
-                usage: Usage {
-                    input_tokens: response.usage.input_tokens,
-                    output_tokens: sent as u32 + 1,
-                    estimated: true,
-                },
-                latency_ms: response.latency_ms,
-            });
-        }
-    }
-    Ok(response)
-}
-
-/// A model provider. Blocking: call it from a background thread when the UI must stay
-/// responsive. `Send + Sync` so one provider can be shared with that thread.
-pub trait LlmProvider: Send + Sync {
-    /// The provider's name for traces, for example `mock` or `nebius`.
-    fn name(&self) -> &str;
-
-    /// Sends one request and waits for the full reply. This is what callers use.
-    ///
-    /// `on_token` is called with each piece of text as it arrives, so the agent panel can
-    /// stream it (spec §6). Pass `&mut |_| ControlFlow::Continue(())` when you don't need
-    /// it. It is a `dyn` callback rather than a generic so the trait can be used as
-    /// `Box<dyn LlmProvider>`.
-    ///
-    /// A streaming provider also calls it with an empty string for each piece that has
-    /// no text (for example a piece of a tool call), so the stop button works while the
-    /// model is writing tool calls. Appending `""` to the panel changes nothing.
-    ///
-    /// Returning `ControlFlow::Break(())` stops the reply (the stop button): the provider
-    /// sends no more tokens and returns `Err(ProviderError::Cancelled)` with the usage and
-    /// latency so far.
-    ///
-    /// A call can fail after some tokens were already streamed (for example the
-    /// connection drops). Then `chat()` returns the error and the UI drops the partial
-    /// message it was showing: only an `Ok` reply is complete.
-    ///
-    /// Every provider's reply goes through the same shared steps here, after `send`:
-    /// tool call arguments are normalised (`normalise_tool_arguments`). Providers
-    /// implement `send` and leave this method alone.
-    fn chat(
-        &self,
-        request: &ChatRequest,
-        on_token: &mut dyn FnMut(&str) -> ControlFlow<()>,
-    ) -> Result<ChatResponse, ProviderError> {
-        let mut response = self.send(request, on_token)?;
-        for call in &mut response.tool_calls {
-            call.arguments = normalise_tool_arguments(&call.arguments);
-        }
-        Ok(response)
-    }
-
-    /// The provider's own work: makes the call and returns the reply as received. Callers
-    /// use `chat`, which adds the shared steps. Same contract as `chat`.
-    fn send(
-        &self,
-        request: &ChatRequest,
-        on_token: &mut dyn FnMut(&str) -> ControlFlow<()>,
-    ) -> Result<ChatResponse, ProviderError>;
-}
-
-/// Which provider to use, as named in config or on the command line.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProviderKind {
-    /// Scripted replies, no network. What tests and CI use.
-    Mock,
-    // The OpenAI-compatible HTTP provider is added in its own issue.
-}
-
-impl ProviderKind {
-    /// Every kind, used to list valid names in error messages.
-    pub const ALL: [ProviderKind; 1] = [ProviderKind::Mock];
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            ProviderKind::Mock => "mock",
-        }
-    }
-
-    /// Looks up a provider by the name used in config or `--provider`.
-    pub fn from_name(name: &str) -> Result<ProviderKind, UnknownProvider> {
-        ProviderKind::ALL
-            .into_iter()
-            .find(|kind| kind.as_str() == name)
-            .ok_or_else(|| UnknownProvider(name.to_string()))
-    }
-}
-
-/// A provider name that is not one of `ProviderKind::ALL`.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("unknown provider '{0}' (valid: {valid})", valid = valid_provider_names())]
-pub struct UnknownProvider(pub String);
-
-fn valid_provider_names() -> String {
-    let names: Vec<&str> = ProviderKind::ALL.iter().map(|kind| kind.as_str()).collect();
-    names.join(", ")
-}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn reply(content: &str, finish_reason: FinishReason) -> Result<ChatResponse, ProviderError> {
-        Ok(ChatResponse {
-            content: content.to_string(),
-            tool_calls: Vec::new(),
-            usage: Usage::default(),
-            finish_reason,
-            latency_ms: 0,
-            ttft_ms: None,
-        })
-    }
-
-    #[test]
-    fn error_kind_serializes_to_the_trace_names_in_spec_section_9() {
-        let all = [
-            (ErrorKind::Ok, "ok"),
-            (ErrorKind::Timeout, "timeout"),
-            (ErrorKind::InvalidJson, "invalid_json"),
-            (ErrorKind::Length, "length"),
-            (ErrorKind::Http4xx, "http_4xx"),
-            (ErrorKind::Http5xx, "http_5xx"),
-            (ErrorKind::Network, "network"),
-            (ErrorKind::Cancelled, "cancelled"),
-            (ErrorKind::ReplayMiss, "replay_miss"),
-        ];
-        for (kind, name) in all {
-            assert_eq!(serde_json::to_string(&kind).unwrap(), format!("\"{name}\""));
-            assert_eq!(kind.as_str(), name);
-            assert_eq!(kind.to_string(), name);
-            let back: ErrorKind = serde_json::from_str(&format!("\"{name}\"")).unwrap();
-            assert_eq!(back, kind);
-            assert_eq!(ErrorKind::from_name(name), Some(kind));
-        }
-        assert_eq!(ErrorKind::from_name("no_such_kind"), None);
-    }
-
-    #[test]
-    fn error_kind_labels_failed_calls() {
-        assert_eq!(
-            error_kind(&Err(ProviderError::Timeout), true),
-            ErrorKind::Timeout
-        );
-        let http = |status| {
-            Err(ProviderError::Http {
-                status,
-                message: "x".into(),
-            })
-        };
-        assert_eq!(error_kind(&http(400), true), ErrorKind::Http4xx);
-        assert_eq!(error_kind(&http(429), false), ErrorKind::Http4xx);
-        assert_eq!(error_kind(&http(500), true), ErrorKind::Http5xx);
-        assert_eq!(error_kind(&http(503), false), ErrorKind::Http5xx);
-        let offline = Err(ProviderError::Network("connection refused".into()));
-        assert_eq!(error_kind(&offline, true), ErrorKind::Network);
-        let stopped = Err(ProviderError::Cancelled {
-            usage: Usage::default(),
-            latency_ms: 0,
-        });
-        assert_eq!(error_kind(&stopped, true), ErrorKind::Cancelled);
-        let miss = Err(ProviderError::ReplayMiss {
-            cassette: "abc".into(),
-            reason: "no cassette".into(),
-        });
-        assert_eq!(error_kind(&miss, true), ErrorKind::ReplayMiss);
-    }
-
-    #[test]
-    fn error_kind_labels_replies() {
-        assert_eq!(
-            error_kind(&reply(r#"{"a":1}"#, FinishReason::Stop), true),
-            ErrorKind::Ok
-        );
-        assert_eq!(
-            error_kind(&reply("not json", FinishReason::Stop), true),
-            ErrorKind::InvalidJson
-        );
-        // Plain text is fine when no JSON was asked for.
-        assert_eq!(
-            error_kind(&reply("not json", FinishReason::Stop), false),
-            ErrorKind::Ok
-        );
-    }
-
-    #[test]
-    fn json_that_does_not_fit_the_schema_is_still_ok_here() {
-        // Documented limit: callers label this invalid_json after their own parse fails.
-        assert_eq!(
-            error_kind(&reply(r#"{"foo": 1}"#, FinishReason::Stop), true),
-            ErrorKind::Ok
-        );
-    }
-
-    #[test]
-    fn finish_reason_round_trips_as_a_plain_string() {
-        let other: FinishReason = serde_json::from_str("\"content_filter\"").unwrap();
-        assert_eq!(other, FinishReason::Other("content_filter".into()));
-        assert_eq!(serde_json::to_string(&other).unwrap(), "\"content_filter\"");
-        // Known names still map to their own variants, not to `Other`.
-        let length: FinishReason = serde_json::from_str("\"length\"").unwrap();
-        assert_eq!(length, FinishReason::Length);
-        assert_eq!(serde_json::to_string(&length).unwrap(), "\"length\"");
-    }
-
-    #[test]
-    fn cut_off_reply_is_length_not_invalid_json() {
-        let cut = reply(r#"{"doc_type": "p6"#, FinishReason::Length);
-        assert_eq!(error_kind(&cut, true), ErrorKind::Length);
-    }
-
-    #[test]
-    fn provider_kind_is_selected_by_name() {
-        assert_eq!(ProviderKind::from_name("mock"), Ok(ProviderKind::Mock));
-        let err = ProviderKind::from_name("openai").unwrap_err();
-        assert_eq!(err.to_string(), "unknown provider 'openai' (valid: mock)");
-    }
-
-    #[test]
-    fn tool_result_message_carries_the_call_id() {
-        let msg = Message::tool_result("call_1", "[]");
-        assert_eq!(msg.role, Role::Tool);
-        assert_eq!(msg.tool_call_id.as_deref(), Some("call_1"));
-    }
-
-    #[test]
-    fn assistant_turn_with_only_tool_calls_has_no_text_part() {
-        let call = ToolCall {
-            id: "call_1".into(),
-            name: "search_index".into(),
-            arguments: "{}".into(),
-        };
-        let msg = Message::assistant("", vec![call]);
-        assert!(msg.content.is_empty());
-        assert_eq!(msg.tool_calls.len(), 1);
-    }
-
-    fn same_json(a: &str, b: &str) -> bool {
-        serde_json::from_str::<Value>(a).unwrap() == serde_json::from_str::<Value>(b).unwrap()
-    }
-
-    #[test]
-    fn doc_type_arguments_are_normalised_ignoring_case() {
-        let fixed = normalise_tool_arguments(
-            r#"{"doc_types": ["P60", "Bank Statement", "council-tax-bill"], "text": "P60"}"#,
-        );
-        // Only doc type values change: other strings that happen to name a type stay.
-        assert!(same_json(
-            &fixed,
-            r#"{"doc_types": ["p60", "bank_statement", "council_tax_bill"], "text": "P60"}"#,
-        ));
-    }
-
-    #[test]
-    fn doc_types_inside_nested_items_are_normalised() {
-        let fixed = normalise_tool_arguments(
-            r#"{"items": [{"doc_type": " PASSPORT ", "id": 1}, {"doc_type": "Payslip"}]}"#,
-        );
-        assert!(same_json(
-            &fixed,
-            r#"{"items": [{"doc_type": "passport", "id": 1}, {"doc_type": "payslip"}]}"#,
-        ));
-    }
-
-    #[test]
-    fn arguments_that_need_no_change_are_returned_as_written() {
-        // Key order and spacing kept: re-serialising would sort the keys.
-        let clean = r#"{"text": "x",  "doc_type": "p60"}"#;
-        assert_eq!(normalise_tool_arguments(clean), clean);
-        let unknown = r#"{"doc_type": "Mortgage Offer"}"#;
-        assert_eq!(normalise_tool_arguments(unknown), unknown);
-        let broken = r#"{"doc_type": "P60""#;
-        assert_eq!(normalise_tool_arguments(broken), broken);
-    }
-
-    #[test]
-    fn usage_from_older_json_is_not_estimated() {
-        let usage: Usage =
-            serde_json::from_str(r#"{"input_tokens": 1, "output_tokens": 2}"#).unwrap();
-        assert!(!usage.estimated);
-    }
-
-    #[test]
-    fn user_with_image_has_text_then_image() {
-        let msg = Message::user_with_image("Transcribe this.", "image/jpeg", "AAAA");
-        assert_eq!(msg.content.len(), 2);
-        assert!(matches!(msg.content[0], ContentPart::Text { .. }));
-        assert!(matches!(msg.content[1], ContentPart::Image { .. }));
-    }
-}
+mod tests;

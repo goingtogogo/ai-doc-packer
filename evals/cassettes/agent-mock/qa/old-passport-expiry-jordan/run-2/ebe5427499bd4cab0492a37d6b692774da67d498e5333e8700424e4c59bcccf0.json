@@ -1,0 +1,78 @@
+{
+  "model": "mock-model",
+  "prompt_version": "agent-v1",
+  "input_hash": "b2edc3d8ada73db7b72ea33332d3a0ffaa9bb99be0c2dbd3162388df8e6c2c3f",
+  "scope": "64887caf5e2ba1a6ddd53248a6a1f92fbb3c7db1365c71ba7ddba6c6295f3f14",
+  "events": [
+    {
+      "choices": [
+        {
+          "delta": {
+            "role": "assistant"
+          },
+          "finish_reason": null,
+          "index": 0
+        }
+      ],
+      "created": 0,
+      "id": "mock",
+      "model": "mock",
+      "object": "chat.completion.chunk"
+    },
+    {
+      "choices": [
+        {
+          "delta": {
+            "content": "2022-05-31 "
+          },
+          "finish_reason": null,
+          "index": 0
+        }
+      ],
+      "created": 0,
+      "id": "mock",
+      "model": "mock",
+      "object": "chat.completion.chunk"
+    },
+    {
+      "choices": [
+        {
+          "delta": {
+            "content": "[d12]"
+          },
+          "finish_reason": null,
+          "index": 0
+        }
+      ],
+      "created": 0,
+      "id": "mock",
+      "model": "mock",
+      "object": "chat.completion.chunk"
+    },
+    {
+      "choices": [
+        {
+          "delta": {},
+          "finish_reason": "stop",
+          "index": 0
+        }
+      ],
+      "created": 0,
+      "id": "mock",
+      "model": "mock",
+      "object": "chat.completion.chunk"
+    },
+    {
+      "choices": [],
+      "created": 0,
+      "id": "mock",
+      "model": "mock",
+      "object": "chat.completion.chunk",
+      "usage": {
+        "completion_tokens": 60,
+        "prompt_tokens": 900,
+        "total_tokens": 960
+      }
+    }
+  ]
+}

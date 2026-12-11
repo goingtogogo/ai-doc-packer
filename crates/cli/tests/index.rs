@@ -1,6 +1,5 @@
-//! Integration tests for `aidm index`. They pin the `--json` contract (docs/cli.md) that
-//! the eval harness depends on. Every test uses synthetic files in a temp folder and an
-//! explicit `--db`, so nothing outside the temp folder is read or written.
+//! `aidm index` tests: they pin the `--json` contract, on synthetic files in a temp folder
+//! with an explicit `--db`.
 
 use std::fs;
 use std::path::{Path, PathBuf};

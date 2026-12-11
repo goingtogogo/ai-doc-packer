@@ -1,8 +1,5 @@
-//! Classify a document into a `DocType` with extracted fields (spec §7.3).
-//!
-//! `chain.rs` asks the model for structured output and walks the fallback chain of
-//! spec §7; `heuristic.rs` is its last hop (`fallback_level` 3) and the no-LLM eval
-//! baseline.
+//! Classify a document into a `DocType` with fields (spec §7.3): `chain.rs` asks the
+//! model; `heuristic.rs` is the last hop and the no-LLM eval baseline.
 
 pub mod chain;
 pub mod heuristic;

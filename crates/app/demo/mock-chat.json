@@ -1,0 +1,165 @@
+[
+ {
+  "kind": "reply",
+  "content": "{\"doc_type\": \"evisa\", \"confidence\": 0.95, \"person_name\": \"Jordan Fixture\", \"issue_date\": null, \"expiry_date\": \"2028-01-31\", \"period_start\": null, \"period_end\": null, \"issuer\": null, \"evidence\": \"synthetic\"}",
+  "tool_calls": [],
+  "usage": {
+   "input_tokens": 900,
+   "output_tokens": 60,
+   "estimated": false
+  },
+  "finish_reason": "stop",
+  "latency_ms": 640,
+  "ttft_ms": 210
+ },
+ {
+  "kind": "reply",
+  "content": "{\"doc_type\": \"p60\", \"confidence\": 0.95, \"person_name\": \"Jordan Fixture\", \"issue_date\": \"2026-05-20\", \"expiry_date\": null, \"period_start\": \"2025-04-06\", \"period_end\": \"2026-04-05\", \"issuer\": null, \"evidence\": \"synthetic\"}",
+  "tool_calls": [],
+  "usage": {
+   "input_tokens": 900,
+   "output_tokens": 60,
+   "estimated": false
+  },
+  "finish_reason": "stop",
+  "latency_ms": 640,
+  "ttft_ms": 210
+ },
+ {
+  "kind": "reply",
+  "content": "{\"doc_type\": \"passport\", \"confidence\": 0.95, \"person_name\": \"Jordan Fixture\", \"issue_date\": \"2021-05-01\", \"expiry_date\": \"2031-05-01\", \"period_start\": null, \"period_end\": null, \"issuer\": null, \"evidence\": \"synthetic\"}",
+  "tool_calls": [],
+  "usage": {
+   "input_tokens": 900,
+   "output_tokens": 60,
+   "estimated": false
+  },
+  "finish_reason": "stop",
+  "latency_ms": 640,
+  "ttft_ms": 210
+ },
+ {
+  "kind": "reply",
+  "content": "",
+  "tool_calls": [
+   {
+    "id": "c0",
+    "name": "search_documents",
+    "arguments": "{\"doc_types\": [\"passport\"]}"
+   }
+  ],
+  "usage": {
+   "input_tokens": 900,
+   "output_tokens": 60,
+   "estimated": false
+  },
+  "finish_reason": "tool_calls",
+  "latency_ms": 640,
+  "ttft_ms": 210
+ },
+ {
+  "kind": "reply",
+  "content": "Your passport [d3] expires on **1 May 2031**, so it is valid on your as-of date.",
+  "tool_calls": [],
+  "usage": {
+   "input_tokens": 900,
+   "output_tokens": 60,
+   "estimated": false
+  },
+  "finish_reason": "stop",
+  "latency_ms": 640,
+  "ttft_ms": 210
+ },
+ {
+  "kind": "reply",
+  "content": "",
+  "tool_calls": [
+   {
+    "id": "c0",
+    "name": "search_documents",
+    "arguments": "{\"doc_types\": [\"passport\", \"evisa\"]}"
+   }
+  ],
+  "usage": {
+   "input_tokens": 900,
+   "output_tokens": 60,
+   "estimated": false
+  },
+  "finish_reason": "tool_calls",
+  "latency_ms": 640,
+  "ttft_ms": 210
+ },
+ {
+  "kind": "reply",
+  "content": "",
+  "tool_calls": [
+   {
+    "id": "c0",
+    "name": "check_pack",
+    "arguments": "{\"doc_types\": [\"passport\", \"evisa\"]}"
+   }
+  ],
+  "usage": {
+   "input_tokens": 900,
+   "output_tokens": 60,
+   "estimated": false
+  },
+  "finish_reason": "tool_calls",
+  "latency_ms": 640,
+  "ttft_ms": 210
+ },
+ {
+  "kind": "reply",
+  "content": "",
+  "tool_calls": [
+   {
+    "id": "c0",
+    "name": "propose_pack",
+    "arguments": "{\"doc_types\": [\"passport\", \"evisa\"], \"items\": [{\"requirement_id\": \"passport\", \"doc_ids\": [\"d3\"], \"rationale\": \"Your only passport; valid until 2031.\"}, {\"requirement_id\": \"evisa\", \"doc_ids\": [\"d1\"], \"rationale\": \"Your eVisa status page.\"}]}"
+   }
+  ],
+  "usage": {
+   "input_tokens": 900,
+   "output_tokens": 60,
+   "estimated": false
+  },
+  "finish_reason": "tool_calls",
+  "latency_ms": 640,
+  "ttft_ms": 210
+ },
+ {
+  "kind": "reply",
+  "content": "Here is a pack with your passport [d3] and eVisa [d1]. Click **Apply** to copy them.",
+  "tool_calls": [],
+  "usage": {
+   "input_tokens": 900,
+   "output_tokens": 60,
+   "estimated": false
+  },
+  "finish_reason": "stop",
+  "latency_ms": 640,
+  "ttft_ms": 210
+ },
+ {
+  "kind": "reply",
+  "content": "Looking at your documents.",
+  "tool_calls": [
+   {
+    "id": "c0",
+    "name": "search_documents",
+    "arguments": "{}"
+   }
+  ],
+  "usage": {
+   "input_tokens": 900,
+   "output_tokens": 60,
+   "estimated": false
+  },
+  "finish_reason": "tool_calls",
+  "latency_ms": 640,
+  "ttft_ms": 210
+ },
+ {
+  "kind": "timeout"
+ }
+]

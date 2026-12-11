@@ -1,8 +1,5 @@
-//! Model prices and the cost of one call (spec §9).
-//!
-//! Prices come from `pricing.toml` at the repo root, in $ per token as the provider's
-//! catalogue gives them. The file is built into the binary, so cost works with no setup;
-//! `load` reads another copy for when the catalogue changes before a release.
+//! Model prices and the cost of one call (spec §9). `pricing.toml` is built in, so cost
+//! works with no setup; `load` reads a newer copy.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -119,9 +116,9 @@ mod tests {
     #[test]
     fn the_bundled_list_parses_and_has_both_default_models() {
         let pricing = Pricing::bundled().unwrap();
-        let primary = pricing.price("MiniMaxAI/MiniMax-M3.1-Flash").unwrap();
-        assert!(close(primary.prompt, 0.15 / 1_000_000.0));
-        assert!(close(primary.completion, 0.60 / 1_000_000.0));
+        let primary = pricing.price("MiniMaxAI/MiniMax-M3").unwrap();
+        assert!(close(primary.prompt, 0.30 / 1_000_000.0));
+        assert!(close(primary.completion, 1.20 / 1_000_000.0));
         assert_eq!(primary.image, 0.0);
         assert!(pricing.price("Qwen/Qwen3.8-27B").is_some());
     }

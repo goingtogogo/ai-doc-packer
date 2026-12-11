@@ -1,11 +1,5 @@
-//! A model call's log line must sit inside its step's span, with the step, model and
-//! fallback level on it (spec §9).
-//!
-//! A separate test binary with one test. Tracing caches, once per process, whether each
-//! span or event is wanted. With only one subscriber alive, it asks whatever subscriber
-//! the registering thread has, so a parallel test with no subscriber that reached
-//! `traced_chat` first cached "never", and this test then saw no lines at all.
-//! A per-thread subscriber (`with_default`) did not prevent that; a process of its own does.
+//! A model call's log line sits in its step's span (spec §9). Own binary: tracing caches
+//! per process whether a span is wanted, so another test could hide every line.
 
 use std::io::Write;
 use std::ops::ControlFlow;
@@ -13,7 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use aidm_core::pricing::Pricing;
 use aidm_core::provider::{
-    ChatRequest, ChatResponse, FinishReason, Message, MockProvider, MockStep, Usage,
+    ChatRequest, ChatResponse, FinishReason, Message, MockProvider, MockStep, Provider, Usage,
 };
 use aidm_core::telemetry::{Step, TraceContext, step_span, traced_chat};
 
@@ -54,14 +48,14 @@ fn the_model_call_span_nests_inside_the_step_span() {
         latency_ms: 42,
         ttft_ms: Some(7),
     })]);
-    let request = ChatRequest::new("MiniMaxAI/MiniMax-M3.1-Flash", vec![Message::user("hello")]);
+    let request = ChatRequest::new("MiniMaxAI/MiniMax-M3", vec![Message::user("hello")]);
     let pricing = Pricing::bundled().unwrap();
 
     // Scoped, not global, so nothing outlives the test; safe here as no other test runs.
     tracing::subscriber::with_default(subscriber, || {
         let _step = step_span(&context).entered();
         let _ = traced_chat(
-            &provider,
+            &Provider::mock(&provider),
             &request,
             &mut |_| ControlFlow::Continue(()),
             &context,
@@ -79,9 +73,6 @@ fn the_model_call_span_nests_inside_the_step_span() {
     assert!(step_at < call_at, "{line}");
     assert!(line.contains("step=\"classify\""), "{line}");
     assert!(line.contains("fallback_level=2"), "{line}");
-    assert!(
-        line.contains("model=\"MiniMaxAI/MiniMax-M3.1-Flash\""),
-        "{line}"
-    );
+    assert!(line.contains("model=\"MiniMaxAI/MiniMax-M3\""), "{line}");
     assert_eq!(line.matches("step{").count(), 1, "{line}");
 }

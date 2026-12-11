@@ -1,7 +1,5 @@
-//! `aidm apply <plan-id>` copies a saved plan's files into a folder, and `aidm undo
-//! <operation-id>` removes those copies again. The copying and the safety rules (copy,
-//! never move; never overwrite; undo removes only unchanged copies) live in core's
-//! `apply` module (spec §7.7, ADR 0004). Output contract: `docs/cli.md`.
+//! `aidm apply <plan-id>` and `aidm undo <operation-id>`. The safety rules live in core's
+//! `apply` (ADR 0004). Output contract: `docs/cli.md`.
 
 use std::path::{Path, PathBuf};
 
@@ -11,7 +9,11 @@ use aidm_core::verify::ItemStatus;
 use anyhow::{Context, bail};
 use serde::Serialize;
 
-use crate::pack_cmd::{find_pack, open_index, preferred_paths};
+use aidm_core::packs::{CUSTOM_PACK_ID, Packs};
+use aidm_core::picker::preferred_paths;
+use aidm_core::types::DocType;
+
+use crate::pack_cmd::{find_pack, open_index};
 
 /// Everything `aidm apply` was given on the command line.
 pub struct ApplyArgs {
@@ -69,8 +71,18 @@ pub fn run_apply(args: ApplyArgs) -> anyhow::Result<()> {
     else {
         bail!("no saved plan with id {plan_id}; `aidm pack` prints the id of the plan it saves");
     };
-    // The title and the checklist labels come from the pack, read as `aidm pack` does.
-    let pack = find_pack(&args.packs_dir, &plan.pack_id)?;
+    // The title and the checklist labels come from the pack, read as `aidm pack` does. A
+    // custom pack has a slot per type, named after the type.
+    let pack = if plan.pack_id == CUSTOM_PACK_ID {
+        let types: Vec<DocType> = plan
+            .items
+            .iter()
+            .filter_map(|item| DocType::from_name(&item.requirement_id))
+            .collect();
+        Packs::open(&args.packs_dir)?.custom(&types)?
+    } else {
+        find_pack(&args.packs_dir, &plan.pack_id)?
+    };
 
     let files = db.current_files().context("cannot read the index")?;
     let paths: Vec<(String, String)> = files

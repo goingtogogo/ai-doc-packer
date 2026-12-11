@@ -1,0 +1,4 @@
+# Mock recordings (`npm run eval:record -- --mock`): the plan role names `mock-model`, so
+# these keys never match a real model's and nobody takes them for real replies.
+[plan]
+model = "mock-model"

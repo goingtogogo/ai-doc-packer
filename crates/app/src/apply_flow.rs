@@ -1,11 +1,5 @@
-//! Apply and Undo for the Plan card (spec §6, §7.7): copy a saved plan's files into a
-//! folder the user picks, and take those copies away again. Every safety rule (copy,
-//! never move; never overwrite; undo removes only unchanged copies and never the last
-//! copy of a document) lives in core's `apply` module (ADR 0004); this file only turns a
-//! saved plan into core's input and core's reports into lines for the panel.
-//!
-//! Kept free of GPUI types so it can be unit-tested without opening a window. Both calls
-//! block: run them on a background thread.
+//! Apply and Undo for the Plan card. The safety rules live in core's `apply` (ADR 0004);
+//! no GPUI types here, so it unit-tests without a window. Both calls block.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -80,9 +74,8 @@ pub fn apply_saved_plan(db_path: &Path, plan_id: i64, pack: &Pack, target: &Path
     }
 }
 
-/// Core's input for plan `plan_id`, and how many of its items are not ok. Labels come from
-/// `pack`. Fails, before anything is copied, if a file is gone from the index or changed
-/// since it was indexed: the copy would not be what the rules checked.
+/// Core's input for `plan_id`, and how many items are not ok. Fails before copying if a
+/// file is gone or changed: the copy would not be what the rules checked.
 pub fn build_apply_plan(
     db: &IndexDb,
     plan_id: i64,

@@ -1,7 +1,5 @@
-//! Adding and removing folders: what to index, and what to tell the user afterwards.
-//!
-//! Kept free of GPUI types so it can be unit-tested without opening a window. Every case
-//! ends in a status line, so ⌘O never looks like it did nothing.
+//! Adding and removing folders, and what to tell the user after. Every case ends in a
+//! status line, so ⌘O never looks like it did nothing.
 
 use std::path::{Path, PathBuf};
 

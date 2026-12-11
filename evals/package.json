@@ -5,12 +5,13 @@
   "description": "Eval harness for ai-doc-manager: runs `aidm ... --json` on replay and scores it against the synthetic dataset.",
   "type": "module",
   "engines": {
-    "node": ">=22"
+    "node": ">=22.13"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "tsx --test src/*.test.ts",
     "eval": "tsx src/run.ts",
+    "eval:record": "tsx src/record.ts",
     "eval:upload": "tsx src/upload.ts"
   },
   "devDependencies": {

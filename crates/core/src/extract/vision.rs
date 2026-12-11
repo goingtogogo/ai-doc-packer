@@ -1,6 +1,5 @@
-//! Image transcription by the vision role (spec §7.2), with the prompt file
-//! `prompts/transcribe/v1.md`. The image is sent to the provider, so callers only reach
-//! this for files the user added, and the UI says so (spec §11).
+//! Image transcription by the vision role (`prompts/transcribe/v1.md`). The image goes to
+//! the provider, so only files the user added reach this (spec §11).
 
 use std::ops::ControlFlow;
 
@@ -8,7 +7,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 
 use crate::pricing::Pricing;
-use crate::provider::{FinishReason, LlmProvider, Message, RoleConfig};
+use crate::provider::{FinishReason, Message, Provider, RoleConfig};
 use crate::telemetry::{TraceContext, TraceRecord, traced_chat};
 
 use super::ExtractError;
@@ -20,12 +19,10 @@ pub const TRANSCRIBE_PROMPT: &str = include_str!("../../../../prompts/transcribe
 /// Recorded in every request, trace and cassette key built from `TRANSCRIBE_PROMPT`.
 pub const TRANSCRIBE_PROMPT_VERSION: &str = "transcribe-v1";
 
-/// Sends one image to the vision role and returns its transcription, plus the trace
-/// record of the call for the caller to store (it is returned on failure too).
-///
-/// `mime_type` is the image's type as sent, for example `image/jpeg`.
+/// Sends one image and returns its text plus the call's trace record, which comes back
+/// on failure too.
 pub fn transcribe(
-    provider: &dyn LlmProvider,
+    provider: &Provider,
     vision: &RoleConfig,
     image: &[u8],
     mime_type: &str,

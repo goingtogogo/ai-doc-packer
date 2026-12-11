@@ -149,7 +149,7 @@ partial result. With any other exit `1`, stdout is empty.
       "issuer": "Example Ltd",
       "evidence": "Title 'P60 End of Year Certificate'",
       "fallback_level": 0,
-      "model": "MiniMaxAI/MiniMax-M3.1-Flash",
+      "model": "MiniMaxAI/MiniMax-M3",
       "prompt_version": "classify-v1"
     }
   ],
@@ -184,14 +184,17 @@ that never holds document text.
 `stats`: `classified` and `errors` count the two lists; `fallback_levels` has four
 counts, files answered at level 0, 1, 2 and 3.
 
-## `aidm pack <id> --owner <name> --provider mock|live | --replay <dir> | --no-planner [options] [--json]`
+## `aidm pack <id> | --types <a,b> --owner <name> --provider mock|live | --replay <dir> | --no-planner [options] [--json]`
 
 Chooses files for each requirement of a pack from the classifications stored by the last
 `aidm classify` run, checks them with the deterministic rules (spec §5, §7.5), and saves
 the result as a plan for `aidm apply`.
 
-By default the **planner** chooses (spec §7.4): a model picks documents through tools and
-gives one reason per requirement (`rationale`). The verify step then re-runs every rule
+By default the **chat agent** chooses (spec §7.4): a model picks documents through its
+tools (`search_documents`, `read_document`, `classify_document`, `check_pack`,
+`propose_pack`, `undo_last_apply`; none sees a path or copies a file) in at most 10 turns,
+and gives one reason per requirement (`rationale`). The agent never undoes an apply: if
+it proposes one, stderr says which `aidm undo` command would do it. The verify step then re-runs every rule
 on its choice: the status of each requirement comes from the rules alone, never from the
 model. With `--no-planner` the **rules-only picker** below chooses, and no model is
 called.
@@ -199,26 +202,36 @@ called.
 | Argument | Meaning |
 |---|---|
 | `<id>` | The pack to build, read from `<packs-dir>/<id>.yaml` on every run, so an edited or new pack needs no rebuild (spec §5). Only `a-z`, `0-9` and `-` are accepted. The file's `id:` must equal `<id>`. An unknown id fails with exit `1` and lists the packs in the folder. |
-| `--as-of <date>` | `YYYY-MM-DD`. Default: today (local date). Every rule is checked against this date; the CLI reads the clock once, only to fill the default, and the JSON echoes the date used. Eval cases always pass it. A bad date is exit `2`. |
-| `--packs-dir <dir>` | Folder of pack YAML files. Default: `packs`, relative to the working folder (the repo root). The eval harness passes it. |
-| `--owner <name>` | The owner's name, for `name_matches_owner`. Required. Never sent to the model. |
+| `--types <a,b>` | Instead of `<id>`: a **custom pack** with one slot per document type (comma-separated, e.g. `passport,evisa`), each checked with that type's default rules from `<packs-dir>/types/doc-types.yaml`. Its `pack.id` is `custom`. An unknown type is exit `2`; a type with no default rules (`other`), a repeat, or both `<id>` and `--types` is refused. |
+| `--as-of <date>` | `YYYY-MM-DD`. Default: today (local date), or with `--replay` the `as_of` in the cassette folder's `defaults.toml` when it has one. Every rule is checked against this date; the CLI reads the clock once, only to fill the default, and the JSON echoes the date used. Eval cases always pass it. A bad date is exit `2`. |
+| `--packs-dir <dir>` | Folder of pack YAML files. Default: `packs`, relative to the working folder (the repo root). The eval harness passes it. Named packs also get the default rules of `types/doc-types.yaml` for their types, after their own (a rule the pack already names is not added twice). |
+| `--owner <name>` | The owner's name, for `name_matches_owner`. Required, unless `--replay` is given and the cassette folder's `defaults.toml` has an `[owner]` (then its `name` and `aliases` are used; `--owner-alias` applies only with `--owner`). Never sent to the model. |
 | `--owner-alias <name>` | Another spelling of the owner's name (maiden name, short first name). Repeat for more. |
 | `--db <path>` | Index database file, as for `aidm index`. It must exist, or the command fails with exit `1`. |
 | `--no-planner` | Rules only; call no model. Cannot be combined with the five provider flags below (exit `2`). |
-| `--provider mock\|live`, `--mock-script <path>`, `--record <dir>`, `--replay <dir>`, `--config <path>` | Who answers the planner's model calls, exactly as for `aidm classify` (same rules, same Keychain key, same exit `2` combinations). One of `--provider`, `--replay` or `--no-planner` is required, so a forgotten flag never starts paid calls. A `--mock-script` holds the planner's turns only: `aidm pack` classifies nothing. |
+| `--provider mock\|live`, `--mock-script <path>`, `--record <dir>`, `--replay <dir>`, `--config <path>` | Who answers the agent's model calls, exactly as for `aidm classify` (same rules, same Keychain key, same exit `2` combinations). One of `--provider`, `--replay` or `--no-planner` is required, so a forgotten flag never starts paid calls. A `--mock-script` holds the agent's turns only: `aidm pack` classifies nothing. |
 | `--json` | Print the result as JSON (shape below) instead of a short report. |
 
-**When the planner fails** (the model call fails, its reply is cut off at `max_tokens`,
-it stops without calling `propose_plan`, or it uses up its 8 turns), the files are
+**When the agent fails** (the model call fails, its reply is cut off at `max_tokens`,
+it stops without a plan from `propose_pack`, or it uses up its 10 turns), the files are
 picked by the rules-only picker instead, `planned_by` is `rules`, and `warnings` holds a
 `planner_failed` entry (also printed on stderr). The exit code stays `0`. The warning
-holds the planner's own fixed message, never the provider's text.
-**A replay miss** (no cassette for a plan call) is not a failure to fall back from: the
+holds the agent's own fixed message, never the provider's text.
+**A replay miss** (no cassette for an agent call) is not a failure to fall back from: the
 command exits `1` with an empty stdout, so stale cassettes fail CI. If no file has a
 classification, the model is not called: `planner_skipped` is warned instead.
 
 **Record and replay** work as for `aidm classify`: the result is printed first, then a
-cassette that could not be written fails the command with exit `1`.
+cassette that could not be written fails the command with exit `1`. A cassette folder may
+hold a `defaults.toml` for replays that leave out `--as-of` or `--owner`; a given flag
+always wins:
+
+```toml
+as_of = "2026-12-10"   # a quoted string
+[owner]
+name = "Priya Sampleton"
+aliases = []
+```
 
 **The plan is saved** in the index database on every run, whichever picker chose, and
 `plan_id` names it. Each run saves a new plan.
@@ -317,13 +330,14 @@ A requirement:
 | `checks` | array | Checks on the chosen files as a set: `count`, `no_duplicate_files`, then the pack's multi-document rules in pack order. An empty optional slot has only the first two. |
 | `chosen` | array | The picked files, in path order. |
 | `rejected` | array | Files of an accepted type that were left out, in path order. |
-| `rationale` | string or null | The planner's one-sentence reason for its choice. `null` from the rules-only picker. |
+| `rationale` | string or null | The agent's one-sentence reason for its choice. `null` from the rules-only picker. |
 
-With the planner, `chosen` lists the files the model chose (in its order), `status` comes
+With the agent, `chosen` lists the files the model chose (in its order), `status` comes
 from verify, and `checks` lists every check on them. Verify also compares `most_recent`
 with the owner's files the model left out; if a newer one was left out, the `most_recent`
-check shows that `fail` (or `unknown`). `rejected` lists every other file of an accepted
-type, each with the first code that fits: `duplicate` (a copy of a chosen file),
+check shows that `fail` (or `unknown`). If two chosen files are the same document (a scan,
+photo or re-saved copy), the `no_duplicate_files` check shows `fail`. `rejected` lists
+every other file of an accepted type, each with the first code that fits: `duplicate` (a copy of a chosen file),
 `other_person`, `failed_check`, else `not_chosen`.
 
 A file in `chosen` or `rejected`:
@@ -336,7 +350,7 @@ A file in `chosen` or `rejected`:
 | `checks` | array | Checks on this file alone: `doc_type`, then the pack's single-document rules. |
 | `rejected_because` | string or null | `null` in `chosen`. In `rejected`, a stable code (table below). Match on this. |
 | `rejected_message` | string or null | `null` in `chosen`. In `rejected`, the same for a person to read, e.g. `failed: not_expired`. It may hold dates, never a name, and its wording may change. |
-| `rationale` | string or null | Always `null`: the planner gives one reason per requirement, not per file. |
+| `rationale` | string or null | Always `null`: the agent gives one reason per requirement, not per file. |
 
 A check:
 
@@ -358,7 +372,40 @@ The `rejected_because` codes:
 | `outside_window` | `covers_last_months`: the file's period ends before the N-month window. |
 | `not_latest_tax_year` | `latest_tax_year`: another file is for the latest complete tax year. |
 | `not_newest` | `most_recent`: another file was issued later. |
-| `not_chosen` | Planner only: the model did not choose it, and no rule would leave it out. |
+| `not_chosen` | Agent only: the model did not choose it, and no rule would leave it out. |
+
+## `aidm ask "<question>" --owner <name> --provider mock|live | --replay <dir> [options] [--json]`
+
+Asks the chat agent one question about the indexed documents, e.g. "When does my
+passport expire?". It uses the same tools as `aidm pack` in at most 10 turns, and changes
+no files. If the model proposes undoing the last apply (`undo_last_apply` only proposes),
+`undo` names it and nothing is removed: the user runs `aidm undo <operation_id>` to do it. Every flag means what it does for `aidm pack` (`--as-of`, `--owner`,
+`--owner-alias`, `--packs-dir`, `--db`, and the provider flags); there is no
+`--no-planner`, and no fallback: a failed run exits `1` with its own fixed message,
+never the provider's text. Without `--json` it prints the answer, then one line per
+cited document.
+
+### JSON output
+
+```json
+{
+  "as_of": "2026-12-10",
+  "answer": "Your newer passport [d1] is valid; the older one [d2] has expired.",
+  "documents": [
+    { "id": "d1", "hash": "…", "path": "/…/a-passport-new.pdf", "doc_type": "passport" }
+  ],
+  "turns": 2,
+  "undo": null
+}
+```
+
+| Field | Type | Meaning |
+|---|---|---|
+| `as_of` | string | The date the answer was judged against. |
+| `answer` | string | The model's answer. It cites documents as `[d1]`; it is not checked by the rules. |
+| `documents` | array | The documents the answer cites, once each, in the order it names them. An id that is not a document is left out. `id` is only stable within one run; `path` is the preferred copy, as in `aidm apply`. |
+| `turns` | integer | Model turns the answer took, 1 to 10. |
+| `undo` | object or null | An undo the model proposed and nobody ran: `{ "operation_id", "files" }`, where `files` counts the apply's copies not yet undone. `null` when none was proposed. |
 
 ## `aidm apply <plan-id> --to <dir> [--packs-dir <dir>] [--db <path>] [--json]`
 

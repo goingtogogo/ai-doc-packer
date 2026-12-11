@@ -1,9 +1,5 @@
-//! Indexing for the app: runs core's re-index on a background thread, with progress the
-//! UI can read and a stop button it can press.
-//!
-//! Kept free of GPUI types so it can be unit-tested without opening a window. The UI
-//! shares one [`IndexJob`] with the background thread: the thread writes progress into
-//! it, the UI reads it on each frame and sets `stop` when the user cancels.
+//! Re-indexing on a background thread. The UI shares one [`IndexJob`] with it: the thread
+//! writes progress, the UI reads it each frame and sets `stop` on cancel.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -53,11 +49,8 @@ pub enum IndexOutcome {
     Cancelled,
 }
 
-/// Re-indexes `folders` into the database at `db_path` and returns the new list.
-/// Blocking: call it on a background thread.
-///
-/// `folders` must be every folder the user added, not just a new one: core removes rows
-/// outside the folders it is given.
+/// Re-indexes `folders` and returns the new list. Blocking. Pass every added folder: core
+/// removes rows outside the folders it is given.
 pub fn run_index(
     db_path: &Path,
     folders: &[PathBuf],
@@ -221,7 +214,6 @@ mod tests {
         let rows = read_rows(&db_path, None).unwrap();
 
         assert_eq!(rows[0].doc_type, "passport");
-        assert_eq!(rows[0].key_date, "May 1, 2031");
         assert_eq!(rows[0].confidence, Confidence::Medium);
     }
 

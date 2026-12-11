@@ -1,7 +1,7 @@
-// Runs the product through its CLI contract (docs/cli.md, ADR 0002): `aidm index` then
+// Runs the product through its CLI contract (docs/cli.md, ADR 0002): `aidm index`, then
 // `aidm classify --json`. Never with `--provider live`: evals in tests and CI are free.
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -47,75 +47,101 @@ export interface ClassifyRun {
   promptVersions: string[];
 }
 
-/**
- * Indexes `corpus` and classifies it, in a fresh temp folder for each call: its own
- * index database and its own HOME, so the extraction cache (spec §7.2) of one run never
- * leaks into the next. Without that, the heuristic run would reuse the model's image
- * transcriptions and the baseline would get model help.
- */
-export function runClassify(corpus: string, mode: Mode): ClassifyRun {
-  const work = mkdtempSync(join(tmpdir(), "aidm-evals-"));
-  try {
-    const home = join(work, "home");
-    mkdirSync(home);
-    const db = join(work, "index.sqlite");
-    const env = {
-      ...process.env,
-      HOME: home,
-      // On Linux the cache and data folders follow these when they are set.
-      XDG_CACHE_HOME: join(home, ".cache"),
-      XDG_DATA_HOME: join(home, ".local", "share"),
-      // A Keychain service that holds no key, so no run can ever read the real one.
-      AIDM_KEYCHAIN_SERVICE: "aidm-evals-no-key",
-    };
-    // Canonical, so it matches the absolute paths the index stores.
-    const corpusDir = realpathSync(corpus);
+/** A fresh temp folder with its own index and HOME, so no run reuses another's extraction
+ * cache (spec §7.2): the heuristic baseline must never get the model's transcriptions. */
+export interface Workspace {
+  dir: string;
+  db: string;
+  /** The corpus as indexed: canonical, so it matches the absolute paths the index stores. */
+  corpusDir: string;
+  env: NodeJS.ProcessEnv;
+}
 
-    const index = spawnSync(aidmBinary(), ["index", corpusDir, "--db", db, "--json"], {
-      env,
-      encoding: "utf8",
-    });
-    if (index.error) {
-      throw new Error(`cannot run ${aidmBinary()} (build it with \`cargo build -p aidm-cli\`, or set AIDM_BIN): ${index.error.message}`);
-    }
-    if (index.status !== 0) {
-      throw new Error(`aidm index failed (exit ${index.status}): ${index.stderr}`);
-    }
-
-    // A config file that does not exist means the built-in defaults, which name the model
-    // the cassettes were recorded with. A real provider.toml on this machine could name
-    // another model, and every request would miss.
-    const args = ["classify", "--db", db, "--config", join(work, "provider.toml"), "--json"];
-    if (mode.kind === "replay") {
-      args.push("--replay", mode.cassettes);
-    } else {
-      const script = join(work, "empty-script.json");
-      writeFileSync(script, "[]\n");
-      args.push("--provider", "mock", "--mock-script", script);
-    }
-    const classify = spawnSync(aidmBinary(), args, {
-      env,
-      encoding: "utf8",
-      maxBuffer: 64 * 1024 * 1024,
-    });
-    // With exit 1 from a replay miss, stdout still holds the partial result; with any
-    // other failure it is empty (docs/cli.md).
-    if (classify.stdout.trim() === "") {
-      throw new Error(`aidm classify printed nothing (exit ${classify.status}): ${classify.stderr}`);
-    }
-    const raw = JSON.parse(classify.stdout) as ClassifyOutput;
-    return {
-      output: {
-        files: raw.files.map((file) => ({ ...file, path: relativeTo(corpusDir, file.path) })),
-        errors: raw.errors.map((error) => ({ ...error, path: relativeTo(corpusDir, error.path) })),
-      },
-      exitCode: classify.status ?? 1,
-      stderr: classify.stderr,
-      promptVersions: answeredPromptVersions(db),
-    };
-  } finally {
-    rmSync(work, { recursive: true, force: true });
+/** Opens a workspace on `corpus`, or on a copy without `exclude` (corpus-relative paths). */
+export function openWorkspace(corpus: string, exclude: readonly string[] = []): Workspace {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "aidm-evals-")));
+  const home = join(dir, "home");
+  mkdirSync(home);
+  let corpusDir = realpathSync(corpus);
+  if (exclude.length > 0) {
+    const copy = join(dir, "corpus");
+    const skip = new Set(exclude.map((file) => join(corpusDir, file)));
+    cpSync(corpusDir, copy, { recursive: true, filter: (source) => !skip.has(source) });
+    corpusDir = copy;
   }
+  const env = {
+    ...process.env,
+    HOME: home,
+    // On Linux the cache and data folders follow these when they are set.
+    XDG_CACHE_HOME: join(home, ".cache"),
+    XDG_DATA_HOME: join(home, ".local", "share"),
+    // A Keychain service that holds no key, so no run can ever read the real one.
+    AIDM_KEYCHAIN_SERVICE: "aidm-evals-no-key",
+  };
+  return { dir, db: join(dir, "index.sqlite"), corpusDir, env };
+}
+
+export function closeWorkspace(ws: Workspace): void {
+  rmSync(ws.dir, { recursive: true, force: true });
+}
+
+/** `aidm index` on the workspace's corpus. */
+export function indexCorpus(ws: Workspace): void {
+  const index = spawnSync(aidmBinary(), ["index", ws.corpusDir, "--db", ws.db, "--json"], {
+    env: ws.env,
+    encoding: "utf8",
+  });
+  if (index.error) {
+    throw new Error(`cannot run ${aidmBinary()} (build it with \`cargo build -p aidm-cli\`, or set AIDM_BIN): ${index.error.message}`);
+  }
+  if (index.status !== 0) {
+    throw new Error(`aidm index failed (exit ${index.status}): ${index.stderr}`);
+  }
+}
+
+/** Indexes `corpus` and classifies it in a workspace of its own. */
+export function runClassify(corpus: string, mode: Mode): ClassifyRun {
+  const ws = openWorkspace(corpus);
+  try {
+    indexCorpus(ws);
+    return classifyIndexed(ws, mode);
+  } finally {
+    closeWorkspace(ws);
+  }
+}
+
+/** `aidm classify --json` on an indexed workspace. */
+export function classifyIndexed(ws: Workspace, mode: Mode): ClassifyRun {
+  // A config file that does not exist means the built-in defaults, which name the model
+  // the cassettes were recorded with. A real provider.toml could name another model.
+  const args = ["classify", "--db", ws.db, "--config", join(ws.dir, "provider.toml"), "--json"];
+  if (mode.kind === "replay") {
+    args.push("--replay", mode.cassettes);
+  } else {
+    const script = join(ws.dir, "empty-script.json");
+    writeFileSync(script, "[]\n");
+    args.push("--provider", "mock", "--mock-script", script);
+  }
+  const classify = spawnSync(aidmBinary(), args, {
+    env: ws.env,
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  // With exit 1 from a replay miss, stdout still holds the partial result; with any
+  // other failure it is empty (docs/cli.md).
+  if (classify.stdout.trim() === "") {
+    throw new Error(`aidm classify printed nothing (exit ${classify.status}): ${classify.stderr}`);
+  }
+  const raw = JSON.parse(classify.stdout) as ClassifyOutput;
+  return {
+    output: {
+      files: raw.files.map((file) => ({ ...file, path: relativeTo(ws.corpusDir, file.path) })),
+      errors: raw.errors.map((error) => ({ ...error, path: relativeTo(ws.corpusDir, error.path) })),
+    },
+    exitCode: classify.status ?? 1,
+    stderr: classify.stderr,
+    promptVersions: answeredPromptVersions(ws.db),
+  };
 }
 
 /**
@@ -203,4 +229,44 @@ export function heuristicProblems(run: ClassifyRun): string[] {
     }
   }
   return problems;
+}
+
+/** One pair of `aidm dupes --json`, with paths relative to the corpus. */
+export interface DupePair {
+  first: string;
+  second: string;
+  kind: "exact" | "near";
+  overlap: number | null;
+}
+
+/** `aidm dupes --json` on a classified workspace: every pair of every group. */
+export function runDupes(ws: Workspace): DupePair[] {
+  const dupes = spawnSync(aidmBinary(), ["dupes", "--db", ws.db, "--json"], { env: ws.env, encoding: "utf8" });
+  if (dupes.status !== 0) {
+    throw new Error(`aidm dupes failed (exit ${dupes.status}): ${dupes.stderr}`);
+  }
+  const raw = JSON.parse(dupes.stdout) as { groups: Array<{ pairs: DupePair[] }> };
+  return raw.groups.flatMap((group) =>
+    group.pairs.map((pair) => ({
+      ...pair,
+      first: relativeTo(ws.corpusDir, pair.first),
+      second: relativeTo(ws.corpusDir, pair.second),
+    })),
+  );
+}
+
+/** The models and prompt versions of the agent calls that got an answer, from the traces. */
+export function agentCalls(db: string): { models: string[]; prompt_versions: string[] } {
+  const database = new DatabaseSync(db, { readOnly: true });
+  try {
+    const rows = database
+      .prepare("SELECT DISTINCT model, prompt_version FROM traces WHERE status = 'ok' AND prompt_version LIKE 'agent-%'")
+      .all() as Array<{ model: string; prompt_version: string }>;
+    return {
+      models: [...new Set(rows.map((row) => row.model))].sort(),
+      prompt_versions: [...new Set(rows.map((row) => row.prompt_version))].sort(),
+    };
+  } finally {
+    database.close();
+  }
 }

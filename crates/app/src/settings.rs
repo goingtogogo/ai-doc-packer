@@ -1,8 +1,5 @@
-//! The app's own settings (spec §6 Settings): the folders the user added and the owner
-//! profile. Stored as `app.toml` in the app data folder, next to the index database.
-//!
-//! The API key is not here: it stays in macOS Keychain (spec §11), set outside the app.
-//! Provider settings stay in core's `config.toml`, which this file never touches.
+//! The app's settings (`app.toml`): added folders and the owner profile. The API key stays
+//! in Keychain, and core's provider config is never touched here.
 
 use std::path::{Path, PathBuf};
 

@@ -1,6 +1,5 @@
-//! Integration tests for `aidm dupes`. They pin the `--json` contract (docs/cli.md).
-//! The near-duplicate path on real extractions is covered by `replay_v1.rs`; here no
-//! file is classified, so only exact duplicates (same bytes) can be found.
+//! `aidm dupes` tests: they pin the `--json` contract. Nothing is classified here, so only
+//! exact duplicates are found; `replay_v1.rs` covers near ones.
 
 use std::fs;
 use std::path::Path;

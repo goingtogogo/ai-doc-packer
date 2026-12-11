@@ -73,7 +73,7 @@ Packs are data (YAML in `packs/`), not code. Why:
 - The rule engine stays generic and unit-testable; packs are just inputs.
 - **Custom packs:** the user can name document types in chat ("a pack with my passport and
   e-visa"). The agent passes them to `propose_pack` as a list; each becomes a slot with
-  `count: 1` and that type's **default rules** from `packs/doc-types.yaml` **[DEFAULT]**
+  `count: 1` and that type's **default rules** from `packs/types/doc-types.yaml` **[DEFAULT]**
   (e.g. passport: `not_expired, most_recent, name_matches_owner`). Named packs add their
   stricter rules on top. Something we don't classify (a gym contract) can still be found by
   search, but the agent says it can't be checked.
@@ -252,7 +252,7 @@ For a pack request the caller then falls back to the rules-only picker (as in `a
 with a warning that the plan was not made by the model. A cancel or a replay miss ends the run with its own
 error and no fallback, not even the rules-only picker.
 
-Per call: primary model (`MiniMaxAI/MiniMax-M3.1-Flash`, timeout 20 s) → 1 retry with backoff →
+Per call: primary model (`MiniMaxAI/MiniMax-M3`, timeout 20 s) → 1 retry with backoff →
 secondary model (`Qwen/Qwen3.8-27B`, thinking off) → **heuristic classifier** (filename +
 keyword rules, Rust, no network). Each hop is recorded in the trace as `fallback_level` 0–3.
 The UI shows when results came from a fallback.
@@ -271,11 +271,12 @@ outage falls through to the heuristic classifier.
   Responses API), strict `json_schema` output, image input, extra fields such as
   `chat_template_kwargs`, per-role `max_tokens`, token usage for cost, streaming and cancel. It replaces our own `LlmProvider`
   trait, loop and `async-openai` client (ADR 0007). Default base URL:
-  `https://api.tokenfactory.nebius.com/v1`. The mock and the record/replay layer (§10) wrap
-  rig's model so tests never call the network.
+  `https://api.tokenfactory.nebius.com/v1`. The mock and the record/replay layer (§10) sit
+  below rig, at the HTTP transport level: rig's model and agent run unchanged, and only
+  the bytes it sends and receives are scripted or replayed, so tests never call the network.
 - Roles configured separately: `classify`, `plan`, `vision`. Roles may point at the same
-  model; the default config uses `MiniMaxAI/MiniMax-M3.1-Flash` for all three (provider
-  spike, `docs/spikes/provider.md`).
+  model; the default config uses `MiniMaxAI/MiniMax-M3` for all three (provider
+  spike and its 2026-12-10 addendum, `docs/spikes/provider.md`).
 - Each role sets its own `max_tokens` and optional extra request fields, for example
   `chat_template_kwargs: {enable_thinking: false}`. Thinking models need a large enough
   `max_tokens` or thinking turned off, or they spend the budget thinking.
@@ -364,9 +365,13 @@ Quotable phrasings below are **templates** — never publish a number that isn't
 |---|---|---|
 | classify | doc-type accuracy, macro-F1 | "classification X% → Y% after Z" |
 | extract | exact-match on dates / tax year / issuer (§7.3 definition; P60 → employer) | "date extraction X% → Y%" |
-| pack | pack precision / recall / exact-pack rate; rule-violation catch rate | "correct packs X% → Y%" |
+| pack | pack precision / recall / exact-pack rate; rule-violation catch rate; pass rate over k runs | "correct packs X% → Y%" |
+| qa | answer accuracy, citation accuracy, pass rate over k runs | "answers right in X% of runs" |
 | dupes | near-duplicate pair precision / recall vs hash-only baseline | "+N pts recall over hashing" |
 | cost | $ per document, $ per pack, p50/p95 latency | "$X per document" |
+
+Agent suites (pack, qa) run each case k times (`k` in `evals/eval.config.json`) and report
+the pass rate: each case's share of passing runs, averaged over cases.
 
 Each eval case records `as_of`, `owner`, dataset version and prompt versions.
 
@@ -482,7 +487,7 @@ second pack.
 | 6 | Monthly budget? | ≤ £20 for API + hosting |
 | 7 | Weekly hours? | ~12 h |
 | 8 | Name? | ai-doc-manager (working); CLI binary `aidm` |
-| 9 | Nebius: tool calling, structured output, vision on chosen models; pricing; retention; EU region | **decided:** GO, `MiniMaxAI/MiniMax-M3.1-Flash` for all roles; ZDR to be enabled by the owner before real documents (§11); no EU pinning (`docs/spikes/provider.md`) |
+| 9 | Nebius: tool calling, structured output, vision on chosen models; pricing; retention; EU region | **decided:** GO, `MiniMaxAI/MiniMax-M3` for all roles (M3.1-Flash was removed by Nebius, 2026-12-10); ZDR to be enabled by the owner before real documents (§11); no EU pinning (`docs/spikes/provider.md`) |
 | 10 | Dashboard hosting (Fly/Railway + Neon?) | decide in week 4 |
 | 11 | Rust LLM client crate vs hand-rolled `reqwest` | **decided:** an OpenAI client crate (e.g. `async-openai`), owner decision; #35 confirms it works with Nebius |
 | 12 | HEIC + scanned-PDF rendering | **decided:** HEIC via macOS `sips`; scanned PDFs via CoreGraphics (spike #39, GO); pdfium not needed |

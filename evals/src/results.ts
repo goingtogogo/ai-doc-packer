@@ -1,6 +1,8 @@
 // The results file: evals/results/<timestamp>.json (spec §10). It is committed, so it
 // holds paths relative to the corpus only, and no document text (no `evidence`).
 import type { ClassifiedFile, ClassifyRun } from "./aidm.ts";
+import type { PackMetrics, QaMetrics } from "./agent-suites.ts";
+import type { DupesMetrics } from "./dupes-suite.ts";
 import type { Case, ClassifyMetrics, ExtractMetrics } from "./suites.ts";
 import { classifySuite, extractSuite } from "./suites.ts";
 import { taxYear } from "./metrics.ts";
@@ -53,6 +55,23 @@ export interface EvalResult {
   prompt_versions: string[];
   runs: { model: RunSummary; heuristic: RunSummary };
   cases: CaseRow[];
+  /** `aidm dupes` on the model run's index, with hashing alone as the baseline. */
+  dupes: DupesMetrics;
+  agent: AgentResult;
+}
+
+/** The pack and Q&A suites: each case run `k` times from its own cassette folder. */
+export interface AgentResult {
+  /** The cassette set replayed, relative to the repo root. */
+  cassettes: string;
+  /** The models and prompt versions that answered, from the trace rows. */
+  models: string[];
+  prompt_versions: string[];
+  k: number;
+  /** Left out of the corpus for these suites, on every platform (see `openAgentWorkspace`). */
+  corpus_excludes: string[];
+  pack: PackMetrics;
+  qa: QaMetrics;
 }
 
 export function summarize(run: ClassifyRun, cases: Case[]): RunSummary {

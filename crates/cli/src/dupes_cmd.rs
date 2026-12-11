@@ -1,5 +1,4 @@
-//! `aidm dupes [--db <path>] [--json]`: list groups of exact and near-duplicate files
-//! in the index (spec §4 Flow C). Read-only: no file is touched and no model is called.
+//! `aidm dupes` (spec §4 Flow C): exact and near-duplicate groups. Read-only, no model.
 //! Output contract: `docs/cli.md`.
 
 use std::collections::{BTreeSet, HashSet};
@@ -112,9 +111,8 @@ pub fn run(db: Option<PathBuf>, json: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Joins pairs that share a file into one group, so a scan that pairs with both copies
-/// of a re-downloaded PDF gives one group of three files, not two groups. Files are
-/// sorted inside a group, groups by their first file; pairs keep core's path order.
+/// Joins pairs sharing a file into one group, so a scan of a re-downloaded PDF gives one
+/// group of three, not two groups.
 fn group_pairs(pairs: &[DuplicatePair]) -> Vec<(BTreeSet<PathBuf>, Vec<DuplicatePair>)> {
     let mut groups: Vec<(BTreeSet<PathBuf>, Vec<DuplicatePair>)> = Vec::new();
     for pair in pairs {

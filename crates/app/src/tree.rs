@@ -1,9 +1,5 @@
-//! The file list as a folder tree, like an IDE's file view: each added folder is a root,
-//! inner folders open and close, and documents sit inside their folder.
-//!
-//! The tree is built once per list read. What the screen shows is a flat list of lines
-//! (`flatten`), so the list stays virtualised: only the lines on screen are drawn, however
-//! many files there are (spec §6). Kept free of GPUI types so it can be unit-tested.
+//! The file list as a folder tree. The screen draws a flat list of lines (`flatten`), so
+//! the list stays virtualised however many files there are.
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -80,9 +76,8 @@ pub enum KeyMove {
 }
 
 impl Tree {
-    /// Builds the tree. `roots` are the added folders; a file under none of them (which
-    /// should not happen, but the index is on disk) gets its own folder as a root, so it
-    /// is never hidden.
+    /// Builds the tree. A file under no added folder gets its own folder as a root, so it is
+    /// never hidden.
     pub fn build(roots: &[PathBuf], rows: &[Row], home: Option<&Path>) -> Tree {
         let mut tree = Tree::default();
         // Path -> index into `folders`, so each folder is made once.
@@ -175,11 +170,8 @@ impl Tree {
         self.roots.contains(&folder)
     }
 
-    /// The lines to show, top to bottom.
-    ///
-    /// `matches` is the filter's result: `None` with no filter, else one flag per row.
-    /// While filtering, only matching files show, with every folder above them open and
-    /// folders with no match left out; the open/shut state is ignored but kept for later.
+    /// The lines to show. While filtering, only matching files show, with their folders open;
+    /// the open/shut state is kept for later.
     pub fn flatten(&self, open: &OpenFolders, matches: Option<&[bool]>) -> Vec<Line> {
         // With a filter, work out once which folders hold a match anywhere below them.
         let has_match = matches.map(|m| self.folders_with_matches(m));

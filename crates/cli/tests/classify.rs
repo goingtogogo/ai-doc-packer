@@ -1,8 +1,5 @@
-//! Integration tests for `aidm classify`. They pin the `--json` contract (docs/cli.md)
-//! the eval harness depends on. Every test uses the mock provider or `--replay`, never a
-//! live model (CLAUDE.md "Money"), synthetic PDFs from the fixture corpus copied into a
-//! temp folder, and an explicit `--db` and `--config`, so nothing outside the temp folder
-//! is read or written.
+//! `aidm classify` tests: they pin the `--json` contract. Mock or `--replay` only, with an
+//! explicit `--db` and `--config`, so nothing outside the temp folder is touched.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -125,55 +122,11 @@ fn json_shape_is_pinned() {
         script.to_str().unwrap(),
     ]);
     assert!(output.status.success(), "aidm failed: {}", stderr(&output));
-    let out = parse(&output);
 
-    assert_eq!(keys(&out), ["errors", "files", "stats"]);
-    assert_eq!(
-        keys(&out["stats"]),
-        ["classified", "errors", "fallback_levels"]
-    );
-    assert_eq!(out["stats"]["classified"], 2);
-    assert_eq!(out["stats"]["errors"], 0);
-    assert_eq!(out["stats"]["fallback_levels"], json!([2, 0, 0, 0]));
-    assert_eq!(out["errors"], json!([]));
-
-    let files = out["files"].as_array().unwrap();
-    assert_eq!(files.len(), 2);
-    let p60 = &files[0];
-    assert_eq!(
-        keys(p60),
-        [
-            "confidence",
-            "doc_type",
-            "evidence",
-            "expiry_date",
-            "fallback_level",
-            "hash",
-            "issue_date",
-            "issuer",
-            "model",
-            "path",
-            "period_end",
-            "period_start",
-            "person_name",
-            "prompt_version",
-        ]
-    );
-    assert!(p60["path"].as_str().unwrap().ends_with("p60-2025-26.pdf"));
-    assert_eq!(p60["hash"].as_str().unwrap().len(), 64);
-    assert_eq!(p60["doc_type"], "p60");
-    assert_eq!(p60["confidence"], 0.93);
-    assert_eq!(p60["person_name"], "Priya Example");
-    assert_eq!(p60["issue_date"], "2026-05-20");
-    assert_eq!(p60["expiry_date"], Value::Null);
-    assert_eq!(p60["period_start"], "2025-04-06");
-    assert_eq!(p60["period_end"], "2026-04-05");
-    assert_eq!(p60["issuer"], "Example Ltd");
-    assert_eq!(p60["evidence"], "synthetic");
-    assert_eq!(p60["fallback_level"], 0);
-    assert_eq!(p60["model"], "MiniMaxAI/MiniMax-M3.1-Flash");
-    assert_eq!(p60["prompt_version"], "classify-v1");
-    assert_eq!(files[1]["doc_type"], "passport");
+    // The index stores canonical paths; the temp folder differs on every run.
+    let tmp = setup.tmp.path().canonicalize().unwrap();
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    insta::assert_snapshot!(stdout.replace(tmp.to_str().unwrap(), "[TMP]"));
 }
 
 #[test]
@@ -199,6 +152,41 @@ fn bad_replies_fall_back_to_the_heuristic() {
     assert_eq!(p60["model"], "heuristic");
     assert_eq!(p60["prompt_version"], Value::Null);
     assert_eq!(out["stats"]["fallback_levels"], json!([1, 0, 0, 1]));
+}
+
+/// For the owner's live probe: `AIDM_SHOW_PROVIDER_ERRORS=1` prints what the server said
+/// on stderr. Without it, the server's text is never shown.
+#[test]
+fn show_provider_errors_prints_the_status_and_server_text_on_stderr() {
+    let rejected = json!({"kind": "http", "status": 400, "message": "Unknown field: title"});
+    let steps = json!([
+        rejected,
+        rejected,
+        reply("p60", 0.9),
+        reply("passport", 0.9)
+    ]);
+    for show in [false, true] {
+        let setup = Setup::new();
+        let script = setup.script(&steps);
+        let mut cmd = aidm();
+        if show {
+            cmd.env("AIDM_SHOW_PROVIDER_ERRORS", "1");
+        }
+        let output = cmd
+            .arg("classify")
+            .arg("--db")
+            .arg(&setup.db)
+            .arg("--config")
+            .arg(&setup.config)
+            .args(["--json", "--provider", "mock", "--mock-script"])
+            .arg(&script)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", stderr(&output));
+        let printed = stderr(&output).contains("provider error: HTTP 400");
+        assert_eq!(printed, show, "{}", stderr(&output));
+        assert_eq!(stderr(&output).contains("Unknown field: title"), show);
+    }
 }
 
 #[test]
@@ -389,9 +377,8 @@ fn assert_no_keychain_key() {
     }
 }
 
-/// `--provider live` with a script is refused before any key read or call. In case that
-/// guard ever breaks, the run still cannot spend money: the key comes from a service
-/// with no key (checked above), and the config points at a dead local port, not Nebius.
+/// `--provider live` with a script is refused before any key read. If that guard broke,
+/// the key service is empty and the config points at a dead port.
 #[test]
 fn mock_script_with_live_is_refused() {
     assert_no_keychain_key();

@@ -1,14 +1,5 @@
-//! Duplicate finder (spec §4 Flow C). Deterministic: no model is called here.
-//!
-//! - **Exact** duplicates are files with the same hash (spec §7.1).
-//! - **Near** duplicates are the same document with different bytes: a re-download that
-//!   was re-saved, a scan of a PDF, a phone photo. Two files are near duplicates when
-//!   their classifications agree on the doc type, the person and the type's key date,
-//!   and their texts share almost all their words.
-//!
-//! The fields do most of the work. Payslips for two months of one person come from the
-//! same template, so their texts are closer than a payslip and its own scan (v1 corpus:
-//! word overlap 0.979 against 0.947). Only the period tells them apart.
+//! Duplicates (spec §4 Flow C), no model. Near duplicates must agree on type, person and
+//! key date: two months of payslips share more words than a payslip and its scan.
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -19,13 +10,8 @@ use crate::db::{DbError, IndexDb};
 use crate::extract::{Page, extraction_version};
 use crate::types::{DocType, DocumentFields};
 
-/// The smallest word overlap (see `text_overlap`) for a near duplicate.
-///
-/// Measured on the v1 corpus with the replayed extractions: the 8 true near pairs score
-/// 0.947 to 0.981. The same template filled in for another person scores at most 0.897
-/// (two eVisa letters), and another person's statement from another bank for the same
-/// month 0.858. 0.92 sits in that gap. Pairs above it that are not duplicates (payslips of other months)
-/// are kept out by the key date, not by this number.
+/// The smallest word overlap (see `text_overlap`) for a near duplicate. On v1 the true
+/// pairs found score 0.921 to 0.972; another person's copy of a template at most 0.897.
 pub const NEAR_TEXT_OVERLAP: f64 = 0.92;
 
 /// One file as the duplicate finder sees it.
@@ -57,9 +43,8 @@ impl DuplicateKind {
     }
 }
 
-/// Two files that hold the same document. `first` sorts before `second`; which one is
-/// the "original" is for the caller to decide (the pack picker keeps the one without
-/// ` (1)`).
+/// Two files holding one document, `first` sorting before `second`. Which is the
+/// original is for the caller to decide.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DuplicatePair {
     pub first: PathBuf,
@@ -111,13 +96,8 @@ fn compare(a: &DupeCandidate, b: &DupeCandidate) -> Option<DuplicatePair> {
     })
 }
 
-/// Whether two different files hold the same document. Returns their word overlap if
-/// they do, `None` if they do not. This is the check the pack picker needs to reject a
-/// scan of a file it already took.
-///
-/// A field that is missing on either side means "not a duplicate", never "no clash":
-/// the heuristic classifier fills only the doc type, and two such payslips must not be
-/// taken for one.
+/// The word overlap if two files hold the same document. A missing field means "not a
+/// duplicate": the heuristic fills only the type, and two such payslips aren't one.
 pub fn near_duplicate(
     a: &DocumentFields,
     a_text: &str,
@@ -142,14 +122,16 @@ pub fn near_duplicate(
         return None;
     }
 
-    // The other dates may be missing on one side (a photo may hide the issue date), but
-    // two dates that are both there must agree.
-    let other_dates = [
-        (a.issue_date, b.issue_date),
+    // Dates on both sides must agree; a photo may hide one. A periodic document's issue
+    // date is left out: the period decides, and a scan's print date is easy to misread.
+    let mut other_dates = vec![
         (a.expiry_date, b.expiry_date),
         (a.period_start, b.period_start),
         (a.period_end, b.period_end),
     ];
+    if !keys_on_period(a.doc_type) {
+        other_dates.push((a.issue_date, b.issue_date));
+    }
     for (x, y) in other_dates {
         if let (Some(x), Some(y)) = (x, y)
             && x != y
@@ -166,9 +148,8 @@ pub fn near_duplicate(
     }
 }
 
-/// The date that tells two documents of one type and one person apart: the period for
-/// documents issued every month or year, the expiry for identity documents, the issue
-/// date for letters and agreements.
+/// The date that tells two documents of one type apart: the period, the expiry, or the
+/// issue date.
 fn key_date(fields: &DocumentFields) -> Option<NaiveDate> {
     match fields.doc_type {
         DocType::Payslip
@@ -187,16 +168,27 @@ fn key_date(fields: &DocumentFields) -> Option<NaiveDate> {
     }
 }
 
+/// Documents issued for a period (every month or year): the period end tells them apart.
+fn keys_on_period(doc_type: DocType) -> bool {
+    matches!(
+        doc_type,
+        DocType::Payslip
+            | DocType::BankStatement
+            | DocType::UtilityBill
+            | DocType::CouncilTaxBill
+            | DocType::P60
+            | DocType::P45
+    )
+}
+
 /// A name as a set of lower-case words, so `JORDAN FIXTURE`, `Jordan Fixture` and the
 /// P45's `FIXTURE JORDAN` all compare equal.
 fn name_words(name: &str) -> BTreeSet<String> {
     words(name)
 }
 
-/// The share of the shorter text's distinct words that the other text also has, 0.0 to
-/// 1.0 (the overlap coefficient). Word sets ignore order, because a transcribed photo
-/// lists the same lines in a different order than the PDF's text layer. The shorter text
-/// is the measure, because a photo may crop part of the page. Empty text scores 0.0.
+/// Share of the shorter text's words the other also has. Sets ignore order (a photo's
+/// transcription reorders lines); the shorter text is the measure (a photo may crop).
 pub fn text_overlap(a: &str, b: &str) -> f64 {
     let words_a = words(a);
     let words_b = words(b);
@@ -217,9 +209,8 @@ fn words(text: &str) -> BTreeSet<String> {
         .collect()
 }
 
-/// The candidates from the index: every current, non-empty file, with its classification
-/// and its extracted text where the cache has them. Stale rows and empty files are left
-/// out for the same reasons `IndexDb::exact_duplicates` leaves them out.
+/// Every current, non-empty file with its classification and cached text, for the same
+/// reasons as `IndexDb::exact_duplicates`.
 pub fn candidates_from_index(db: &IndexDb) -> Result<Vec<DupeCandidate>, DbError> {
     let version = extraction_version();
     let mut candidates = Vec::new();
@@ -384,12 +375,29 @@ mod tests {
     fn a_clash_in_another_date_means_not_a_duplicate() {
         let mut a = payslip("Alex Example", "2026-10-31");
         let mut b = a.clone();
-        a.issue_date = date("2026-10-28");
-        b.issue_date = date("2026-10-29");
+        a.period_start = date("2026-10-01");
+        b.period_start = date("2026-10-02");
         assert_eq!(near_duplicate(&a, PAYSLIP_TEXT, &b, PAYSLIP_TEXT), None);
         // Missing on one side only is fine: a photo may crop it.
-        b.issue_date = None;
+        b.period_start = None;
         assert!(near_duplicate(&a, PAYSLIP_TEXT, &b, PAYSLIP_TEXT).is_some());
+    }
+
+    #[test]
+    fn a_misread_issue_date_on_a_periodic_document_is_ignored() {
+        // v1: a scan of a payslip read as issued 2026-09-26, the PDF says 2026-09-28.
+        let mut a = payslip("Alex Example", "2026-10-31");
+        let mut b = a.clone();
+        a.issue_date = date("2026-10-26");
+        b.issue_date = date("2026-10-28");
+        assert!(near_duplicate(&a, PAYSLIP_TEXT, &b, PAYSLIP_TEXT).is_some());
+
+        // An identity document keys on expiry, so its issue date still has to agree.
+        for doc in [&mut a, &mut b] {
+            doc.doc_type = DocType::Passport;
+            doc.expiry_date = date("2032-05-31");
+        }
+        assert_eq!(near_duplicate(&a, PAYSLIP_TEXT, &b, PAYSLIP_TEXT), None);
     }
 
     #[test]

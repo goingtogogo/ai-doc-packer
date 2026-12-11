@@ -1,15 +1,5 @@
-//! Provider config (spec §7 "Providers"): the base URL, and for each model role the model,
-//! output budget, timeout and extra request fields.
-//!
-//! The config is a TOML file, `provider.toml`, in the app data folder. A missing file or a
-//! missing field means "use the default", so a user only writes what they change. The
-//! defaults follow the provider spike (`docs/spikes/provider.md`): Nebius, with
-//! `MiniMaxAI/MiniMax-M3.1-Flash` for every role and `Qwen/Qwen3.8-27B` (thinking off) as
-//! the fallback secondary.
-//!
-//! The API key is never in this file: it lives in Keychain (see `key.rs`). Any key-like
-//! field (`api_key`, `token`, ...) is rejected wherever it appears, and error messages
-//! never quote the file, so a key pasted here by mistake can't leak into a log.
+//! Provider config (`provider.toml`): a missing field means the default. Key-like fields
+//! are refused and errors never quote the file, so a misplaced key can't reach a log.
 
 use std::path::{Path, PathBuf};
 
@@ -25,7 +15,7 @@ pub const CONFIG_FILE_NAME: &str = "provider.toml";
 pub const DEFAULT_BASE_URL: &str = "https://api.tokenfactory.nebius.com/v1";
 
 /// The one model the spike chose for all three roles.
-pub const DEFAULT_MODEL: &str = "MiniMaxAI/MiniMax-M3.1-Flash";
+pub const DEFAULT_MODEL: &str = "MiniMaxAI/MiniMax-M3";
 
 /// The fallback chain's secondary model (spec §7 "Fallback chain").
 pub const DEFAULT_SECONDARY_MODEL: &str = "Qwen/Qwen3.8-27B";
@@ -65,7 +55,7 @@ impl ModelRole {
 /// Settings for one model role, or for the secondary model.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RoleConfig {
-    /// Full model id, for example `MiniMaxAI/MiniMax-M3.1-Flash`.
+    /// Full model id, for example `MiniMaxAI/MiniMax-M3`.
     pub model: String,
     /// Thinking models need room here or they stop with `finish_reason=length`.
     pub max_tokens: u32,
@@ -77,12 +67,8 @@ pub struct RoleConfig {
 }
 
 impl RoleConfig {
-    /// The default settings for `role`.
-    ///
-    /// Every role gets the schema budget (4000). Classify writes structured output. Vision
-    /// may classify a scan straight into the schema, which is the probe's `image+schema`
-    /// call. Plan has no spike budget to copy (the probe's `tools` call ran at 600), and
-    /// `propose_plan` writes a whole list of items, so it gets the larger one too.
+    /// Every role gets the schema budget (4000): plan has no spike budget to copy, and
+    /// `propose_plan` writes a whole list.
     pub fn default_for(_role: ModelRole) -> RoleConfig {
         RoleConfig {
             model: DEFAULT_MODEL.to_string(),
@@ -127,9 +113,8 @@ pub struct ProviderConfig {
     pub classify: RoleConfig,
     pub plan: RoleConfig,
     pub vision: RoleConfig,
-    /// The model the fallback chain moves to when the primary fails (spec §7).
-    /// A `[secondary.extra]` table in the file replaces the default extra fields, so it must
-    /// repeat `chat_template_kwargs = { enable_thinking = false }` to keep thinking off.
+    /// The fallback model (spec §7). A `[secondary.extra]` table replaces the defaults, so it
+    /// must repeat `enable_thinking = false`.
     pub secondary: RoleConfig,
 }
 
@@ -276,9 +261,8 @@ fn merge_role(file: Option<RoleFile>, defaults: RoleConfig) -> RoleConfig {
     }
 }
 
-/// Turns a TOML error into line and column only. The toml crate's own message can quote
-/// the offending line or value (for example `invalid type: string "sk-..."`), which could
-/// be a key pasted into the wrong place.
+/// Line and column only: the toml crate's message can quote the value, which could be a
+/// key pasted in the wrong place.
 fn parse_error(text: &str, err: &toml::de::Error) -> ConfigError {
     let offset = err.span().map(|span| span.start).unwrap_or(0);
     let (line, column) = line_and_column(text, offset);
@@ -343,7 +327,7 @@ mod tests {
         assert_eq!(config.base_url, "https://api.tokenfactory.nebius.com/v1");
         for role in ModelRole::ALL {
             let settings = config.role(role);
-            assert_eq!(settings.model, "MiniMaxAI/MiniMax-M3.1-Flash");
+            assert_eq!(settings.model, "MiniMaxAI/MiniMax-M3");
             assert_eq!(settings.max_tokens, 4000);
             assert_eq!(settings.timeout_secs, 20);
             assert!(settings.extra.is_empty());
@@ -446,7 +430,7 @@ mod tests {
             Value::Object(request.extra),
             json!({"chat_template_kwargs": {"enable_thinking": false}})
         );
-        assert_eq!(request.model, "MiniMaxAI/MiniMax-M3.1-Flash");
+        assert_eq!(request.model, "MiniMaxAI/MiniMax-M3");
         assert_eq!(request.max_tokens, Some(4000));
         assert_eq!(request.messages.len(), 1);
         assert_eq!(request.timeout_secs, Some(20));

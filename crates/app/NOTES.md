@@ -20,7 +20,8 @@ CLI indexed from other folders are dropped on the app's next run.
   and the Plan card.
 - `src/pipeline.rs`: index → classify → plan → verify on a background thread, using
   core directly. Only unclassified files are sent to the model. In live mode, the first
-  model call waits for the first-run notice (`NoticeGate`); accepting it is stored in
+  model call waits for the first-run notice (`notice_gate`, a `Provider::with_before_send`
+  hook); accepting it is stored in
   `app.toml` (`provider_notice_acknowledged`), so it shows once.
 
 Environment variables:
@@ -28,7 +29,8 @@ Environment variables:
 - `AIDM_REPLAY_DIR=<dir>`: replay recorded replies (e.g. `evals/cassettes/v1`) instead of
   the live provider. No key, no network, no cost. A request with no recording fails.
 - `AIDM_AS_OF=YYYY-MM-DD`: replay mode only, the date the rules judge against (a recorded
-  plan reply matches only the date it was recorded on). Live runs always use today.
+  plan reply matches only the date it was recorded on). Unset, the date in the cassette
+  folder's `defaults.toml` is used, else today. Live runs always use today.
 - `AIDM_PACKS_DIR=<dir>`: where pack YAML files are read; default the repo's `packs/`.
 - `AIDM_KEYCHAIN_SERVICE=<name>`: the Keychain item the live key is read from.
 

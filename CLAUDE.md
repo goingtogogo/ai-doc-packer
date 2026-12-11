@@ -8,7 +8,8 @@ touches before changing anything. Decisions and their reasons live in `docs/deci
 
 ```
 crates/core    all logic: index, extract, classify, packs, rules, planner, apply/undo,
-               providers, telemetry. No UI deps.
+               telemetry, and the Provider every model call goes through (rig, with
+               mock and record/replay below it). No UI deps.
 crates/cli     binary `aidm` (index | classify | pack | apply | undo | dupes, all with --json)
 crates/app     GPUI + gpui-component desktop app; thin layer over core. macOS only.
 crates/server  Axum + PostgreSQL: trace ingest + dashboard
