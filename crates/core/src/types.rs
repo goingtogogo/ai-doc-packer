@@ -1,7 +1,5 @@
-//! Document types shared by classify, packs and rules (spec §7.3).
-//!
-//! Defined once here so the rule engine (week 1) and the classifier's structured
-//! output (week 2) agree on names: the serde names below are the wire format.
+//! Document types shared by classify, packs and rules (spec §7.3). The serde names are the
+//! wire format.
 
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
@@ -75,11 +73,8 @@ impl DocType {
     }
 }
 
-/// The fields the classifier extracts from one document (spec §7.3).
-/// At `fallback_level` 3 (heuristic classifier) only `doc_type`, `confidence` and
-/// `evidence` are filled; every other field is `None`.
-/// Missing values are `None` rather than empty strings, so rules can tell
-/// "not found" apart from "found but wrong".
+/// Fields read from one document (spec §7.3). Missing is `None`, not "", so rules can tell
+/// "not found" from "wrong"; the heuristic fills only type, confidence and evidence.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DocumentFields {
     pub doc_type: DocType,

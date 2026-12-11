@@ -1,0 +1,51 @@
+---
+source: crates/cli/tests/classify.rs
+expression: "stdout.replace(tmp.to_str().unwrap(), \"[TMP]\")"
+---
+{
+  "files": [
+    {
+      "path": "[TMP]/docs/p60-2025-26.pdf",
+      "hash": "21d91e79c5101572cdfa89a25bc31ec8fad3ca4d815683bb52c70c7f0b06dc36",
+      "doc_type": "p60",
+      "confidence": 0.93,
+      "person_name": "Priya Example",
+      "issue_date": "2026-05-20",
+      "expiry_date": null,
+      "period_start": "2025-04-06",
+      "period_end": "2026-04-05",
+      "issuer": "Example Ltd",
+      "evidence": "synthetic",
+      "fallback_level": 0,
+      "model": "MiniMaxAI/MiniMax-M3",
+      "prompt_version": "classify-v1"
+    },
+    {
+      "path": "[TMP]/docs/passport.pdf",
+      "hash": "91aa6ba898b034e86b8dc9c0a286c67a39617981eeebef256ec87d4b565acf2a",
+      "doc_type": "passport",
+      "confidence": 0.97,
+      "person_name": "Priya Example",
+      "issue_date": "2026-05-20",
+      "expiry_date": null,
+      "period_start": "2025-04-06",
+      "period_end": "2026-04-05",
+      "issuer": "Example Ltd",
+      "evidence": "synthetic",
+      "fallback_level": 0,
+      "model": "MiniMaxAI/MiniMax-M3",
+      "prompt_version": "classify-v1"
+    }
+  ],
+  "errors": [],
+  "stats": {
+    "classified": 2,
+    "errors": 0,
+    "fallback_levels": [
+      2,
+      0,
+      0,
+      0
+    ]
+  }
+}

@@ -3,6 +3,7 @@
 
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use aidm_core::classify::{Classification, Classifier, ClassifyError, DEFAULT_RETRY_BACKOFF};
 use aidm_core::db::IndexDb;
@@ -10,8 +11,8 @@ use aidm_core::extract::{CoreGraphicsRenderer, ExtractError, Extractor, Page, Si
 use aidm_core::index::IndexedFile;
 use aidm_core::pricing::Pricing;
 use aidm_core::provider::{
-    KeySource, KeychainKeySource, LlmProvider, MockProvider, OpenAiProvider, ProviderConfig,
-    RecordingProvider, ReplayProvider,
+    KeySource, KeychainKeySource, MockProvider, Provider, ProviderConfig, RecordingProvider,
+    ReplayProvider,
 };
 use aidm_core::telemetry::{Step, TraceContext};
 use anyhow::{Context, bail};
@@ -20,13 +21,16 @@ use serde::Serialize;
 
 use crate::index_cmd::{APP_DIR_NAME, default_db_path};
 
-/// Put between pages when they are joined into one text for the model. Never change it
-/// lightly: the joined text is part of every cassette key, so a new separator makes every
-/// committed cassette a miss.
+/// Between pages when joined for the model. It is part of every cassette key, so changing
+/// it makes every committed cassette miss.
 const PAGE_SEPARATOR: &str = "\n\n";
 
 /// Overrides the Keychain service `--provider live` reads its key from (docs/cli.md).
 pub const KEYCHAIN_SERVICE_ENV: &str = "AIDM_KEYCHAIN_SERVICE";
+
+/// Set to `1` for the owner's live probe: each failed model call prints the HTTP status and
+/// the server's error text to stderr. Never to logs or traces: the text may quote a document.
+pub const SHOW_PROVIDER_ERRORS_ENV: &str = "AIDM_SHOW_PROVIDER_ERRORS";
 
 /// Which model provider answers. Kept in the CLI (not core's `ProviderKind`) because only
 /// the CLI decides how a live key is read.
@@ -94,20 +98,20 @@ struct JsonStats {
     fallback_levels: [usize; 4],
 }
 
-/// The provider for this run. The recording and replay wrappers are kept as their own
-/// types so their counters can be read after the run.
+/// The provider for this run. The recording and replay handles are kept too, so their
+/// counters can be read after the run.
 pub(crate) enum Backend {
-    Plain(Box<dyn LlmProvider>),
-    Record(RecordingProvider),
-    Replay(ReplayProvider),
+    Plain(Provider),
+    Record(RecordingProvider, Provider),
+    Replay(ReplayProvider, Provider),
 }
 
 impl Backend {
-    pub(crate) fn provider(&self) -> &dyn LlmProvider {
+    pub(crate) fn provider(&self) -> &Provider {
         match self {
-            Backend::Plain(provider) => provider.as_ref(),
-            Backend::Record(provider) => provider,
-            Backend::Replay(provider) => provider,
+            Backend::Plain(provider) => provider,
+            Backend::Record(_, provider) => provider,
+            Backend::Replay(_, provider) => provider,
         }
     }
 }
@@ -298,42 +302,50 @@ pub(crate) fn make_backend(
     config: &ProviderConfig,
 ) -> anyhow::Result<Backend> {
     if let Some(dir) = replay {
-        return Ok(Backend::Replay(ReplayProvider::new(dir)));
+        let replay = ReplayProvider::new(dir);
+        let provider = Provider::replay(&replay);
+        return Ok(Backend::Replay(replay, provider));
     }
     // Checked before anything else, so no Keychain read can ever come first: a script next
     // to `live` is almost surely a mistake that would cost money.
     if provider == Some(ProviderChoice::Live) && mock_script.is_some() {
         bail!("--mock-script only works with --provider mock");
     }
-    let inner: Box<dyn LlmProvider> = match provider {
+    let inner = match provider {
         Some(ProviderChoice::Mock) => {
             // clap makes `--mock-script` required with `--provider mock`.
             let script = mock_script.context("--provider mock needs --mock-script")?;
-            Box::new(MockProvider::from_file(script)?)
+            Provider::mock(&MockProvider::from_file(script)?)
         }
         Some(ProviderChoice::Live) => {
             let key = live_key_source().api_key()?;
             if let Some(warning) = key.warning() {
                 eprintln!("warning: {warning}");
             }
-            Box::new(
-                OpenAiProvider::new(&config.base_url, &key)
-                    .context("cannot start the live provider")?,
-            )
+            Provider::live(&config.base_url, &key)
         }
         // clap requires `--provider` unless `--replay` is given.
         None => bail!("pass --provider mock|live or --replay <dir>"),
     };
+    let inner = if std::env::var(SHOW_PROVIDER_ERRORS_ENV).as_deref() == Ok("1") {
+        inner.with_error_probe(Arc::new(|detail: &str| {
+            eprintln!("provider error: {detail}");
+        }))
+    } else {
+        inner
+    };
     match record {
-        Some(dir) => Ok(Backend::Record(RecordingProvider::new(inner, dir))),
+        Some(dir) => {
+            let recording = RecordingProvider::new(inner, dir);
+            let provider = Provider::recording(&recording);
+            Ok(Backend::Record(recording, provider))
+        }
         None => Ok(Backend::Plain(inner)),
     }
 }
 
-/// Where `--provider live` reads its key: the app's Keychain item, unless
-/// `KEYCHAIN_SERVICE_ENV` names another service. Tests set it to a service that holds no
-/// key, so a test that reaches the live branch by mistake fails at the key read instead
-/// of spending money with the owner's real key.
+/// Where `--provider live` reads its key. Tests point it at an empty service, so a stray
+/// live call fails at the key read instead of spending the owner's money.
 fn live_key_source() -> KeychainKeySource {
     match std::env::var(KEYCHAIN_SERVICE_ENV) {
         Ok(service) if !service.is_empty() => KeychainKeySource::new(service),
@@ -341,13 +353,12 @@ fn live_key_source() -> KeychainKeySource {
     }
 }
 
-/// After the run: a replay miss or an unsaved cassette fails the command, so CI notices
-/// stale or missing cassettes. Only counts are printed: a cassette error's I/O text is
-/// not ours to vouch for.
+/// A replay miss or unsaved cassette fails the command, so CI notices stale cassettes.
+/// Only counts are printed: a cassette's I/O error text isn't ours to vouch for.
 pub(crate) fn finish_backend(backend: &Backend) -> anyhow::Result<()> {
     match backend {
         Backend::Plain(_) => Ok(()),
-        Backend::Record(recorder) => {
+        Backend::Record(recorder, _) => {
             eprintln!(
                 "record: {} replies already had a cassette and were not saved again",
                 recorder.skipped()
@@ -358,7 +369,7 @@ pub(crate) fn finish_backend(backend: &Backend) -> anyhow::Result<()> {
             }
             Ok(())
         }
-        Backend::Replay(replayer) => {
+        Backend::Replay(replayer, _) => {
             let misses = replayer.misses().len();
             if misses > 0 {
                 bail!("{misses} model calls had no cassette to replay");

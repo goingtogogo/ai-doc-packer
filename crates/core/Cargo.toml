@@ -8,6 +8,8 @@ repository.workspace = true
 [dependencies]
 blake3 = "1.8.9"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
+# Schema migrations counted in `user_version`, as before.
+rusqlite_migration = "2.9"
 thiserror.workspace = true
 chrono.workspace = true
 serde.workspace = true
@@ -21,32 +23,33 @@ pdf-extract = "0.12"
 # Images go to the vision model inline as base64 (provider `ContentPart::Image`). The
 # version already in Cargo.lock.
 base64 = "0.22"
-# OpenAI-compatible HTTP client (spec §7 "Providers"). `byot` lets us send our own JSON body,
-# so extra fields such as `chat_template_kwargs` reach the server as-is. `middleware` lets us
-# install the plain transport without the crate's built-in retry (the fallback chain retries).
-async-openai = { version = "0.43", features = ["chat-completion", "byot", "middleware"] }
-# Named only by the provider's transport wrapper (openai.rs `CheckedTransport`); the same
-# major versions async-openai uses, so no second copy is built.
-http = "1"
-# `stream` for `Body::wrap_stream`: the transport re-wraps a checked event stream.
-reqwest = { version = "0.13", default-features = false, features = ["stream"] }
-# Reading the event stream chunk by chunk; the version async-openai already builds.
+# Every model call goes through rig (spec §7 "Providers", ADR 0007). Pinned: rig is before
+# 1.0 and its API changes between minor versions; upgrade on purpose.
+rig-core = { version = "=0.47.2", default-features = false }
+# The agent loop (spec §7.4): rig's own runtime, not ours. Pinned with rig-core.
+rig-agent = { version = "=0.47.2", default-features = false }
+# The live HTTP transport rig calls through; ours wraps it to record and replay (spec §10).
+rig-reqwest = { version = "=0.47.2", default-features = false, features = ["rustls"] }
+# rig's structured-output field takes this type (strict `json_schema`, spec §7.3).
+schemars = "1"
 futures-util = { version = "0.3", default-features = false }
-tower = { version = "0.5", default-features = false }
-# A small runtime inside the HTTP provider only; the `LlmProvider` trait stays blocking.
+# A small runtime inside each model call only; core's API stays blocking.
 tokio = { version = "1", features = ["rt", "time", "net"] }
-# Spans around each pipeline step (spec §9), so logs and trace rows line up. async-openai
-# already builds this crate.
-tracing = "0.1"
+# Spans around each pipeline step (spec §9), so logs and trace rows line up. TRACE level is
+# compiled out of the whole build: rig logs every request body there (spec §11).
+tracing = { version = "0.1", features = ["max_level_debug"] }
+# For `telemetry::log_filter`, which every log subscriber must use.
+tracing-subscriber = { version = "0.3", default-features = false, features = ["std", "registry"] }
+# Cassettes are written to a temp file, then published atomically (no clobber).
+tempfile = "3.27.0"
 # Random trace ids (spec §9), made in core so no caller can put a path or name in one.
 uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
-tempfile = "3.27.0"
 # Local mock HTTP server for the OpenAI-compatible provider tests: no live calls.
 mockito = "1"
 # Captures log output in tests that check no request or reply body is ever logged.
-tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std", "registry"] }
 
 [target."cfg(unix)".dependencies]
 libc = "0.2"

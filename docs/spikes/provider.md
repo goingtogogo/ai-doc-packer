@@ -3,7 +3,8 @@
 Issue #2 · ADR [0003](../decisions/0003-hosted-models.md) · spec §7, §9, §15 Q9
 
 **Status: done. Verdict: GO with one model, `MiniMaxAI/MiniMax-M3.1-Flash`, for
-`classify`, `plan` and `vision`** (section 4).
+`classify`, `plan` and `vision`** (section 4). **Superseded on 2026-12-10:** that model was
+removed, and all three roles now use `MiniMaxAI/MiniMax-M3` (see the addendum at the end).
 
 The docs findings were read on 2026-12-09. The live results come from the owner's two runs
 of `spikes/provider/probe.sh` that day: 26 calls, about $0.02 in total. The agent made no
@@ -339,3 +340,21 @@ Read 2026-12-09:
   [OpenAPI spec](https://api.tokenfactory.nebius.com/openapi.json).
 - Third-party sources, unverified: [OpenRouter Nebius provider page](https://openrouter.ai/provider/nebius),
   [Agno Nebius example](https://docs.agno.com/examples/models/nebius/structured-output).
+
+## Addendum, 2026-12-10: MiniMax-M3.1-Flash removed, MiniMax-M3 chosen
+
+The live go/no-go for #113 failed. With `AIDM_SHOW_PROVIDER_ERRORS=1`, Nebius answered
+404 "The model MiniMaxAI/MiniMax-M3.1-Flash does not exist": the model had been removed.
+
+The owner probed `MiniMaxAI/MiniMax-M3` with `spikes/provider/probe.sh` the same day:
+
+| Check | Result |
+|---|---|
+| tools, roundtrip, json_schema, image, image+schema, stream | PASS |
+| Price, $ per 1M tokens in / out | 0.30 / 1.20; `image` = 0 |
+
+The catalogue lists M3's modality as text→text, yet the image calls pass. If image input
+stops working, check the catalogue first.
+
+Owner decision: `classify`, `plan` and `vision` all use `MiniMaxAI/MiniMax-M3`. The
+secondary stays `Qwen/Qwen3.8-27B` with thinking off. `pricing.toml` holds the new price.

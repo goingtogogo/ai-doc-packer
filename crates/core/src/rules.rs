@@ -1,13 +1,5 @@
-//! Deterministic rule checks on a single document (spec §5, §7.5).
-//!
-//! These are the checks the model can never override. Every function takes the
-//! `as_of` date as an argument: rule code never reads the clock, so a check gives
-//! the same answer today, in CI and in an eval run months later.
-//!
-//! Reasons are shown on the Plan card and stay on this machine. They may hold
-//! document dates, so traces and telemetry may carry only the rule and its outcome,
-//! never the reason (spec §11). Reasons also never include the name on a document
-//! or in the owner profile.
+//! Rule checks on one document (spec §5). The model can't override them. Rules take
+//! `as_of` and never read the clock; reasons may hold dates, so they never go in traces.
 
 pub mod set;
 
@@ -18,9 +10,10 @@ use crate::types::DocumentFields;
 
 /// Who the pack is for: the name set in Settings (or `--owner` on the CLI) plus any
 /// other spellings the person uses, e.g. a maiden name or a short first name.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 pub struct OwnerProfile {
     pub name: String,
+    #[serde(default)]
     pub aliases: Vec<String>,
 }
 
@@ -55,9 +48,8 @@ impl Outcome {
     }
 }
 
-/// What a result is about: a pack rule, or one of the checks the engine adds on its
-/// own for every requirement. Those extra checks are not written in a pack's `rules:`
-/// list, so they live here instead of in the YAML vocabulary (`packs::Rule`).
+/// A pack rule, or a check the engine adds to every requirement (those aren't written in
+/// a pack's `rules:`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Check {
     /// A rule named in the pack.
@@ -91,11 +83,8 @@ pub struct RuleResult {
     pub reason: String,
 }
 
-/// Checks one rule against one document.
-///
-/// Returns `None` for rules that only make sense across several documents
-/// (`most_recent`, `latest_tax_year`, `consecutive_months`, `covers_last_months`);
-/// those are checked over the whole set by `set::check_requirement`.
+/// Checks one rule on one document; `None` for set rules, which `set::check_requirement`
+/// checks over all documents.
 pub fn check_single(
     rule: Rule,
     doc: &DocumentFields,
@@ -139,9 +128,8 @@ pub fn not_expired(doc: &DocumentFields, as_of: NaiveDate) -> RuleResult {
     }
 }
 
-/// `max_age_days(n)`: issued at most `max_days` days before `as_of`.
-/// Exactly `max_days` old passes. An issue date after `as_of` fails: a document
-/// cannot be issued in the future, so the date was misread or `as_of` is wrong.
+/// `max_age_days(n)`: issued at most `n` days before `as_of`. A future issue date fails:
+/// the date was misread or `as_of` is wrong.
 pub fn max_age_days(doc: &DocumentFields, as_of: NaiveDate, max_days: u32) -> RuleResult {
     let check = Check::Rule(Rule::MaxAgeDays(max_days));
     let Some(issued) = doc.issue_date else {
@@ -176,13 +164,8 @@ pub fn max_age_days(doc: &DocumentFields, as_of: NaiveDate, max_days: u32) -> Ru
     }
 }
 
-/// `name_matches_owner`: the name on the document matches the owner's name or one
-/// of the aliases.
-///
-/// Both sides are reduced to a sorted list of lowercase words without accents, so
-/// "EXAMPLE, Álex" matches "Alex Example". Word order is ignored because passports
-/// and bank letters often put the surname first. Every word must match: a middle
-/// name the profile does not list is a mismatch, and the user adds it as an alias.
+/// `name_matches_owner`: compares sorted, accent-free words, since passports put the
+/// surname first. Every word must match; an unlisted middle name needs an alias.
 pub fn name_matches_owner(doc: &DocumentFields, owner: &OwnerProfile) -> RuleResult {
     let check = Check::Rule(Rule::NameMatchesOwner);
     let result = |outcome, reason: &str| RuleResult {
@@ -221,9 +204,8 @@ fn name_words(name: &str) -> Vec<String> {
     let mut plain = String::new();
     for c in name.to_lowercase().chars() {
         if is_combining_mark(c) {
-            // A separate accent (e.g. "n" followed by U+0303 tilde) belongs to the
-            // letter before it, so drop it rather than break the word in two.
-            // Lowercasing "İ" also produces one: "i" plus U+0307 dot above.
+            // A combining accent (or the dot from lowercasing "İ") belongs to the letter before, so
+            // drop it rather than split the word.
             continue;
         }
         if c.is_alphanumeric() {
@@ -243,11 +225,8 @@ fn is_combining_mark(c: char) -> bool {
     ('\u{0300}'..='\u{036F}').contains(&c)
 }
 
-/// Maps an accented lowercase Latin letter to its plain form, e.g. `é` -> `e`.
-///
-/// A hand-written table instead of a Unicode crate: it covers the letters UK
-/// documents realistically carry, has no dependency, and stays easy to read.
-/// Letters not listed are kept as they are.
+/// Accented Latin letter to plain (`é` → `e`). A small table, not a Unicode crate: it
+/// covers what UK documents carry and stays easy to read.
 fn fold_accent(c: char) -> String {
     let plain = match c {
         'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' | 'ă' | 'ą' => "a",

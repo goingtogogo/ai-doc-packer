@@ -1,41 +1,40 @@
-//! The desktop app (spec §6): one window with the file list on the left and the agent
-//! panel on the right. The list shows what core has indexed, as a folder tree; ⌘O adds a folder and indexes
-//! it on a background thread. The panel runs a pack through the pipeline (spec §7) and
-//! shows the Plan card; ⌘↩ copies its files into a chosen folder and ⌘Z undoes that.
-//! The status bar shows the model, fallback use, session cost and last latency.
-//! Default gpui-component styling only; no design work yet.
+//! The desktop app (spec §6): the indexed file tree on the left, the agent chat on the
+//! right, and a status bar with model, fallback use, cost and latency.
 
 mod agent_panel;
 mod apply_flow;
+mod backend;
+mod chat;
+mod classify_step;
+mod consent;
+mod folder_actions;
 mod folders;
 mod indexer;
+mod meter;
 mod pipeline;
+mod plan_card;
 mod rows;
 mod settings;
 mod tree;
+mod view;
 
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gpui_kit::component::Disableable as _;
-use gpui_kit::component::button::Button;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme as _, Icon, IconName, h_flex, list::ListItem, v_flex};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
-    App, AppContext as _, Context, Div, Entity, FocusHandle, Hsla, InteractiveElement as _,
-    IntoElement, KeyBinding, ParentElement as _, PathPromptOptions, Pixels, Render, ScrollStrategy,
-    Styled as _, Subscription, Task, TaskExt as _, UniformListScrollHandle, Window, WindowOptions,
-    div, px, uniform_list,
+    App, AppContext as _, Context, Entity, FocusHandle, KeyBinding, Pixels, ScrollStrategy,
+    Subscription, Task, TaskExt as _, UniformListScrollHandle, Window, WindowOptions, px,
 };
 
 use agent_panel::{AgentPanel, PanelEvent, RunSettings};
-use folders::{AddedFolder, added_message, plan_add, removed_message, without};
-use indexer::{IndexJob, IndexOutcome, canonical_folders, read_rows, run_index};
-use rows::{Confidence, ListGeneration, Row, filter_rows, select_next, select_prev};
-use settings::{Settings, parse_aliases};
-use tree::{KeyMove, Line, LineKind, OpenFolders, Tree, key_left, key_right};
+use folders::AddedFolder;
+use indexer::{IndexJob, read_rows};
+use rows::{ListGeneration, Row, filter_rows, select_next};
+use settings::Settings;
+use tree::{KeyMove, Line, LineKind, OpenFolders, Tree};
 
 /// Key context name: the ↑/↓ and `/` bindings only fire while the list has focus, so
 /// typing `/` in a text box still types it.
@@ -118,7 +117,8 @@ struct FileList {
 /// Which of the Plan card's file actions was asked for.
 enum FileOp {
     Apply,
-    Undo,
+    /// `None`: this session's last apply (⌘Z). `Some`: an undo the agent proposed.
+    Undo(Option<i64>),
 }
 
 /// What an index run changes in the folder list, so the status line can say what happened.
@@ -325,9 +325,10 @@ impl FileList {
         cx: &mut Context<Self>,
     ) {
         match event {
-            PanelEvent::RunRequested(pack_id) => match self.run_settings() {
+            PanelEvent::RunRequested(message) => match self.run_settings() {
                 Ok(settings) => {
-                    panel.update(cx, |panel, cx| panel.start(pack_id, settings, cx));
+                    let message = message.clone();
+                    panel.update(cx, |panel, cx| panel.start(message, settings, cx));
                 }
                 Err(message) => panel.update(cx, |panel, cx| panel.show_message(&message, cx)),
             },
@@ -340,7 +341,9 @@ impl FileList {
                 cx.notify();
             }
             PanelEvent::ApplyRequested => self.request_file_op(FileOp::Apply, cx),
-            PanelEvent::UndoRequested => self.request_file_op(FileOp::Undo, cx),
+            PanelEvent::UndoRequested(operation) => {
+                self.request_file_op(FileOp::Undo(*operation), cx)
+            }
         }
     }
 
@@ -360,18 +363,18 @@ impl FileList {
         let db = paths.db.clone();
         self.panel.update(cx, |panel, cx| match op {
             FileOp::Apply => panel.apply(db, cx),
-            FileOp::Undo => panel.undo(db, cx),
+            FileOp::Undo(operation) => panel.undo(db, operation, cx),
         });
     }
 
-    /// What a pack run needs, or why it cannot start yet.
+    /// What a chat message needs, or why it cannot start yet.
     fn run_settings(&self) -> Result<RunSettings, String> {
         let Some(paths) = &self.paths else {
             return Err("The app data folder is not available; see the status line.".into());
         };
         // One writer at a time: the run re-indexes the same database.
         if self.job.is_some() {
-            return Err("Wait for indexing to finish, then pick the pack again.".into());
+            return Err("Wait for indexing to finish, then send the message again.".into());
         }
         if self.settings.folders.is_empty() {
             return Err("Add a folder first (⌘O).".into());
@@ -396,7 +399,7 @@ impl FileList {
         })
     }
 
-    /// True, with a status line saying why, while a pack run uses the index.
+    /// True, with a status line saying why, while a chat message uses the index.
     fn panel_busy(&mut self, cx: &mut Context<Self>) -> bool {
         if self.panel.read(cx).is_busy() {
             self.status = "Wait for the agent run, Apply or Undo to finish.".to_string();
@@ -413,573 +416,6 @@ impl FileList {
             self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
         }
         cx.notify();
-    }
-
-    /// ⌘O: ask for one or more folders, then index them with the ones already added.
-    fn add_folder(&mut self, cx: &mut Context<Self>) {
-        if self.job.is_some() || self.panel_busy(cx) {
-            return;
-        }
-        let chosen = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: true,
-            prompt: Some("Add folder".into()),
-        });
-        cx.spawn(async move |this, cx| {
-            match chosen.await {
-                Ok(Ok(Some(chosen))) => {
-                    let _ = this.update(cx, |list, cx| list.add_chosen(&chosen, cx));
-                }
-                Ok(Err(err)) => {
-                    let _ = this.update(cx, |list, cx| {
-                        list.status = format!("Cannot open the folder dialog: {err:#}");
-                        cx.notify();
-                    });
-                }
-                // The user closed the dialog without choosing.
-                _ => {}
-            }
-        })
-        .detach();
-    }
-
-    /// Adds the chosen folders, or says why none were added. Never silent.
-    fn add_chosen(&mut self, chosen: &[PathBuf], cx: &mut Context<Self>) {
-        let new = match canonical_folders(chosen) {
-            Ok(new) => new,
-            Err(err) => {
-                self.status = format!("{err:#}");
-                cx.notify();
-                return;
-            }
-        };
-        let plan = plan_add(&self.settings.folders, &new);
-        if plan.added.is_empty() {
-            // Nothing new to index: re-running would change nothing the user can see.
-            self.status = plan.skipped.join(" · ");
-            cx.notify();
-            return;
-        }
-        let change = Change::Added {
-            added: plan.added,
-            skipped: plan.skipped,
-        };
-        self.start_index(plan.folders, change, cx);
-    }
-
-    /// Takes a folder off the list and re-indexes without it. Core only drops its rows
-    /// from the index; the files on disk are never touched.
-    fn remove_folder(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
-        if self.job.is_some() || self.panel_busy(cx) {
-            return;
-        }
-        let folders = without(&self.settings.folders, &folder);
-        self.start_index(folders, Change::Removed(folder), cx);
-    }
-
-    /// Re-indexes `folders` (the whole new list) on a background thread. The list is saved
-    /// only if the run finishes.
-    fn start_index(&mut self, folders: Vec<PathBuf>, change: Change, cx: &mut Context<Self>) {
-        let Some(paths) = &self.paths else { return };
-        let job = Arc::new(IndexJob::default());
-        self.job = Some(job.clone());
-        self.status.clear();
-
-        let db = paths.db.clone();
-        let home = self.home.clone();
-        let run_folders = folders.clone();
-        let work =
-            cx.background_spawn(async move { run_index(&db, &run_folders, &job, home.as_deref()) });
-        self._index = cx.spawn(async move |this, cx| {
-            let result = work.await;
-            let _ = this.update(cx, |list, cx| {
-                list.index_finished(result, folders, change, cx)
-            });
-        });
-        // Redraws the progress line while the run lasts; the job holds the numbers.
-        self._ticker = cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(PROGRESS_TICK).await;
-                let running = this.update(cx, |list, cx| {
-                    cx.notify();
-                    list.job.is_some()
-                });
-                if !matches!(running, Ok(true)) {
-                    break;
-                }
-            }
-        });
-        cx.notify();
-    }
-
-    fn index_finished(
-        &mut self,
-        result: anyhow::Result<IndexOutcome>,
-        folders: Vec<PathBuf>,
-        change: Change,
-        cx: &mut Context<Self>,
-    ) {
-        self.job = None;
-        match result {
-            Ok(IndexOutcome::Finished { rows, unreadable }) => {
-                let mut messages = match change {
-                    Change::Added { added, skipped } => {
-                        let mut messages = added_message(&added, &rows);
-                        messages.extend(skipped);
-                        messages
-                    }
-                    Change::Removed(folder) => vec![removed_message(&folder)],
-                };
-                if unreadable > 0 {
-                    messages.push(format!("{unreadable} paths could not be read"));
-                }
-                self.status = messages.join(" · ");
-                self.settings.folders = folders;
-                self.save_settings();
-                // Makes any read still in flight stale.
-                self.generation.next();
-                self.set_rows(rows, cx);
-            }
-            Ok(IndexOutcome::Cancelled) => {
-                self.status = "Indexing cancelled; nothing changed.".to_string();
-            }
-            Err(err) => self.status = format!("{err:#}"),
-        }
-        cx.notify();
-    }
-
-    fn cancel_index(&mut self, cx: &mut Context<Self>) {
-        if let Some(job) = &self.job {
-            job.request_stop();
-            cx.notify();
-        }
-    }
-
-    fn save_owner(&mut self, cx: &mut Context<Self>) {
-        self.settings.owner_name = self.owner_input.read(cx).value().trim().to_string();
-        self.settings.owner_aliases = parse_aliases(&self.aliases_input.read(cx).value());
-        if self.save_settings() {
-            self.status = "Settings saved.".to_string();
-        }
-        cx.notify();
-    }
-
-    /// Writes the settings file. On failure, says so in the status line and returns false.
-    fn save_settings(&mut self) -> bool {
-        let Some(paths) = &self.paths else {
-            return false;
-        };
-        match self.settings.save(&paths.settings) {
-            Ok(()) => true,
-            Err(err) => {
-                self.status = format!("{err:#}");
-                false
-            }
-        }
-    }
-
-    /// Column headers over the list. The side padding matches `ListItem`'s, so the
-    /// columns line up with `render_line`.
-    fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .px_3()
-            .py_1()
-            .text_sm()
-            .text_color(cx.theme().muted_foreground)
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .child(
-                columns_line()
-                    .child(name_cell(px(0.0)).child(div().truncate().child("Name")))
-                    .child(column(TYPE_WIDTH).child("Type"))
-                    .child(column(DATE_WIDTH).child("Date"))
-                    .child(column(SIZE_WIDTH).text_right().child("Size")),
-            )
-    }
-
-    fn render_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let dot_colors = DotColors {
-            high: theme.success,
-            medium: theme.warning,
-            low: theme.danger,
-            none: theme.muted_foreground,
-        };
-
-        // `processor` gives the closure the view, so each line can take clicks.
-        uniform_list(
-            "file-list",
-            self.lines.len(),
-            cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
-                range
-                    .map(|ix| this.render_line(ix, dot_colors, cx))
-                    .collect::<Vec<_>>()
-            }),
-        )
-        .track_scroll(&self.scroll)
-        .flex_1()
-        .w_full()
-    }
-
-    /// One line of the list: a folder with its chevron, or a file with its columns.
-    fn render_line(&self, ix: usize, dot_colors: DotColors, cx: &mut Context<Self>) -> ListItem {
-        let line = self.lines[ix];
-        // The indent shows the nesting; one step per level.
-        let indent = px(16.0 * line.depth as f32);
-        let name_cell = name_cell(indent);
-        // A ListItem only takes its content's width unless told otherwise; rows must span the header.
-        let item = ListItem::new(ix)
-            .w_full()
-            .selected(self.selected == Some(ix));
-        match line.kind {
-            LineKind::Folder { folder, open } => {
-                let chevron = if open {
-                    IconName::ChevronDown
-                } else {
-                    IconName::ChevronRight
-                };
-                // A click also gives the list the keyboard, so ←/→ and ↑/↓ work straight away.
-                item.on_click(cx.listener(move |this, _, window, cx| {
-                    this.focus.focus(window, cx);
-                    this.toggle_folder(ix, cx);
-                }))
-                .child(
-                    columns_line().child(
-                        name_cell
-                            .child(Icon::new(chevron).size_4().flex_shrink_0())
-                            .child(
-                                div()
-                                    .ml_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .child(self.tree.folder_name(folder).to_string()),
-                            ),
-                    ),
-                )
-            }
-            LineKind::File(row_ix) => {
-                let row = &self.rows[row_ix];
-                item.on_click(cx.listener(move |this, _, window, cx| {
-                    this.focus.focus(window, cx);
-                    this.select(Some(ix), cx);
-                }))
-                .child(
-                    columns_line()
-                        .child(
-                            name_cell
-                                // Same width as a chevron, so names line up with folders.
-                                .child(
-                                    div()
-                                        .size_4()
-                                        .flex_shrink_0()
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .child(
-                                            div()
-                                                .size_2()
-                                                .rounded_full()
-                                                .bg(dot_colors.for_confidence(row.confidence)),
-                                        ),
-                                )
-                                .child(div().ml_1().min_w_0().truncate().child(row.name.clone())),
-                        )
-                        .child(column(TYPE_WIDTH).child(row.doc_type.clone()))
-                        .child(column(DATE_WIDTH).child(row.key_date.clone()))
-                        .child(column(SIZE_WIDTH).text_right().child(row.size.clone())),
-                )
-            }
-        }
-    }
-
-    /// The line under the list: progress and Cancel while indexing, otherwise counts.
-    fn render_status(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let line = h_flex().gap_2().px_2().py_1().text_sm();
-        if let Some(job) = &self.job {
-            // The run stops before its next file, which can take a moment on a large one.
-            if job.stop_requested() {
-                return line.child("Cancelling…");
-            }
-            let (walking, done, total) = job.progress();
-            let text = if walking || total == 0 {
-                format!("Indexing… looking for documents ({total} found)")
-            } else {
-                format!("Indexing… {done} of {total} files")
-            };
-            return line.child(div().flex_1().child(text)).child(
-                Button::new("cancel-index")
-                    .label("Cancel")
-                    .on_click(cx.listener(|this, _, _, cx| this.cancel_index(cx))),
-            );
-        }
-
-        let count = if self.match_count == self.rows.len() {
-            format!("{} files", self.rows.len())
-        } else {
-            format!("{} of {} files", self.match_count, self.rows.len())
-        };
-        line.child(div().child(count))
-            .child(div().flex_1().truncate().child(self.status.clone()))
-            .child(
-                div()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("⌘O add folder · / filter · ⌘↩ apply · ⌘Z undo · ⌘, settings"),
-            )
-    }
-
-    /// The bottom bar (spec §6): model in use, fallback indicator, session cost and the
-    /// last request's latency. Metadata only, never document text or names.
-    fn render_model_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let panel = self.panel.read(cx);
-        let stats = panel.meter_stats();
-        let mut text = pipeline::status_text(&stats);
-        if panel.is_replay() {
-            text = format!("Replay (nothing sent or spent) · {text}");
-        }
-        let color = if stats.fallback {
-            cx.theme().warning
-        } else {
-            cx.theme().muted_foreground
-        };
-        h_flex()
-            .w_full()
-            .px_2()
-            .py_1()
-            .text_sm()
-            .border_t_1()
-            .border_color(cx.theme().border)
-            .text_color(color)
-            .child(text)
-    }
-
-    fn render_settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        v_flex()
-            .size_full()
-            .p_4()
-            .gap_2()
-            .child(
-                h_flex()
-                    .justify_between()
-                    .child(div().text_lg().child("Settings"))
-                    .child(Button::new("close-settings").label("Done").on_click(
-                        cx.listener(|this, _, window, cx| this.close_settings(window, cx)),
-                    )),
-            )
-            .child("Owner name")
-            .child(Input::new(&self.owner_input))
-            .child("Aliases")
-            .child(Input::new(&self.aliases_input))
-            .child(
-                h_flex().gap_2().child(
-                    Button::new("save-settings")
-                        .label("Save")
-                        .on_click(cx.listener(|this, _, _, cx| this.save_owner(cx))),
-                ),
-            )
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("The API key is read from macOS Keychain; it is not set here."),
-            )
-            .child(div().pt_2().child("Folders"))
-            .child(self.render_folders(cx))
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("Esc or ⌘, closes Settings."),
-            )
-    }
-
-    /// The added folders, each with Remove. Remove is off while a run is going, because
-    /// only one run happens at a time.
-    fn render_folders(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.settings.folders.is_empty() {
-            return v_flex()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child("No folders yet. Press ⌘O to add one.");
-        }
-        let busy = self.job.is_some();
-        let mut list = v_flex().gap_1();
-        for (ix, folder) in self.settings.folders.iter().enumerate() {
-            let shown = rows::short_folder(folder, self.home.as_deref());
-            let target = folder.clone();
-            list = list.child(
-                h_flex()
-                    .gap_2()
-                    .text_sm()
-                    .child(div().flex_1().truncate().child(shown))
-                    .child(
-                        Button::new(("remove-folder", ix))
-                            .label("Remove")
-                            .disabled(busy)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.remove_folder(target.clone(), cx)
-                            })),
-                    ),
-            );
-        }
-        list
-    }
-
-    /// Closes Settings and hands the keyboard back to the list.
-    fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.settings_open {
-            self.settings_open = false;
-            self.focus.focus(window, cx);
-            cx.notify();
-        }
-    }
-}
-
-/// A list or header line: full width and one fixed height, cells side by side.
-fn columns_line() -> Div {
-    h_flex().w_full().h(LINE_HEIGHT).gap_2()
-}
-
-/// The name cell takes the width the columns leave. The indent is a spacer that can
-/// shrink (padding can't), so a deep line in a narrow window never pushes the columns.
-fn name_cell(indent: Pixels) -> Div {
-    h_flex()
-        .flex_1()
-        .min_w_0()
-        .overflow_hidden()
-        .child(div().w(indent).flex_shrink(1.0))
-}
-
-/// A fixed-width column cell: one line, cut with an ellipsis when it doesn't fit.
-fn column(width: Pixels) -> Div {
-    div().w(width).flex_shrink_0().truncate()
-}
-
-/// The confidence dot's colours, taken from the theme once per frame.
-#[derive(Clone, Copy)]
-struct DotColors {
-    high: Hsla,
-    medium: Hsla,
-    low: Hsla,
-    none: Hsla,
-}
-
-impl DotColors {
-    fn for_confidence(&self, confidence: Confidence) -> Hsla {
-        match confidence {
-            Confidence::High => self.high,
-            Confidence::Medium => self.medium,
-            Confidence::Low => self.low,
-            Confidence::Unclassified => self.none,
-        }
-    }
-}
-
-impl Render for FileList {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Time from `main` to the first frame being drawn (spec §6 budget 500 ms).
-        if let Some(started) = self.started.take() {
-            window.on_next_frame(move |_, _| {
-                eprintln!("first frame after {} ms", started.elapsed().as_millis());
-            });
-        }
-
-        let list_body = if self.rows.is_empty() && self.job.is_none() {
-            div()
-                .flex_1()
-                .p_4()
-                .text_color(cx.theme().muted_foreground)
-                .child("No documents yet. Press ⌘O to add a folder.")
-                .into_any_element()
-        } else {
-            self.render_list(cx).into_any_element()
-        };
-
-        let right = if self.settings_open {
-            self.render_settings(cx).into_any_element()
-        } else {
-            self.panel.clone().into_any_element()
-        };
-
-        v_flex()
-            .size_full()
-            // On the root, so these work whether the list or a text box has focus.
-            .on_action(cx.listener(|this, _: &FocusAgentInput, window, cx| {
-                this.settings_open = false;
-                this.panel
-                    .update(cx, |panel, cx| panel.focus_input(window, cx));
-                cx.notify();
-            }))
-            .on_action(cx.listener(|this, _: &AddFolder, _, cx| this.add_folder(cx)))
-            .on_action(cx.listener(|this, _: &ToggleSettings, window, cx| {
-                if this.settings_open {
-                    this.close_settings(window, cx);
-                } else {
-                    this.settings_open = true;
-                    cx.notify();
-                }
-            }))
-            .on_action(
-                cx.listener(|this, _: &CloseSettings, window, cx| this.close_settings(window, cx)),
-            )
-            .on_action(
-                cx.listener(|this, _: &ApplyPlan, _, cx| this.request_file_op(FileOp::Apply, cx)),
-            )
-            .on_action(
-                cx.listener(|this, _: &UndoApply, _, cx| this.request_file_op(FileOp::Undo, cx)),
-            )
-            .child(
-                h_flex()
-                    .flex_1()
-                    .w_full()
-                    .min_h_0()
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            // Outside the list's key context, so `/` typed here is just text.
-                            .child(div().p_2().child(Input::new(&self.filter)))
-                            .child(
-                                v_flex()
-                                    .flex_1()
-                                    .w_full()
-                                    .key_context(LIST_CONTEXT)
-                                    .track_focus(&self.focus)
-                                    .on_action(cx.listener(|this, _: &SelectNext, _, cx| {
-                                        let next = select_next(this.selected, this.lines.len());
-                                        this.select(next, cx);
-                                    }))
-                                    .on_action(cx.listener(|this, _: &SelectPrev, _, cx| {
-                                        let prev = select_prev(this.selected, this.lines.len());
-                                        this.select(prev, cx);
-                                    }))
-                                    .on_action(cx.listener(|this, _: &OpenFolder, _, cx| {
-                                        let step = key_right(&this.lines, this.selected);
-                                        this.key_move(step, cx);
-                                    }))
-                                    .on_action(cx.listener(|this, _: &CloseFolder, _, cx| {
-                                        let step = key_left(&this.lines, this.selected);
-                                        this.key_move(step, cx);
-                                    }))
-                                    .on_action(cx.listener(|this, _: &FocusFilter, window, cx| {
-                                        this.filter.update(cx, |input, cx| input.focus(window, cx));
-                                    }))
-                                    .child(self.render_header(cx))
-                                    .child(list_body),
-                            )
-                            .child(self.render_status(cx)),
-                    )
-                    .child(
-                        div()
-                            .w(CHAT_WIDTH)
-                            .flex_shrink_0()
-                            .h_full()
-                            .overflow_hidden()
-                            .child(right),
-                    ),
-            )
-            .child(self.render_model_bar(cx))
     }
 }
 

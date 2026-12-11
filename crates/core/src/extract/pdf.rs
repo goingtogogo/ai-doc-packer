@@ -1,8 +1,5 @@
-//! PDF text layer to text, one entry per page (spec §7.2; docs/spikes/scanned-pdf.md §7.2).
-//!
-//! Pages are kept apart because a PDF can mix typed pages with scanned ones (a scan
-//! appended to a letter). A page with no text is reported as `Page::NoTextLayer`, so only
-//! that page needs rendering, not the whole file.
+//! PDF text layer, one entry per page: a PDF can mix typed and scanned pages, so only a
+//! page with no text (`Page::NoTextLayer`) needs rendering.
 
 use std::cell::Cell;
 use std::panic::{self, AssertUnwindSafe};
@@ -12,15 +9,11 @@ use pdf_extract::{Document, OutputError, PlainTextOutput, output_doc_page};
 
 use super::{ExtractError, Page};
 
-/// The text of every page of the PDF in `bytes`, in page order.
-///
-/// A password-protected PDF is `ExtractError::PdfLocked`, never a list of empty pages:
-/// empty pages would be rendered as blank images and sent to the model (spike §7.4).
-/// A page that fails to read fails the whole file, so no page is silently dropped.
+/// Every page's text. A locked PDF is an error, not empty pages that would be sent to the
+/// model as blank images; one bad page fails the file.
 pub fn pdf_pages(bytes: &[u8]) -> Result<Vec<Page>, ExtractError> {
-    // pdf-extract calls `unwrap()` inside on some malformed files (for example a page
-    // with no MediaBox). These are the user's files, not ours, so one odd PDF must not
-    // crash the app: a panic becomes an "unreadable" error for that file only.
+    // pdf-extract can `unwrap()` on malformed files. One odd user file must not crash the
+    // app, so a panic becomes "unreadable" for that file.
     install_quiet_hook();
     QUIET_PANICS.with(|quiet| quiet.set(true));
     let outcome = panic::catch_unwind(AssertUnwindSafe(|| read_pages(bytes)));
@@ -39,13 +32,8 @@ thread_local! {
 
 static QUIET_HOOK: Once = Once::new();
 
-/// Wraps the panic hook once, so a pdf-extract panic caught above prints nothing.
-///
-/// The default hook prints the panic message to stderr, and that message comes from
-/// inside the parser: it can quote values read from the file. A panic hook is global, so
-/// rather than swap it per call (which would race with other threads), the wrapper is
-/// installed once and stays silent only while `QUIET_PANICS` is set on the panicking
-/// thread. Every other panic goes to the hook that was there before.
+/// Silences panics caught above, whose messages can quote the file. The hook is global,
+/// so it's installed once and stays quiet only while `QUIET_PANICS` is set.
 fn install_quiet_hook() {
     QUIET_HOOK.call_once(|| {
         let previous = panic::take_hook();

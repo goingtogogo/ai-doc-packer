@@ -1,0 +1,359 @@
+---
+source: crates/cli/tests/pack.rs
+expression: "stdout.replace(tmp.to_str().unwrap(), \"[TMP]\")"
+---
+{
+  "pack": {
+    "id": "uk-visa",
+    "name": "UK visa application"
+  },
+  "as_of": "2026-12-10",
+  "complete": false,
+  "requirements": [
+    {
+      "id": "passport",
+      "label": "Passport",
+      "optional": false,
+      "status": "ok",
+      "checks": [
+        {
+          "check": "count",
+          "value": 1,
+          "outcome": "pass",
+          "reason": "1 usable file(s), needs at least 1"
+        },
+        {
+          "check": "no_duplicate_files",
+          "value": null,
+          "outcome": "pass",
+          "reason": "no file offered twice"
+        },
+        {
+          "check": "most_recent",
+          "value": null,
+          "outcome": "pass",
+          "reason": "candidate 1 is the only one"
+        }
+      ],
+      "chosen": [
+        {
+          "path": "[TMP]/docs/a-passport-new.pdf",
+          "hash": "91aa6ba898b034e86b8dc9c0a286c67a39617981eeebef256ec87d4b565acf2a",
+          "doc_type": "passport",
+          "checks": [
+            {
+              "check": "doc_type",
+              "value": null,
+              "outcome": "pass",
+              "reason": "passport is an accepted type"
+            },
+            {
+              "check": "not_expired",
+              "value": null,
+              "outcome": "pass",
+              "reason": "expires 2032-05-31, after the as-of date 2026-12-10"
+            },
+            {
+              "check": "name_matches_owner",
+              "value": null,
+              "outcome": "pass",
+              "reason": "name on document matches owner profile"
+            }
+          ],
+          "rejected_because": null,
+          "rejected_message": null,
+          "rationale": null
+        }
+      ],
+      "rejected": [
+        {
+          "path": "[TMP]/docs/b-passport-old.pdf",
+          "hash": "276da471e301db13c1405789fbdf2df20c20c51e632cbfc2eee596374b31d0a3",
+          "doc_type": "passport",
+          "checks": [
+            {
+              "check": "doc_type",
+              "value": null,
+              "outcome": "pass",
+              "reason": "passport is an accepted type"
+            },
+            {
+              "check": "not_expired",
+              "value": null,
+              "outcome": "fail",
+              "reason": "expired 2022-01-01, before the as-of date 2026-12-10"
+            },
+            {
+              "check": "name_matches_owner",
+              "value": null,
+              "outcome": "pass",
+              "reason": "name on document matches owner profile"
+            }
+          ],
+          "rejected_because": "failed_check",
+          "rejected_message": "failed: not_expired",
+          "rationale": null
+        }
+      ],
+      "rationale": null
+    },
+    {
+      "id": "right_to_work",
+      "label": "Right to live and work (e-visa share code or BRP)",
+      "optional": false,
+      "status": "ok",
+      "checks": [
+        {
+          "check": "count",
+          "value": 1,
+          "outcome": "pass",
+          "reason": "1 usable file(s), needs at least 1"
+        },
+        {
+          "check": "no_duplicate_files",
+          "value": null,
+          "outcome": "pass",
+          "reason": "no file offered twice"
+        },
+        {
+          "check": "most_recent",
+          "value": null,
+          "outcome": "pass",
+          "reason": "candidate 1 is the only one"
+        }
+      ],
+      "chosen": [
+        {
+          "path": "[TMP]/docs/e-evisa.pdf",
+          "hash": "9b75d0f394237f7feef0d6ca9a2b69bfbe3cc4e95d8f04fbe95e9be6b763de74",
+          "doc_type": "evisa",
+          "checks": [
+            {
+              "check": "doc_type",
+              "value": null,
+              "outcome": "pass",
+              "reason": "evisa is an accepted type"
+            },
+            {
+              "check": "not_expired",
+              "value": null,
+              "outcome": "pass",
+              "reason": "expires 2029-08-31, after the as-of date 2026-12-10"
+            },
+            {
+              "check": "name_matches_owner",
+              "value": null,
+              "outcome": "pass",
+              "reason": "name on document matches owner profile"
+            }
+          ],
+          "rejected_because": null,
+          "rejected_message": null,
+          "rationale": null
+        }
+      ],
+      "rejected": [],
+      "rationale": null
+    },
+    {
+      "id": "p60",
+      "label": "P60 for the latest complete tax year",
+      "optional": false,
+      "status": "ok",
+      "checks": [
+        {
+          "check": "count",
+          "value": 1,
+          "outcome": "pass",
+          "reason": "1 usable file(s), needs at least 1"
+        },
+        {
+          "check": "no_duplicate_files",
+          "value": null,
+          "outcome": "pass",
+          "reason": "no file offered twice"
+        },
+        {
+          "check": "latest_tax_year",
+          "value": null,
+          "outcome": "pass",
+          "reason": "candidate 1 covers tax year 2025-04-06 to 2026-04-05"
+        }
+      ],
+      "chosen": [
+        {
+          "path": "[TMP]/docs/c-p60.pdf",
+          "hash": "21d91e79c5101572cdfa89a25bc31ec8fad3ca4d815683bb52c70c7f0b06dc36",
+          "doc_type": "p60",
+          "checks": [
+            {
+              "check": "doc_type",
+              "value": null,
+              "outcome": "pass",
+              "reason": "p60 is an accepted type"
+            },
+            {
+              "check": "name_matches_owner",
+              "value": null,
+              "outcome": "pass",
+              "reason": "name on document matches owner profile"
+            }
+          ],
+          "rejected_because": null,
+          "rejected_message": null,
+          "rationale": null
+        }
+      ],
+      "rejected": [
+        {
+          "path": "[TMP]/docs/c-p60 (1).pdf",
+          "hash": "21d91e79c5101572cdfa89a25bc31ec8fad3ca4d815683bb52c70c7f0b06dc36",
+          "doc_type": "p60",
+          "checks": [
+            {
+              "check": "doc_type",
+              "value": null,
+              "outcome": "pass",
+              "reason": "p60 is an accepted type"
+            },
+            {
+              "check": "name_matches_owner",
+              "value": null,
+              "outcome": "pass",
+              "reason": "name on document matches owner profile"
+            }
+          ],
+          "rejected_because": "duplicate",
+          "rejected_message": "same content as another file offered for this slot",
+          "rationale": null
+        }
+      ],
+      "rationale": null
+    },
+    {
+      "id": "payslips",
+      "label": "Payslips, last 3 months",
+      "optional": false,
+      "status": "missing",
+      "checks": [
+        {
+          "check": "count",
+          "value": 3,
+          "outcome": "fail",
+          "reason": "0 usable file(s), needs at least 3"
+        },
+        {
+          "check": "no_duplicate_files",
+          "value": null,
+          "outcome": "pass",
+          "reason": "no file offered twice"
+        },
+        {
+          "check": "covers_last_months",
+          "value": 3,
+          "outcome": "fail",
+          "reason": "no usable candidate"
+        },
+        {
+          "check": "consecutive_months",
+          "value": null,
+          "outcome": "fail",
+          "reason": "no usable candidate"
+        }
+      ],
+      "chosen": [],
+      "rejected": [],
+      "rationale": null
+    },
+    {
+      "id": "bank_statements",
+      "label": "Bank statements, last 3 months",
+      "optional": false,
+      "status": "missing",
+      "checks": [
+        {
+          "check": "count",
+          "value": 1,
+          "outcome": "fail",
+          "reason": "0 usable file(s), needs at least 1"
+        },
+        {
+          "check": "no_duplicate_files",
+          "value": null,
+          "outcome": "pass",
+          "reason": "no file offered twice"
+        },
+        {
+          "check": "covers_last_months",
+          "value": 3,
+          "outcome": "fail",
+          "reason": "no usable candidate"
+        }
+      ],
+      "chosen": [],
+      "rejected": [],
+      "rationale": null
+    },
+    {
+      "id": "proof_of_address",
+      "label": "Proof of address (utility or council tax bill)",
+      "optional": false,
+      "status": "missing",
+      "checks": [
+        {
+          "check": "count",
+          "value": 1,
+          "outcome": "fail",
+          "reason": "0 usable file(s), needs at least 1"
+        },
+        {
+          "check": "no_duplicate_files",
+          "value": null,
+          "outcome": "pass",
+          "reason": "no file offered twice"
+        }
+      ],
+      "chosen": [],
+      "rejected": [
+        {
+          "path": "[TMP]/docs/d-bill.pdf",
+          "hash": "a49ddb0bf0b3c62804f44b9552c71034b08030b2c053405345bbbb503c4bd551",
+          "doc_type": "utility_bill",
+          "checks": [
+            {
+              "check": "doc_type",
+              "value": null,
+              "outcome": "pass",
+              "reason": "utility_bill is an accepted type"
+            },
+            {
+              "check": "max_age_days",
+              "value": 90,
+              "outcome": "pass",
+              "reason": "issued 2026-11-01, 39 days before 2026-12-10 (limit 90)"
+            },
+            {
+              "check": "name_matches_owner",
+              "value": null,
+              "outcome": "fail",
+              "reason": "name on document does not match owner profile or aliases"
+            }
+          ],
+          "rejected_because": "other_person",
+          "rejected_message": "the name on it does not match the owner",
+          "rationale": null
+        }
+      ],
+      "rationale": null
+    }
+  ],
+  "stats": {
+    "ok": 3,
+    "problem": 0,
+    "missing": 3,
+    "unclassified_files": 0
+  },
+  "plan_id": 1,
+  "planned_by": "rules",
+  "warnings": []
+}

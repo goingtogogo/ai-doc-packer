@@ -1,0 +1,19 @@
+# Default rules for each document type (spec §5). A custom pack ("a pack with my passport
+# and e-visa") gets one slot per type with these rules. A named pack keeps its own rules
+# and gets a default on top only where it names no rule of that name.
+# Keep these a subset of what the shipped packs ask for: a test checks the defaults change
+# neither uk-visa nor rental. `other` has no entry: it cannot be checked.
+passport: [not_expired, most_recent, name_matches_owner]
+driving_licence: [not_expired, most_recent, name_matches_owner]
+evisa: [not_expired, most_recent, name_matches_owner]
+brp: [not_expired, most_recent, name_matches_owner]
+right_to_rent: [not_expired, most_recent, name_matches_owner]
+p60: [latest_tax_year, name_matches_owner]
+p45: [name_matches_owner]
+# No most_recent for these: a named pack asks for several months of them.
+payslip: [name_matches_owner]
+bank_statement: [name_matches_owner]
+utility_bill: [{ max_age_days: 90 }, name_matches_owner]
+council_tax_bill: [{ max_age_days: 90 }, name_matches_owner]
+tenancy_agreement: [name_matches_owner]
+employment_letter: [most_recent, name_matches_owner]

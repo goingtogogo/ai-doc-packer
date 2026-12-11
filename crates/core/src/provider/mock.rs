@@ -1,19 +1,19 @@
-//! A provider that plays back scripted replies, with no network. Tests and CI use it so
-//! they never call a live model (CLAUDE.md "Money").
+//! Scripted replies with no network, for tests and CI (CLAUDE.md "Money"). Streamed like a
+//! real server's below rig, so rig reads them as real.
 
 use std::collections::VecDeque;
-use std::ops::ControlFlow;
 use std::path::Path;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
+use rig_core::http_client::{self, HeaderMap, StatusCode, StreamingResponse};
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
-use super::{ChatRequest, ChatResponse, LlmProvider, ProviderError, play_back};
+use super::transport::{MockTimeout, event_stream};
+use super::{ChatRequest, ChatResponse, FinishReason};
 
-/// One scripted answer: what the next call returns.
-///
-/// Bad JSON and cut-off replies are scripted as `Reply`s (garbage `content`, or
-/// `finish_reason: length`), because a real provider returns them as replies too.
+/// What the next call returns. Bad JSON and cut-off replies are `Reply`s, as a real
+/// provider sends them.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum MockStep {
@@ -32,32 +32,32 @@ pub enum MockScriptError {
     Parse(#[from] serde_json::Error),
 }
 
-/// Returns its script's steps in order, one per `chat()` call.
+/// Returns its script's steps in order, one per call. Use it through `Provider::mock`.
+/// Clones share the script and the request log.
+#[derive(Clone, Default)]
 pub struct MockProvider {
-    // `chat()` takes `&self` (so one provider can be shared between threads), so the
-    // script and the request log need a lock to change.
-    script: Mutex<VecDeque<MockStep>>,
-    requests: Mutex<Vec<ChatRequest>>,
+    script: Arc<Mutex<VecDeque<MockStep>>>,
+    requests: Arc<Mutex<Vec<ChatRequest>>>,
+    bodies: Arc<Mutex<Vec<Value>>>,
 }
 
 impl MockProvider {
     pub fn new(script: Vec<MockStep>) -> MockProvider {
         MockProvider {
-            script: Mutex::new(script.into()),
-            requests: Mutex::new(Vec::new()),
+            script: Arc::new(Mutex::new(script.into())),
+            requests: Arc::new(Mutex::new(Vec::new())),
+            bodies: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
     /// Reads a script from JSON: an array of steps, for example
     /// `[{"kind": "reply", "content": "hi", "finish_reason": "stop"}, {"kind": "timeout"}]`.
-    /// Lets CLI tests keep their scripts in fixture files.
     pub fn from_json(json: &str) -> Result<MockProvider, serde_json::Error> {
         let script: Vec<MockStep> = serde_json::from_str(json)?;
         Ok(MockProvider::new(script))
     }
 
-    /// Reads a script from a JSON file (format as in `from_json`). A CLI test runs `aidm`
-    /// as its own process, so it can only hand over a script as a file (#44 adds the flag).
+    /// Reads a script from a JSON file (format as in `from_json`), for CLI tests.
     pub fn from_file(path: &Path) -> Result<MockProvider, MockScriptError> {
         let json = std::fs::read_to_string(path)?;
         Ok(MockProvider::from_json(&json)?)
@@ -73,6 +73,15 @@ impl MockProvider {
             .clone()
     }
 
+    /// The JSON body of every HTTP request rig built, oldest first: exactly what a live
+    /// server would get, so tests can pin the wire shape.
+    pub fn bodies(&self) -> Vec<Value> {
+        self.bodies
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
     /// How many scripted steps are left.
     pub fn remaining(&self) -> usize {
         self.script
@@ -80,50 +89,117 @@ impl MockProvider {
             .unwrap_or_else(PoisonError::into_inner)
             .len()
     }
-}
 
-impl LlmProvider for MockProvider {
-    fn name(&self) -> &str {
-        "mock"
-    }
-
-    fn send(
-        &self,
-        request: &ChatRequest,
-        on_token: &mut dyn FnMut(&str) -> ControlFlow<()>,
-    ) -> Result<ChatResponse, ProviderError> {
+    pub(crate) fn log_request(&self, request: &ChatRequest) {
         self.requests
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(request.clone());
+    }
 
+    /// The next step as the HTTP reply rig reads.
+    pub(crate) fn answer(&self, body: &[u8]) -> http_client::Result<StreamingResponse> {
+        let body = serde_json::from_slice(body).unwrap_or(Value::Null);
+        self.bodies
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(body);
         let step = self
             .script
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .pop_front();
-
         match step {
-            Some(MockStep::Reply(response)) => play_back(response, on_token),
-            Some(MockStep::Timeout) => Err(ProviderError::Timeout),
-            Some(MockStep::Http { status, message }) => {
-                Err(ProviderError::Http { status, message })
-            }
-            Some(MockStep::Network { message }) => Err(ProviderError::Network(message)),
+            Some(MockStep::Reply(response)) => Ok(event_stream(&reply_events(&response))),
+            Some(MockStep::Timeout) => Err(http_client::Error::transient(MockTimeout)),
+            Some(MockStep::Http { status, message }) => Err(http_error(status, &message)),
+            Some(MockStep::Network { message }) => Err(http_client::Error::transient(
+                std::io::Error::other(message),
+            )),
             // Running out is a test bug, so fail loudly rather than invent a reply. 400
             // because, like a bad request, retrying the same call cannot help.
-            None => Err(ProviderError::Http {
-                status: 400,
-                message: "mock provider: script has no steps left".to_string(),
-            }),
+            None => Err(http_error(400, "mock provider: script has no steps left")),
         }
     }
+}
+
+fn http_error(status: u16, message: &str) -> http_client::Error {
+    let status = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    let body = json!({ "error": { "message": message } }).to_string();
+    http_client::Error::non_success_with_details(status, HeaderMap::new(), body)
+}
+
+/// `response` as the stream events an OpenAI-compatible server sends: the text word by
+/// word, each tool call, the finish reason, then the usage.
+pub(crate) fn reply_events(response: &ChatResponse) -> Vec<Value> {
+    let chunk = |delta: Value, finish_reason: Value| {
+        json!({
+            "id": "mock",
+            "object": "chat.completion.chunk",
+            "created": 0,
+            "model": "mock",
+            "choices": [{ "index": 0, "delta": delta, "finish_reason": finish_reason }],
+        })
+    };
+    let mut events = vec![chunk(json!({ "role": "assistant" }), Value::Null)];
+    for piece in response.content.split_inclusive(' ') {
+        events.push(chunk(json!({ "content": piece }), Value::Null));
+    }
+    for (index, call) in response.tool_calls.iter().enumerate() {
+        let delta = json!({ "tool_calls": [{
+            "index": index,
+            "id": call.id,
+            "type": "function",
+            "function": { "name": call.name, "arguments": call.arguments },
+        }] });
+        events.push(chunk(delta, Value::Null));
+    }
+    let finish = match &response.finish_reason {
+        FinishReason::Stop => "stop",
+        FinishReason::Length => "length",
+        FinishReason::ToolCalls => "tool_calls",
+        FinishReason::Other(other) => other.as_str(),
+    };
+    events.push(chunk(json!({}), json!(finish)));
+    events.push(json!({
+        "id": "mock",
+        "object": "chat.completion.chunk",
+        "created": 0,
+        "model": "mock",
+        "choices": [],
+        "usage": {
+            "prompt_tokens": response.usage.input_tokens,
+            "completion_tokens": response.usage.output_tokens,
+            "total_tokens": response.usage.input_tokens + response.usage.output_tokens,
+        },
+    }));
+    events
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::provider::{FinishReason, Message, Role, ToolCall, Usage};
+    use crate::provider::{Message, Provider, ProviderError, Role, ToolCall, Usage};
+    use std::ops::ControlFlow;
+
+    trait Chat {
+        fn chat(
+            &self,
+            request: &ChatRequest,
+            on_token: &mut dyn FnMut(&str) -> ControlFlow<()>,
+        ) -> Result<ChatResponse, ProviderError>;
+    }
+
+    // Lets the tests below call the mock as before, through a `Provider`.
+    impl Chat for MockProvider {
+        fn chat(
+            &self,
+            request: &ChatRequest,
+            on_token: &mut dyn FnMut(&str) -> ControlFlow<()>,
+        ) -> Result<ChatResponse, ProviderError> {
+            Provider::mock(self).chat(request, on_token)
+        }
+    }
 
     fn text_reply(content: &str) -> MockStep {
         MockStep::Reply(ChatResponse {
@@ -208,18 +284,12 @@ mod tests {
                 ControlFlow::Continue(())
             }
         });
-        // The tokens used before the stop are kept for the trace and cost.
-        assert_eq!(
-            result,
-            Err(ProviderError::Cancelled {
-                usage: Usage {
-                    input_tokens: 10,
-                    output_tokens: 2,
-                    estimated: true,
-                },
-                latency_ms: 0,
-            })
-        );
+        // The server sends usage last, so a stopped reply carries our estimate.
+        let Err(ProviderError::Cancelled { usage, .. }) = result else {
+            panic!("expected a cancel, got {result:?}");
+        };
+        assert!(usage.estimated);
+        assert_eq!(usage.output_tokens, 2);
         assert_eq!(seen, vec!["one ", "two "]);
     }
 
@@ -230,14 +300,16 @@ mod tests {
         }]);
         assert_eq!(
             mock.chat(&request(), &mut |_| ControlFlow::Continue(())),
-            Err(ProviderError::Network("connection refused".into()))
+            Err(ProviderError::Network(
+                "the connection failed or broke off".into()
+            ))
         );
     }
 
     #[test]
     fn scripted_tool_arguments_are_normalised_like_live_ones() {
-        // The shared step in `LlmProvider::chat` runs for every provider, so a planner
-        // tested on the mock sees the same `doc_type` names as one on the live API.
+        // `Provider::chat` normalises every reply, so a planner tested on the mock sees the
+        // same `doc_type` names as one on the live API.
         let call = ToolCall {
             id: "call_a".into(),
             name: "search_index".into(),
@@ -306,7 +378,15 @@ mod tests {
         let sent = &mock.requests()[1].messages;
         let assistant = &sent[sent.len() - 3];
         assert_eq!(assistant.role, Role::Assistant);
-        assert_eq!(assistant.tool_calls, calls);
+        // rig reads arguments as JSON, so they come back written compactly.
+        let compact: Vec<ToolCall> = calls
+            .iter()
+            .map(|call| ToolCall {
+                arguments: call.arguments.replace(": ", ":"),
+                ..call.clone()
+            })
+            .collect();
+        assert_eq!(assistant.tool_calls, compact);
         let answered: Vec<Option<&str>> = sent[sent.len() - 2..]
             .iter()
             .map(|m| {
@@ -396,11 +476,9 @@ mod tests {
     }
 
     #[test]
-    fn works_as_a_shared_trait_object() {
-        // The app holds the provider as `Box<dyn LlmProvider>` and calls it from a
-        // background thread; this only compiles if the trait allows that.
-        let provider: std::sync::Arc<dyn LlmProvider> =
-            std::sync::Arc::new(MockProvider::new(vec![text_reply("ok")]));
+    fn works_from_another_thread() {
+        // The app calls the provider from a background thread.
+        let provider = Provider::mock(&MockProvider::new(vec![text_reply("ok")]));
         let handle = std::thread::spawn(move || {
             provider.chat(&request(), &mut |_| ControlFlow::Continue(()))
         });

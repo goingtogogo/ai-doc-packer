@@ -1,0 +1,177 @@
+//! The status bar's numbers (spec §6): the model in use, whether a fallback answered,
+//! the session's cost and the last request's latency. Metadata only.
+
+use std::sync::{Arc, Mutex, PoisonError};
+
+use aidm_core::pricing::Pricing;
+use aidm_core::provider::{ChatRequest, ContentPart, Provider};
+
+/// What the status bar shows (spec §6): the model in use, whether a fallback answered,
+/// the session's cost and the last request's latency.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MeterStats {
+    /// The model of the last request that got a reply.
+    pub model: Option<String>,
+    pub last_latency_ms: Option<u64>,
+    /// The sum of every call whose model has a price.
+    pub cost_usd: f64,
+    /// Some call's model had no price, so `cost_usd` is too low.
+    pub cost_unknown: bool,
+    /// A classification this session came from the retry, the secondary model or the
+    /// keyword rules.
+    pub fallback: bool,
+}
+
+/// Counts model calls for the status bar. Lives as long as the app, so the cost is the
+/// whole session's. Holds no text, names or paths: only model ids and numbers.
+#[derive(Debug, Default)]
+pub struct SessionMeter {
+    stats: Mutex<MeterStats>,
+}
+
+impl SessionMeter {
+    pub fn stats(&self) -> MeterStats {
+        self.lock().clone()
+    }
+
+    /// One call that got a reply. `cost_usd` is `None` when the model has no price.
+    pub fn record_call(&self, model: &str, cost_usd: Option<f64>, latency_ms: u64) {
+        let mut stats = self.lock();
+        stats.model = Some(model.to_string());
+        stats.last_latency_ms = Some(latency_ms);
+        match cost_usd {
+            Some(cost) => stats.cost_usd += cost,
+            None => stats.cost_unknown = true,
+        }
+    }
+
+    pub fn record_fallback(&self) {
+        self.lock().fallback = true;
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, MeterStats> {
+        // The numbers stay usable even if a thread panicked while holding the lock.
+        self.stats.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// The status bar's text, e.g. `MiniMax-M3 · fallback used · $0.0042 · 830 ms`.
+pub fn status_text(stats: &MeterStats) -> String {
+    let Some(model) = &stats.model else {
+        return "No model calls yet".to_string();
+    };
+    // The org prefix makes the line long and says nothing new.
+    let short = model.rsplit('/').next().unwrap_or(model);
+    let mut parts = vec![short.to_string()];
+    if stats.fallback {
+        parts.push("fallback used".to_string());
+    }
+    // An unknown price is never shown as free.
+    let cost = if stats.cost_unknown {
+        format!("≥ ${:.4} (some prices unknown)", stats.cost_usd)
+    } else {
+        format!("${:.4}", stats.cost_usd)
+    };
+    parts.push(cost);
+    if let Some(ms) = stats.last_latency_ms {
+        parts.push(format!("{ms} ms"));
+    }
+    parts.join(" · ")
+}
+
+/// `provider`, recording each reply's model, cost and latency in the meter.
+pub fn metered(provider: &Provider, meter: Arc<SessionMeter>, pricing: Arc<Pricing>) -> Provider {
+    provider
+        .clone()
+        .with_after_reply(Arc::new(move |request, response| {
+            let cost = pricing.cost_usd(
+                &request.model,
+                response.usage.input_tokens,
+                response.usage.output_tokens,
+                image_count(request),
+            );
+            meter.record_call(&request.model, cost, response.latency_ms);
+        }))
+}
+
+/// Images are priced per image, on top of the tokens.
+fn image_count(request: &ChatRequest) -> u32 {
+    let count = request
+        .messages
+        .iter()
+        .flat_map(|message| &message.content)
+        .filter(|part| matches!(part, ContentPart::Image { .. }))
+        .count();
+    u32::try_from(count).unwrap_or(u32::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aidm_core::provider::{ChatResponse, FinishReason, Message, MockProvider, MockStep, Usage};
+    use std::ops::ControlFlow;
+
+    fn no_tokens() -> impl FnMut(&str) -> ControlFlow<()> {
+        |_| ControlFlow::Continue(())
+    }
+
+    #[test]
+    fn the_meter_sums_cost_and_keeps_the_last_model_and_latency() {
+        let pricing = Pricing::from_toml(
+            "[models.\"org/priced\"]\nprompt = 0.001\ncompletion = 0.002\nimage = 0.5\n",
+        )
+        .unwrap();
+        let meter = Arc::new(SessionMeter::default());
+        let answer = |latency_ms| {
+            MockStep::Reply(ChatResponse {
+                content: "ok".into(),
+                tool_calls: Vec::new(),
+                usage: Usage {
+                    input_tokens: 10,
+                    output_tokens: 5,
+                    estimated: false,
+                },
+                finish_reason: FinishReason::Stop,
+                latency_ms,
+                ttft_ms: None,
+            })
+        };
+        let mock = MockProvider::new(vec![answer(120), answer(80)]);
+        let metered = metered(&Provider::mock(&mock), meter.clone(), Arc::new(pricing));
+        metered
+            .chat(
+                &ChatRequest::new("org/priced", vec![Message::user("hi")]),
+                &mut no_tokens(),
+            )
+            .unwrap();
+        let image = ChatRequest::new(
+            "org/priced",
+            vec![Message::user_with_image("Read this.", "image/png", "AAAA")],
+        );
+        metered.chat(&image, &mut no_tokens()).unwrap();
+
+        let stats = meter.stats();
+        assert_eq!(stats.model.as_deref(), Some("org/priced"));
+        // Latency is measured, so only the cost line can be checked exactly.
+        let latency = stats.last_latency_ms.unwrap();
+        // Twice 10 × 0.001 + 5 × 0.002, plus one image at 0.5.
+        assert!((stats.cost_usd - 0.54).abs() < 1e-9, "{}", stats.cost_usd);
+        assert!(!stats.cost_unknown);
+        assert_eq!(
+            status_text(&stats),
+            format!("priced · $0.5400 · {latency} ms")
+        );
+    }
+
+    #[test]
+    fn an_unpriced_model_is_never_shown_as_free() {
+        let meter = SessionMeter::default();
+        meter.record_call("org/unknown", None, 300);
+        meter.record_fallback();
+        assert_eq!(
+            status_text(&meter.stats()),
+            "unknown · fallback used · ≥ $0.0000 (some prices unknown) · 300 ms"
+        );
+        assert_eq!(status_text(&MeterStats::default()), "No model calls yet");
+    }
+}

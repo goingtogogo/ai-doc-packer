@@ -1,18 +1,13 @@
-//! The provider API key. It lives in the macOS Keychain only (spec §11): there is no
-//! environment-variable or file fallback, so a key can't leak into a shell history, a
-//! config file or a log.
-//!
-//! `KeySource` is a small trait so code that needs a key can be tested with a fake one,
-//! and so tests never read the real Keychain item.
+//! The API key, from the macOS Keychain only (spec §11): no env or file fallback, so it
+//! can't leak into shell history, config or logs.
 
 use std::fmt;
 
 /// The Keychain service name the key is stored under (the same one the provider spike used).
 pub const NEBIUS_KEYCHAIN_SERVICE: &str = "aidm-nebius";
 
-/// Keys this long or shorter get a warning: the interactive `security add-generic-password
-/// -w` prompt silently cuts input at about 128 characters, and Nebius keys are longer. A cut
-/// key fails every call with HTTP 401, which looks like a provider problem.
+/// Shorter keys get a warning: `security -w` cuts input at ~128 characters, and a cut key
+/// fails with a 401 that looks like a provider problem.
 pub const SHORT_KEY_WARNING_LEN: usize = 128;
 
 /// The command that stores the key whole: from the clipboard, not the interactive prompt.
@@ -31,9 +26,8 @@ impl ApiKey {
         if key.is_empty() {
             return Err(KeyError::Empty);
         }
-        // The key goes into the `Authorization` header, and the HTTP crate panics on a
-        // header value with a control character, a space inside it or non-ASCII text. API
-        // keys are plain visible ASCII, so anything else means a bad paste.
+        // The HTTP crate panics on a header with control characters, spaces or non-ASCII; real
+        // keys are plain ASCII, so anything else is a bad paste.
         if !key.chars().all(|c| c.is_ascii_graphic()) {
             return Err(KeyError::BadCharacters);
         }
@@ -72,9 +66,8 @@ pub enum KeyError {
     Empty,
     #[error("the API key in Keychain is not valid UTF-8 text; {STORE_HINT}")]
     NotText,
-    /// The key holds a control character, a space or non-ASCII text, so it can't be sent
-    /// in an HTTP header. The message never says which character, so it can't leak part
-    /// of the key.
+    /// The key can't go in an HTTP header. The message never says which character, so no
+    /// part of the key leaks.
     #[error(
         "the API key has characters an API key can't contain (control characters, spaces or non-ASCII); {STORE_HINT}"
     )]
@@ -129,9 +122,8 @@ fn key_from_bytes(bytes: Vec<u8>) -> Result<ApiKey, KeyError> {
     ApiKey::new(text)
 }
 
-/// Finds the first generic password stored under `service`, whatever its account, like
-/// `security find-generic-password -s <service> -w`. The spike stored the key with
-/// account `$USER`; searching by service alone means we don't have to guess the account.
+/// The first generic password under `service`, whatever its account, so we don't have to
+/// guess which account stored it.
 #[cfg(target_os = "macos")]
 fn read_keychain(service: &str) -> Result<Vec<u8>, KeyError> {
     use security_framework::item::{ItemClass, ItemSearchOptions, SearchResult};

@@ -1,0 +1,73 @@
+{
+  "model": "mock-model",
+  "prompt_version": "agent-v1",
+  "input_hash": "f8a2f01c27aea6e14fcfaa58bee90d97961c65ca1b4e3413b6a47af3f039fe1f",
+  "scope": "ac61b9f608edbc49a84db14bf88ea05ccb9178ed59b7dfefe5221f76c4690f11",
+  "events": [
+    {
+      "choices": [
+        {
+          "delta": {
+            "role": "assistant"
+          },
+          "finish_reason": null,
+          "index": 0
+        }
+      ],
+      "created": 0,
+      "id": "mock",
+      "model": "mock",
+      "object": "chat.completion.chunk"
+    },
+    {
+      "choices": [
+        {
+          "delta": {
+            "tool_calls": [
+              {
+                "function": {
+                  "arguments": "{\"doc_types\":[\"passport\",\"utility_bill\"],\"items\":[{\"requirement_id\":\"passport\",\"doc_ids\":[\"d39\"],\"rationale\":\"Mock choice.\"},{\"requirement_id\":\"utility_bill\",\"doc_ids\":[\"d46\"],\"rationale\":\"Mock choice.\"}]}",
+                  "name": "propose_pack"
+                },
+                "id": "call-1",
+                "index": 0,
+                "type": "function"
+              }
+            ]
+          },
+          "finish_reason": null,
+          "index": 0
+        }
+      ],
+      "created": 0,
+      "id": "mock",
+      "model": "mock",
+      "object": "chat.completion.chunk"
+    },
+    {
+      "choices": [
+        {
+          "delta": {},
+          "finish_reason": "tool_calls",
+          "index": 0
+        }
+      ],
+      "created": 0,
+      "id": "mock",
+      "model": "mock",
+      "object": "chat.completion.chunk"
+    },
+    {
+      "choices": [],
+      "created": 0,
+      "id": "mock",
+      "model": "mock",
+      "object": "chat.completion.chunk",
+      "usage": {
+        "completion_tokens": 60,
+        "prompt_tokens": 900,
+        "total_tokens": 960
+      }
+    }
+  ]
+}

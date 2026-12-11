@@ -1,0 +1,4 @@
+{
+  "k": 3,
+  "agent_cassettes": "evals/cassettes/agent-mock"
+}

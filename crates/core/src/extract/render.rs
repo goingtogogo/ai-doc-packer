@@ -1,20 +1,11 @@
-//! Rendering scanned PDF pages to PNG for the vision role (spec §7.2; spike #39,
-//! docs/spikes/scanned-pdf.md). macOS draws them with its own CoreGraphics engine, the
-//! one behind Preview; it implements `PdfRenderer` (in `extract.rs`).
-//!
-//! CoreGraphics opens PDFs by path, so the renderer writes the hash-checked bytes it is
-//! given to a random-named file in the cache folder, renders the PNG next to it, reads it
-//! back and removes both. It never sees the user's file.
+//! Scanned PDF pages to PNG with macOS CoreGraphics (spike #39). It opens PDFs by path, so
+//! it renders our hash-checked copy in the cache folder, never the user's file.
 
 #[cfg(target_os = "macos")]
-use std::fs::{self, OpenOptions};
-#[cfg(target_os = "macos")]
-use std::io::Write;
+use std::fs;
 use std::path::PathBuf;
 
 use super::PdfRenderer;
-#[cfg(target_os = "macos")]
-use super::TempFiles;
 
 /// 150 dpi keeps 7 pt small print readable; 72 dpi loses it, and more adds pixels (and
 /// prompt tokens) but no readability on the spike's sample (spike §3).
@@ -46,9 +37,8 @@ pub enum RenderError {
     Io(#[from] std::io::Error),
 }
 
-/// The macOS renderer: CoreGraphics draws the page at `RENDER_DPI`, ImageIO writes the PNG.
-/// On other platforms every page is `RenderError::NotSupported`, so core still builds and
-/// a scanned PDF fails with that error instead of crashing.
+/// The macOS renderer. Elsewhere every page is `NotSupported`, so core still builds and a
+/// scan fails with that error instead of crashing.
 pub struct CoreGraphicsRenderer {
     /// The app's cache folder, for the temporary PDF and PNG. Never a folder the user
     /// added.
@@ -59,20 +49,12 @@ impl PdfRenderer for CoreGraphicsRenderer {
     #[cfg(target_os = "macos")]
     fn render_page(&self, pdf: &[u8], page: u32) -> Result<Vec<u8>, RenderError> {
         fs::create_dir_all(&self.cache_dir)?;
-        // Random names, so two extractions running at once never share a file; both
-        // files are removed on every path out of here.
-        let name = uuid::Uuid::new_v4();
-        let input = self.cache_dir.join(format!("{name}.pdf"));
-        let output = self.cache_dir.join(format!("{name}.png"));
-        let _cleanup = TempFiles(vec![input.clone(), output.clone()]);
-
-        // create_new: never overwrite a file that is already there.
-        let mut copy = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&input)?;
-        copy.write_all(pdf)?;
-        drop(copy);
+        // A fresh folder per call, so parallel renders never share a file; dropped on
+        // every path out of here.
+        let work = tempfile::TempDir::new_in(&self.cache_dir)?;
+        let input = work.path().join("input.pdf");
+        let output = work.path().join("output.png");
+        fs::write(&input, pdf)?;
 
         macos::render_file(&input, page, RENDER_DPI, &output)?;
         Ok(fs::read(&output)?)

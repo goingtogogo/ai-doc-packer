@@ -1,0 +1,73 @@
+{
+  "model": "mock-model",
+  "prompt_version": "agent-v1",
+  "input_hash": "0abe01a169777ca689add2773ee4bb461e93233c21856f762f04aa05bbe34487",
+  "scope": "7271d481b2e407fee4eee5d8790c2bcd43f4240e66a0be7d02edcfc68f4a6e59",
+  "events": [
+    {
+      "choices": [
+        {
+          "delta": {
+            "role": "assistant"
+          },
+          "finish_reason": null,
+          "index": 0
+        }
+      ],
+      "created": 0,
+      "id": "mock",
+      "model": "mock",
+      "object": "chat.completion.chunk"
+    },
+    {
+      "choices": [
+        {
+          "delta": {
+            "tool_calls": [
+              {
+                "function": {
+                  "arguments": "{\"pack_id\":\"uk-visa\",\"items\":[{\"requirement_id\":\"passport\",\"doc_ids\":[\"d38\"],\"rationale\":\"Mock choice.\"},{\"requirement_id\":\"right_to_work\",\"doc_ids\":[\"d34\"],\"rationale\":\"Mock choice.\"},{\"requirement_id\":\"p60\",\"doc_ids\":[\"d37\"],\"rationale\":\"Mock choice.\"},{\"requirement_id\":\"payslips\",\"doc_ids\":[\"d40\",\"d41\",\"d42\"],\"rationale\":\"Mock choice.\"},{\"requirement_id\":\"bank_statements\",\"doc_ids\":[\"d26\",\"d27\",\"d28\"],\"rationale\":\"Mock choice.\"},{\"requirement_id\":\"proof_of_address\",\"doc_ids\":[\"d46\"],\"rationale\":\"Mock choice.\"}]}",
+                  "name": "propose_pack"
+                },
+                "id": "call-1",
+                "index": 0,
+                "type": "function"
+              }
+            ]
+          },
+          "finish_reason": null,
+          "index": 0
+        }
+      ],
+      "created": 0,
+      "id": "mock",
+      "model": "mock",
+      "object": "chat.completion.chunk"
+    },
+    {
+      "choices": [
+        {
+          "delta": {},
+          "finish_reason": "tool_calls",
+          "index": 0
+        }
+      ],
+      "created": 0,
+      "id": "mock",
+      "model": "mock",
+      "object": "chat.completion.chunk"
+    },
+    {
+      "choices": [],
+      "created": 0,
+      "id": "mock",
+      "model": "mock",
+      "object": "chat.completion.chunk",
+      "usage": {
+        "completion_tokens": 60,
+        "prompt_tokens": 900,
+        "total_tokens": 960
+      }
+    }
+  ]
+}

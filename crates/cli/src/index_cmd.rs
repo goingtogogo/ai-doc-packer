@@ -85,16 +85,8 @@ pub(crate) fn default_db_path() -> anyhow::Result<PathBuf> {
     Ok(app_dir.join(DB_FILE_NAME))
 }
 
-/// Make every folder argument absolute and canonical before it reaches the index.
-///
-/// The database must never hold a path that only makes sense from one working folder
-/// (`aidm index .` run from two places would otherwise delete each other's rows), and
-/// core refuses relative roots. Overlapping roots are core's job (it skips paths it has
-/// already seen in one run), so they are passed through as given.
-///
-/// A folder that cannot be resolved (missing, or no permission) stops the run before the
-/// database is touched. Indexing the other folders without it would make the index mirror
-/// a smaller set of roots and drop the missing folder's rows, e.g. on an unplugged drive.
+/// Canonical folders, so `aidm index .` from two places can't delete each other's rows. A
+/// folder that can't be resolved stops the run, or its rows would be dropped.
 fn canonical_roots(dirs: &[PathBuf]) -> anyhow::Result<Vec<PathBuf>> {
     let mut roots = Vec::new();
     for dir in dirs {

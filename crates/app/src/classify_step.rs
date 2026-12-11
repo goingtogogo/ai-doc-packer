@@ -1,0 +1,287 @@
+//! The plain-code steps before the agent (spec §7, steps 1–3): re-index the folders,
+//! then classify the files that have no stored classification yet.
+
+use std::collections::HashSet;
+use std::ops::ControlFlow;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use aidm_core::classify::{Classifier, ClassifyError, DEFAULT_RETRY_BACKOFF};
+use aidm_core::db::{DbError, IndexDb, ReindexStep};
+use aidm_core::extract::{CoreGraphicsRenderer, ExtractError, Extractor, Page, SipsConverter};
+use aidm_core::index::IndexedFile;
+use aidm_core::pricing::Pricing;
+use aidm_core::provider::Provider;
+use aidm_core::telemetry::{Step, TraceContext};
+use anyhow::Context as _;
+
+use crate::pipeline::{Event, RunInput};
+
+/// Joins pages into one text for the model. Must stay the CLI's separator: the text is
+/// part of every cassette key, so a different one would miss every recorded reply.
+const PAGE_SEPARATOR: &str = "\n\n";
+
+/// How the steps before the agent ended.
+pub enum Prepared {
+    /// Done; with a note for the chat when something new was classified.
+    Ready(Option<String>),
+    /// The user pressed Stop.
+    Stopped,
+}
+
+/// Re-indexes (incremental, so unchanged files are not read again) and classifies what
+/// is new. Per-file problems are in the note.
+pub fn index_and_classify(
+    input: &RunInput,
+    provider: &Provider,
+    pricing: &Pricing,
+    db: &mut IndexDb,
+    stop: &AtomicBool,
+    send: &dyn Fn(Event),
+) -> anyhow::Result<Prepared> {
+    send(Event::Status("Indexing".to_string()));
+    let indexed = db.reindex_with_progress(&input.folders, |_| {
+        if stop.load(Ordering::Relaxed) {
+            ReindexStep::Stop
+        } else {
+            ReindexStep::Continue
+        }
+    });
+    match indexed {
+        Ok(_) => {}
+        Err(DbError::Stopped) => return Ok(Prepared::Stopped),
+        Err(err) => return Err(err).context("re-index failed"),
+    }
+    // Core's classifier always asks the model, so skipping stored ones keeps a second
+    // message free.
+    let to_classify = unclassified_files(db)?;
+    let report = classify_files(input, provider, pricing, db, &to_classify, stop, send)?;
+    if report.stopped {
+        return Ok(Prepared::Stopped);
+    }
+    Ok(Prepared::Ready(report.summary(to_classify.len())))
+}
+
+/// Files of the latest index run with no stored classification, one per content (a copy
+/// with the same hash is the same document), in path order.
+fn unclassified_files(db: &IndexDb) -> anyhow::Result<Vec<IndexedFile>> {
+    let mut files = db.current_files().context("cannot read the index")?;
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for file in files {
+        if !seen.insert(file.hash.clone()) {
+            continue;
+        }
+        let stored = db
+            .classification(&file.hash)
+            .context("cannot read a classification")?;
+        if stored.is_none() {
+            out.push(file);
+        }
+    }
+    Ok(out)
+}
+
+/// What the classify step did, for the note after it.
+#[derive(Debug, Default)]
+struct ClassifyReport {
+    classified: usize,
+    /// Answered by the retry, the secondary model or the heuristic (spec §7: the UI says
+    /// when results came from a fallback).
+    fallback: usize,
+    /// Could not be read or classified; the reasons are core's fixed messages.
+    failed: Vec<String>,
+    /// Images the user chose not to send.
+    images_skipped: usize,
+    stopped: bool,
+}
+
+impl ClassifyReport {
+    /// A note for the chat; `None` when nothing was new, so a question stays quiet.
+    fn summary(&self, total: usize) -> Option<String> {
+        if total == 0 {
+            return None;
+        }
+        let mut text = format!("Classified {} of {total} new documents.", self.classified);
+        if self.fallback > 0 {
+            text.push_str(&format!(
+                " {} answered by a fallback (retry, second model or keyword rules).",
+                self.fallback
+            ));
+        }
+        if self.images_skipped > 0 {
+            text.push_str(&format!(
+                " {} images not sent, so not read.",
+                self.images_skipped
+            ));
+        }
+        if !self.failed.is_empty() {
+            // Counted by reason, never by name: the reasons hold no paths.
+            let mut counts: Vec<(String, usize)> = Vec::new();
+            for reason in &self.failed {
+                match counts.iter_mut().find(|(r, _)| r == reason) {
+                    Some((_, n)) => *n += 1,
+                    None => counts.push((reason.clone(), 1)),
+                }
+            }
+            let parts: Vec<String> = counts
+                .iter()
+                .map(|(reason, n)| format!("{n} × {reason}"))
+                .collect();
+            text.push_str(&format!(" Not read: {}.", parts.join(", ")));
+        }
+        text.push_str("\n\n");
+        Some(text)
+    }
+}
+
+fn classify_files(
+    input: &RunInput,
+    provider: &Provider,
+    pricing: &Pricing,
+    db: &mut IndexDb,
+    files: &[IndexedFile],
+    stop: &AtomicBool,
+    send: &dyn Fn(Event),
+) -> anyhow::Result<ClassifyReport> {
+    let renderer = CoreGraphicsRenderer {
+        cache_dir: input.cache_dir.clone(),
+    };
+    let extractor = Extractor {
+        provider,
+        vision: &input.config.vision,
+        converter: &SipsConverter,
+        renderer: Some(&renderer),
+        cache_dir: &input.cache_dir,
+        pricing,
+    };
+    let classifier = Classifier {
+        provider,
+        primary: &input.config.classify,
+        secondary: &input.config.secondary,
+        pricing,
+        retry_backoff: DEFAULT_RETRY_BACKOFF,
+    };
+
+    let mut report = ClassifyReport::default();
+    for (done, file) in files.iter().enumerate() {
+        send(Event::Progress {
+            done,
+            total: files.len(),
+        });
+        if stop.load(Ordering::Relaxed) {
+            report.stopped = true;
+            return Ok(report);
+        }
+
+        let extract_trace = TraceContext::new_run(Step::Extract);
+        let extraction = match extractor.extract(db, file, &extract_trace) {
+            Ok(extraction) => extraction,
+            Err(ExtractError::Db(err)) => return Err(err).context("cannot read the index"),
+            Err(ExtractError::Provider(aidm_core::provider::ProviderError::Cancelled {
+                ..
+            })) => {
+                if stop.load(Ordering::Relaxed) {
+                    report.stopped = true;
+                    return Ok(report);
+                }
+                // Only the notice gate cancels without Stop: the user said no to sending.
+                report.images_skipped += 1;
+                continue;
+            }
+            // `ExtractError` messages never hold a path or document text.
+            Err(err) => {
+                report.failed.push(err.to_string());
+                continue;
+            }
+        };
+
+        let text = joined_text(&extraction.pages);
+        if text.trim().is_empty() {
+            report.failed.push("no text to classify".to_string());
+            continue;
+        }
+        // Only the heuristic reads the file name; it is never sent.
+        let file_name = file
+            .path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let classify_trace = extract_trace.next_step(Step::Classify);
+        let mut on_token = |_: &str| {
+            if stop.load(Ordering::Relaxed) {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        };
+        match classifier.classify(
+            db,
+            &file.hash,
+            &file_name,
+            &text,
+            &classify_trace,
+            &mut on_token,
+        ) {
+            Ok(classification) => {
+                report.classified += 1;
+                if classification.fallback_level > 0 {
+                    report.fallback += 1;
+                    input.meter.record_fallback();
+                }
+            }
+            Err(ClassifyError::Cancelled) => {
+                report.stopped = true;
+                return Ok(report);
+            }
+            // A replay miss is reported per file, like the CLI does, and the run goes on.
+            Err(err @ ClassifyError::ReplayMiss(_)) => report.failed.push(err.to_string()),
+            Err(ClassifyError::Db(err)) => {
+                return Err(err).context("cannot store a classification");
+            }
+        }
+    }
+    send(Event::Progress {
+        done: files.len(),
+        total: files.len(),
+    });
+    Ok(report)
+}
+
+/// The text of every page that has some, in page order: the same text the CLI sends.
+fn joined_text(pages: &[Page]) -> String {
+    let texts: Vec<&str> = pages
+        .iter()
+        .filter_map(|page| match page {
+            Page::Text(text) => Some(text.as_str()),
+            Page::Transcribed { text, .. } => Some(text.as_str()),
+            Page::NoTextLayer => None,
+        })
+        .collect();
+    texts.join(PAGE_SEPARATOR)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn summary_counts_reasons_without_names() {
+        let report = ClassifyReport {
+            classified: 3,
+            fallback: 1,
+            failed: vec![
+                "the PDF could not be read".into(),
+                "the PDF could not be read".into(),
+            ],
+            images_skipped: 0,
+            stopped: false,
+        };
+        assert_eq!(report.summary(0), None);
+        assert_eq!(
+            report.summary(5).unwrap(),
+            "Classified 3 of 5 new documents. 1 answered by a fallback (retry, second model \
+             or keyword rules). Not read: 2 × the PDF could not be read.\n\n"
+        );
+    }
+}
