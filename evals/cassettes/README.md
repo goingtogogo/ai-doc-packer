@@ -1,6 +1,6 @@
 # Cassettes
 
-Recorded model replies, so evals and CI run with no live provider (spec §10).
+Recorded model replies, so tests, CI and the app's demo mode run with no live provider (spec §10).
 `RecordingProvider` writes them and `ReplayProvider` serves them (`crates/core/src/provider/cassette.rs`).
 On replay, a request with no cassette fails with a `replay_miss` error.
 
@@ -48,3 +48,21 @@ Replay does not give back the live run's output word for word. There are two rea
 Scanned PDF pages (rendered by CoreGraphics) and HEIC files (converted by `sips`) are keyed by
 the converted image bytes. A different macOS version may give different bytes and so miss
 on replay. Off macOS, those files fail before any model call: the test allows for that.
+
+### Re-record (owner only, live)
+
+`classify-v2` (#136) made the classify cassettes miss, so the v1 replay tests are ignored
+with a reason naming #136 until this is run. From the repo root, in one fresh run so the
+transcribe and classify cassettes match:
+
+```sh
+cargo build -p aidm-cli
+rm -f /tmp/r.sqlite
+find evals/cassettes/v1 -name '*.json' -delete
+target/debug/aidm index fixtures/corpus/v1 --db /tmp/r.sqlite
+target/debug/aidm classify --db /tmp/r.sqlite --provider live --record evals/cassettes/v1
+grep -rl '(#136)"\]' crates | xargs sed -i '' '/(#136)"\]$/d'
+cargo test && cargo test -p aidm-app
+```
+
+Then update the cassette counts in the first paragraph under `## v1`.

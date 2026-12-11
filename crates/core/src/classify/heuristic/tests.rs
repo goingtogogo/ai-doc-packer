@@ -274,10 +274,6 @@ fn camera_and_scanner_names_are_other() {
 fn unrelated_files_are_other_with_zero_confidence() {
     for (name, text) in [
         ("IMG_2041.jpg", ""),
-        (
-            "receipt-coffee.pdf",
-            "Thank you for your purchase. Flat white £3.20",
-        ),
         ("meme.png", "when the build is green on the first try"),
         ("", ""),
     ] {
@@ -376,4 +372,15 @@ fn normalize_lowercases_and_collapses_separators() {
     assert_eq!(normalize("2025P60.pdf"), " 2025 p60 pdf ");
     assert_eq!(normalize("212kWh"), " 212 kwh ");
     assert_eq!(normalize(""), " ");
+}
+
+#[test]
+fn a_shop_receipt_is_a_receipt() {
+    let got = classify_heuristic(
+        "receipt-coffee.pdf",
+        "Thank you for your purchase. Flat white £3.20",
+    );
+    assert_eq!(got.doc_type, DocType::Receipt);
+    let got = classify_heuristic("IMG_2041.jpg", "Sample Grocers\nReceipt\nTotal £4.10");
+    assert_eq!(got.doc_type, DocType::Receipt);
 }

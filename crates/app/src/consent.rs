@@ -31,7 +31,8 @@ enum ConsentState {
 }
 
 impl Consent {
-    /// Already answered "yes": a replay run (nothing is sent) or a stored answer.
+    /// Already answered "yes", for tests about the steps rather than the notice.
+    #[cfg(test)]
     pub fn allowed() -> Consent {
         let consent = Consent::default();
         consent.answer(true);
@@ -74,6 +75,8 @@ impl Consent {
         }
         while *state == ConsentState::Waiting {
             if stop.load(Ordering::Relaxed) {
+                // Not answered: the notice goes away and is asked again on the next send.
+                *state = ConsentState::NotAsked;
                 return false;
             }
             // A timeout, not a plain wait, so Stop is noticed without an answer.
@@ -220,5 +223,6 @@ mod tests {
 
         assert!(matches!(result, Err(ProviderError::Cancelled { .. })));
         assert!(mock.requests().is_empty());
+        assert!(!consent.is_waiting());
     }
 }

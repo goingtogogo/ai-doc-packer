@@ -12,12 +12,12 @@ import { CORPUS_DIR, checkCorpus, readManifest } from "./manifest.ts";
 import { HOUSEMATE, PEOPLE } from "./people.ts";
 import { normalisePdf } from "./render.ts";
 
-test("doc types match the Rust DocType enum, minus `other`", () => {
+test("doc types match the Rust DocType enum, minus `receipt` and `other`", () => {
   // If core gains or renames a type, this fails so the generator gets a template for it.
   const rust = readFileSync(new URL("../../crates/core/src/types.rs", import.meta.url), "utf8");
   const names = [...rust.matchAll(/DocType::\w+ => "(\w+)"/g)].map((m) => m[1]);
   assert.deepEqual(
-    names.filter((n) => n !== "other"),
+    names.filter((n) => n !== "receipt" && n !== "other"),
     [...DOC_TYPES],
   );
 });

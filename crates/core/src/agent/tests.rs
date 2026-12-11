@@ -1,5 +1,6 @@
 //! The agent's tools, called directly, and whole runs on the mock provider.
 
+use std::collections::HashMap;
 use std::ops::ControlFlow;
 use std::path::Path;
 
@@ -29,7 +30,7 @@ fn offered(documents: &[PlanDoc]) -> Vec<Offered> {
                 fields: doc.fields.clone(),
             },
             text: doc.text.clone(),
-            transcribed: false,
+            transcribed: doc.transcribed,
         })
         .collect()
 }
@@ -184,6 +185,109 @@ fn check_pack_without_items_shows_what_the_rules_pick() {
     assert_eq!(slots[1]["chosen"], json!(["d2", "d3", "d4"]));
 }
 
+/// Only the passport: the test pack's payslips slot has nothing to fill it.
+fn passport_only() -> Vec<PlanDoc> {
+    documents().into_iter().take(1).collect()
+}
+
+#[test]
+fn a_search_for_a_type_with_no_document_says_so() {
+    let session = session_with(
+        passport_only(),
+        None,
+        Provider::mock(&MockProvider::new(Vec::new())),
+    );
+    let none = answer(
+        &session,
+        SEARCH_DOCUMENTS,
+        json!({"doc_types": ["payslip"]}),
+    );
+    assert!(ids(&none).is_empty());
+    let note = none["note"].as_str().unwrap();
+    assert!(
+        note.contains("No document is classified as payslip"),
+        "{note}"
+    );
+    assert!(note.contains("empty doc_ids"), "{note}");
+
+    // A passport exists, only the filter left it out: no note.
+    let filtered = answer(
+        &session,
+        SEARCH_DOCUMENTS,
+        json!({"doc_types": ["passport"], "person": "Sam Other"}),
+    );
+    assert!(ids(&filtered).is_empty());
+    assert!(filtered.get("note").is_none(), "{filtered}");
+    let found = answer(
+        &session,
+        SEARCH_DOCUMENTS,
+        json!({"doc_types": ["passport"]}),
+    );
+    assert!(found.get("note").is_none(), "{found}");
+}
+
+#[test]
+fn check_pack_says_which_slots_have_no_document_of_their_type() {
+    let session = session_with(
+        passport_only(),
+        None,
+        Provider::mock(&MockProvider::new(Vec::new())),
+    );
+    let checked = answer(&session, CHECK_PACK, json!({"pack_id": "test"}));
+    let slots = checked["slots"].as_array().unwrap();
+    assert!(slots[0].get("note").is_none(), "{checked}");
+    assert_eq!(slots[1]["status"], "missing");
+    let note = slots[1]["note"].as_str().unwrap();
+    assert!(
+        note.contains("No document is classified as payslip"),
+        "{note}"
+    );
+}
+
+/// The fixtures plus d5, a valid passport in another person's name.
+fn with_other_persons_passport() -> Vec<PlanDoc> {
+    let mut documents = documents();
+    let mut other = documents[0].clone();
+    other.id = "d5".into();
+    other.hash = "hash-other-passport".into();
+    other.fields.person_name = Some("Sam Other".into());
+    documents.push(other);
+    documents
+}
+
+#[test]
+fn a_warning_about_one_file_names_its_document_id() {
+    let session = session_with(
+        with_other_persons_passport(),
+        None,
+        Provider::mock(&MockProvider::new(Vec::new())),
+    );
+    let checked = answer(&session, CHECK_PACK, json!({"pack_id": "test"}));
+    let passport = &checked["slots"][0];
+    assert_eq!(passport["chosen"], json!(["d1"]));
+    assert_eq!(passport["rejected"][0]["id"], "d5", "{checked}");
+
+    let proposed = answer(
+        &session,
+        PROPOSE_PACK,
+        json!({"pack_id": "test", "items": [
+            {"requirement_id": "passport", "doc_ids": ["d1", "d5"], "rationale": "a"},
+            {"requirement_id": "payslips", "doc_ids": ["d2", "d3", "d4"], "rationale": "b"}
+        ]}),
+    );
+    let warnings = proposed["slots"][0]["warnings"].as_array().unwrap();
+    let on_d5: Vec<&Value> = warnings.iter().filter(|w| w["doc_id"] == "d5").collect();
+    assert!(!on_d5.is_empty(), "{proposed}");
+    assert!(on_d5.iter().all(|w| w["file"] == 2), "{proposed}");
+    assert!(on_d5.iter().any(|w| w["outcome"] == "fail"), "{proposed}");
+    assert!(
+        warnings
+            .iter()
+            .all(|w| w["doc_id"] != "d1" || w["outcome"] != "fail"),
+        "{proposed}"
+    );
+}
+
 #[test]
 fn check_pack_with_items_runs_the_rules_on_that_choice() {
     let mut documents = documents();
@@ -205,6 +309,47 @@ fn check_pack_with_items_runs_the_rules_on_that_choice() {
     assert_eq!(passport["warnings"][0]["check"], "not_expired");
     // A slot not in the items is missing, as verify reports it.
     assert_eq!(checked["slots"][1]["status"], "missing");
+}
+
+/// The model must be told which document is the copy: the warning's `doc_id` is the scan,
+/// listed first, not the PDF that is kept (#137).
+#[test]
+fn check_pack_names_the_scan_as_the_copy_by_its_doc_id() {
+    let text = "Payslip Example Ltd Alex Example January 2026 net pay 2,100.00 tax code 1257L";
+    let mut documents = documents();
+    let mut pdf = documents[1].clone();
+    pdf.id = "d5".into();
+    pdf.hash = "hash-payslip-pdf".into();
+    pdf.text = text.into();
+    let mut scan = pdf.clone();
+    scan.id = "d6".into();
+    scan.hash = "hash-payslip-scan".into();
+    scan.transcribed = true;
+    documents.push(pdf);
+    documents.push(scan);
+    let session = session_with(
+        documents,
+        None,
+        Provider::mock(&MockProvider::new(Vec::new())),
+    );
+
+    let checked = answer(
+        &session,
+        CHECK_PACK,
+        json!({"pack_id": "test", "items": [
+            {"requirement_id": "payslips", "doc_ids": ["d6", "d5"], "rationale": "a"}
+        ]}),
+    );
+
+    let payslips = &checked["slots"][1];
+    let copy = payslips["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["check"] == "no_duplicate_files" && w["file"] == 1)
+        .unwrap_or_else(|| panic!("{payslips}"));
+    assert_eq!(copy["doc_id"], "d6");
+    assert_eq!(copy["outcome"], "fail");
 }
 
 #[test]
@@ -355,6 +500,61 @@ fn cited_ids_are_found_once_each_in_order() {
     );
 }
 
+fn names() -> HashMap<String, String> {
+    [
+        ("d3", "a.pdf"),
+        ("d4", "b.pdf"),
+        ("d12", "passport.pdf"),
+        ("d42", "passport.pdf"),
+    ]
+    .into_iter()
+    .map(|(id, name)| (id.to_string(), name.to_string()))
+    .collect()
+}
+
+#[test]
+fn shown_text_names_files_for_ids_and_writes_dates_like_the_file_list() {
+    let names = names();
+    assert_eq!(
+        shown_text("The current one [d42] was issued on 2022-06-01.", &names),
+        "The current one passport.pdf was issued on Jun 1, 2022."
+    );
+    // Ids used as the noun still read as a sentence.
+    assert_eq!(
+        shown_text("It's in [d12].", &names),
+        "It's in passport.pdf."
+    );
+    assert_eq!(
+        shown_text("Your files are [d3] and [d4].", &names),
+        "Your files are a.pdf and b.pdf."
+    );
+    assert_eq!(
+        shown_text("Your passport ([d42]) expires 2032-05-31.", &names),
+        "Your passport (passport.pdf) expires May 31, 2032."
+    );
+    assert_eq!(shown_text("See [d3, d4].", &names), "See a.pdf, b.pdf.");
+    // An id no tool returned has no file to name.
+    assert_eq!(
+        shown_text("Old one [d99] expired.", &names),
+        "Old one expired."
+    );
+    // Not a citation or not a real date: left as written.
+    assert_eq!(
+        shown_text("See [notes] and [d] from 2022-13-45.", &names),
+        "See [notes] and [d] from 2022-13-45."
+    );
+}
+
+#[test]
+fn every_id_that_gets_a_link_is_also_named_in_the_text() {
+    let text = "Your passport [ d3 ] and [d4 , d12].";
+    assert_eq!(cited_ids(text), ["d3", "d4", "d12"]);
+    assert_eq!(
+        shown_text(text, &names()),
+        "Your passport a.pdf and b.pdf, passport.pdf."
+    );
+}
+
 fn agent_run<T>(
     mock: &MockProvider,
     run: impl FnOnce(&Agent, &IndexDb, &Context) -> T,
@@ -420,6 +620,78 @@ fn a_pack_run_returns_the_proposed_plan_and_the_closing_text() {
         .map(|t| t["function"]["name"].as_str().unwrap())
         .collect();
     assert_eq!(tools.len(), 6, "{tools:?}");
+}
+
+#[test]
+fn a_pack_with_a_missing_slot_is_proposed_without_running_to_the_turn_limit() {
+    let proposal = json!({"pack_id": "test", "items": [
+        {"requirement_id": "passport", "doc_ids": ["d1"], "rationale": "Valid passport."},
+        {"requirement_id": "payslips", "doc_ids": [], "rationale": "No payslips found."}
+    ]});
+    let mock = MockProvider::new(vec![
+        turn(
+            "",
+            vec![call("call_a", CHECK_PACK, r#"{"pack_id": "test"}"#)],
+        ),
+        turn(
+            "",
+            vec![call("call_b", PROPOSE_PACK, &proposal.to_string())],
+        ),
+        turn("Your payslips are missing.", Vec::new()),
+    ]);
+    let (result, _db) = agent_run(&mock, |agent, db, context| {
+        let trace = TraceContext::new_run(Step::Agent);
+        agent.build_pack_from(db, context, &pack(), passport_only(), &trace, &mut |_| {
+            ControlFlow::Continue(())
+        })
+    });
+    let run = result.unwrap();
+    assert_eq!(run.plan.turns, 3);
+    assert_eq!(run.plan.items[0].doc_ids, ["d1"]);
+    assert_eq!(run.plan.items[1].requirement_id, "payslips");
+    assert!(run.plan.items[1].doc_ids.is_empty());
+    // The model was told no payslip exists before it proposed.
+    let second = mock.bodies()[1]["messages"].to_string();
+    assert!(
+        second.contains("No document is classified as payslip"),
+        "{second}"
+    );
+}
+
+#[test]
+fn a_pack_run_drops_a_document_the_rules_flag_and_proposes_again() {
+    let plan = |passports: &[&str]| {
+        json!({"pack_id": "test", "items": [
+            {"requirement_id": "passport", "doc_ids": passports, "rationale": "a"},
+            {"requirement_id": "payslips", "doc_ids": ["d2", "d3", "d4"], "rationale": "b"}
+        ]})
+        .to_string()
+    };
+    let mock = MockProvider::new(vec![
+        turn(
+            "",
+            vec![call("call_a", CHECK_PACK, r#"{"pack_id": "test"}"#)],
+        ),
+        turn("", vec![call("call_b", PROPOSE_PACK, &plan(&["d1", "d5"]))]),
+        turn("", vec![call("call_c", PROPOSE_PACK, &plan(&["d1"]))]),
+        turn("All documents pass.", Vec::new()),
+    ]);
+    let (result, _db) = agent_run(&mock, |agent, db, context| {
+        let trace = TraceContext::new_run(Step::Agent);
+        agent.build_pack_from(
+            db,
+            context,
+            &pack(),
+            with_other_persons_passport(),
+            &trace,
+            &mut |_| ControlFlow::Continue(()),
+        )
+    });
+    let run = result.unwrap();
+    assert_eq!(run.plan.items[0].doc_ids, ["d1"]);
+    // The first proposal's answer told the model which document failed.
+    let third = mock.bodies()[2]["messages"].to_string();
+    assert!(third.contains(r#"\"doc_id\":\"d5\""#), "{third}");
 }
 
 #[test]
@@ -611,6 +883,28 @@ fn a_question_is_answered_with_the_documents_it_cites() {
 }
 
 #[test]
+fn an_off_topic_question_gets_the_one_line_refusal_and_no_tool_call() {
+    let refusal = "I can only help with your documents, for example: when does my passport expire?";
+    let mock = MockProvider::new(vec![turn(refusal, Vec::new())]);
+    let (result, _db) = agent_run(&mock, |agent, db, context| {
+        let trace = TraceContext::new_run(Step::Agent);
+        agent.ask(db, context, &[], "What is Python?", &trace, &mut |_| {
+            ControlFlow::Continue(())
+        })
+    });
+    let answer = result.unwrap();
+    assert_eq!(answer.text, refusal);
+    assert!(answer.cited.is_empty());
+    assert_eq!(answer.proposal, None);
+    assert_eq!(answer.turns, 1);
+    let bodies = mock.bodies();
+    assert_eq!(bodies.len(), 1);
+    let system = bodies[0]["messages"][0]["content"].as_str().unwrap();
+    assert!(system.contains("You are not a general assistant."));
+    assert!(system.contains(refusal));
+}
+
+#[test]
 fn the_newest_prompt_file_is_the_one_built_in_and_names_every_tool() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../prompts/agent");
     let newest = std::fs::read_dir(&dir)
@@ -631,6 +925,7 @@ fn the_newest_prompt_file_is_the_one_built_in_and_names_every_tool() {
         assert!(AGENT_PROMPT.contains(&format!("`{name}`")), "{name}");
     }
     assert!(AGENT_PROMPT.contains(&format!("at most {MAX_TURNS} turns")));
+    assert!(AGENT_PROMPT.contains("without calling `propose_pack`"));
 }
 
 #[test]

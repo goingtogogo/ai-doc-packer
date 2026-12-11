@@ -6,13 +6,13 @@ use aidm_core::picker::{
     Rejected, candidates, failed_check_rejection, is_near_copy, preferred_paths,
 };
 use aidm_core::rules::set::check_requirement;
-use aidm_core::rules::{Outcome, OwnerProfile};
-use aidm_core::verify::VerifiedItem;
+use aidm_core::rules::{Check, Outcome, OwnerProfile};
+use aidm_core::verify::{VerifiedItem, is_copied};
 use anyhow::bail;
 use chrono::NaiveDate;
 
-/// One requirement as the agent chose it. Status comes from verify alone; checks are
-/// re-run only to list them in full.
+/// One requirement as the agent chose it. `chosen` is what Apply copies; the rest of what
+/// the model listed is rejected. Status comes from verify; checks are re-run to list them.
 pub(super) fn from_plan(
     req: &Requirement,
     item: &VerifiedItem,
@@ -27,7 +27,9 @@ pub(super) fn from_plan(
             .map(|o| (o.path.as_str(), o.candidate.hash.as_str())),
     );
     let mut chosen = Vec::new();
-    for hash in &item.hashes {
+    // Files the model listed that Apply leaves out, and whether verify found them a copy.
+    let mut left_out = Vec::new();
+    for (i, hash) in item.hashes.iter().enumerate() {
         let found = preferred
             .get(hash)
             .and_then(|path| offered.iter().find(|o| &o.path == path));
@@ -38,7 +40,20 @@ pub(super) fn from_plan(
                 req.id
             );
         };
-        chosen.push(file.clone());
+        // A hash the model listed twice is one file: shown once.
+        let seen = chosen.iter().any(|c: &Offered| c.path == file.path)
+            || left_out
+                .iter()
+                .any(|(o, _): &(Offered, bool)| o.path == file.path);
+        if seen {
+            continue;
+        }
+        let n = i + 1;
+        if is_copied(item, n) {
+            chosen.push(file.clone());
+        } else {
+            left_out.push((file.clone(), is_listed_copy(item, n)));
+        }
     }
 
     let checked = check_requirement(req, &candidates(&chosen), as_of, owner);
@@ -54,14 +69,42 @@ pub(super) fn from_plan(
         }
     }
 
+    let listed: Vec<Offered> = left_out.iter().map(|(o, _)| o.clone()).collect();
+    let listed_results = check_requirement(req, &candidates(&listed), as_of, owner).per_candidate;
+    let mut rejected = Vec::new();
+    for ((o, copy), results) in left_out.into_iter().zip(listed_results) {
+        let (code, message) = if copy {
+            let exact = chosen.iter().any(|c| c.candidate.hash == o.candidate.hash);
+            let message = if exact {
+                EXACT_COPY_MESSAGE
+            } else {
+                NEAR_COPY_MESSAGE
+            };
+            (REJECT_DUPLICATE, message.to_string())
+        } else if let Some(rejection) = failed_check_rejection(&results) {
+            rejection
+        } else {
+            (
+                REJECT_NOT_CHOSEN,
+                "verify left it out of the pack".to_string(),
+            )
+        };
+        rejected.push(Rejected {
+            offered: o,
+            results,
+            code,
+            message,
+        });
+    }
+
     let others: Vec<Offered> = offered
         .iter()
         .filter(|o| req.doc_types.contains(&o.candidate.fields.doc_type))
         .filter(|o| !chosen.iter().any(|c| c.path == o.path))
+        .filter(|o| !listed.iter().any(|l| l.path == o.path))
         .cloned()
         .collect();
     let other_results = check_requirement(req, &candidates(&others), as_of, owner).per_candidate;
-    let mut rejected = Vec::new();
     for (o, results) in others.into_iter().zip(other_results) {
         let (code, message) = if item.hashes.contains(&o.candidate.hash) {
             (REJECT_DUPLICATE, EXACT_COPY_MESSAGE.to_string())
@@ -91,4 +134,11 @@ pub(super) fn from_plan(
         rejected,
         rationale: item.rationale.clone(),
     })
+}
+
+/// True if verify left file `n` out as a copy of another file in the slot.
+fn is_listed_copy(item: &VerifiedItem, n: usize) -> bool {
+    item.warnings
+        .iter()
+        .any(|w| w.file == Some(n) && w.check == Check::NoDuplicateFiles.name())
 }

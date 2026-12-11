@@ -11,13 +11,16 @@ rusqlite = { version = "0.43.0", features = ["bundled"] }
 # Schema migrations counted in `user_version`, as before.
 rusqlite_migration = "2.9"
 thiserror.workspace = true
-chrono.workspace = true
+# `alloc` for `format`: answers write dates as the app does (`agent::date_label`).
+chrono = { workspace = true, features = ["alloc"] }
 serde.workspace = true
 serde_json.workspace = true
 # Maintained fork of the deprecated serde_yaml; same API.
 serde_yaml_ng.workspace = true
 toml = "0.8"
 walkdir = "2"
+# Finds `[d3]` ids and ISO dates in an answer to rewrite them for the user.
+regex = "1"
 # PDF text layer to text, page by page (spec §7.2). Pure Rust, so it builds on Ubuntu CI too.
 pdf-extract = "0.12"
 # Images go to the vision model inline as base64 (provider `ContentPart::Image`). The
@@ -30,8 +33,6 @@ rig-core = { version = "=0.47.2", default-features = false }
 rig-agent = { version = "=0.47.2", default-features = false }
 # The live HTTP transport rig calls through; ours wraps it to record and replay (spec §10).
 rig-reqwest = { version = "=0.47.2", default-features = false, features = ["rustls"] }
-# rig's structured-output field takes this type (strict `json_schema`, spec §7.3).
-schemars = "1"
 futures-util = { version = "0.3", default-features = false }
 # A small runtime inside each model call only; core's API stays blocking.
 tokio = { version = "1", features = ["rt", "time", "net"] }

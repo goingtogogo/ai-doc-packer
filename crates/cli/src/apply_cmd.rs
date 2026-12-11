@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use aidm_core::apply::{ApplyPlan, KeepReason, PlanItem, apply, undo};
 use aidm_core::index::hash_file;
-use aidm_core::verify::ItemStatus;
+use aidm_core::verify::{ItemStatus, files_to_copy};
 use anyhow::{Context, bail};
 use serde::Serialize;
 
@@ -105,7 +105,9 @@ pub fn run_apply(args: ApplyArgs) -> anyhow::Result<()> {
             // The pack file was edited since the plan was made: the id still says what
             // the slot is.
             .unwrap_or_else(|| item.requirement_id.clone());
-        for (n, hash) in item.hashes.iter().enumerate() {
+        // Only the owner's files of an accepted type: none for a missing slot.
+        let hashes = files_to_copy(item);
+        for (n, hash) in hashes.iter().enumerate() {
             let Some(source) = source_by_hash.get(hash) else {
                 bail!(
                     "a file of plan {plan_id} is no longer in the index; run `aidm index` \
@@ -115,7 +117,7 @@ pub fn run_apply(args: ApplyArgs) -> anyhow::Result<()> {
             let source = PathBuf::from(source);
             check_unchanged(&source, hash)?;
             // One file: `01-passport.pdf`. Several: `03-payslips-1.pdf`, `04-payslips-2.pdf`.
-            let name = if item.hashes.len() == 1 {
+            let name = if hashes.len() == 1 {
                 item.requirement_id.clone()
             } else {
                 format!("{}-{}", item.requirement_id, n + 1)

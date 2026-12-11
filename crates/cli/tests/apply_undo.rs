@@ -236,3 +236,34 @@ fn undo_of_an_unknown_operation_fails() {
     assert_eq!(output.status.code(), Some(1));
     assert!(stderr(&output).contains("no apply operation with id 99"));
 }
+
+#[test]
+fn apply_skips_files_the_model_put_in_missing_slots() {
+    // The owner's 12 vs 3: the model named the same three files for every slot.
+    let setup = Setup::new(true);
+    let every: &[&str] = &["d1", "d5", "d3"];
+    let (out, _) = setup.plan_json(serde_json::json!([
+        propose(&[
+            ("passport", &["d1"], "Passport."),
+            ("right_to_work", &["d5"], "eVisa."),
+            ("p60", &["d3"], "P60."),
+            ("payslips", every, "All I have."),
+            ("bank_statements", every, "All I have."),
+            ("proof_of_address", every, "All I have."),
+        ]),
+        done()
+    ]));
+    assert_eq!(req(&out, "payslips")["status"], "missing");
+    let plan_id = out["plan_id"].to_string();
+
+    let applied = setup.apply_json(&plan_id, &setup.tmp.path().join("out"));
+    assert_eq!(
+        names(&applied["files"]),
+        [
+            "01-passport.pdf",
+            "02-right-to-work.pdf",
+            "03-p60.pdf",
+            "README.txt"
+        ]
+    );
+}

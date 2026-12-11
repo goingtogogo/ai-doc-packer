@@ -167,11 +167,16 @@ fn the_same_file_twice_is_flagged_and_counts_once() {
     let found = checks(payslips);
     assert!(found.contains(&("count", Outcome::Fail, None)), "{found:?}");
     assert!(found.contains(&("no_duplicate_files", Outcome::Fail, None)));
+    assert!(found.contains(&("no_duplicate_files", Outcome::Fail, Some(3))));
+    assert_eq!(
+        files_to_copy(payslips),
+        ["hash-payslip-01", "hash-payslip-02"]
+    );
 }
 
-#[test]
-fn a_scan_of_a_proposed_payslip_is_flagged_as_a_duplicate() {
-    // Fixture text; `tests/dupes_v1.rs` checks the real v1 pair (`Scan 14.pdf`).
+/// The September payslip as a PDF and as a scan (`transcribed`), with fixture text;
+/// `tests/dupes_v1.rs` checks the real v1 pairs.
+fn with_scanned_payslip() -> Vec<PlanDoc> {
     let text = "Payslip Example Ltd Alex Example September 2026 net pay 2,100.00 tax code 1257L";
     let mut docs = docs();
     let mut pdf = docs[1].clone();
@@ -180,29 +185,99 @@ fn a_scan_of_a_proposed_payslip_is_flagged_as_a_duplicate() {
     let mut scan = pdf.clone();
     scan.hash = "hash-Scan 14.pdf".into();
     scan.text = format!("{text} ");
+    scan.transcribed = true;
     docs.push(pdf);
     docs.push(scan);
+    docs
+}
+
+fn duplicate_warnings(item: &VerifiedItem) -> Vec<&Warning> {
+    item.warnings
+        .iter()
+        .filter(|w| w.check == "no_duplicate_files")
+        .collect()
+}
+
+#[test]
+fn a_scan_of_a_proposed_payslip_is_flagged_and_not_copied() {
     let plan = plan(vec![item(
         "payslips",
         &["hash-payslip-2026-09.pdf", "hash-Scan 14.pdf"],
         "Two payslips.",
     )]);
 
-    let verified = run(&plan, &docs);
+    let verified = run(&plan, &with_scanned_payslip());
 
     let payslips = &verified.items[1];
     assert_eq!(payslips.status, ItemStatus::Problem);
-    let flagged: Vec<&Warning> = payslips
-        .warnings
-        .iter()
-        .filter(|w| w.check == "no_duplicate_files")
-        .collect();
-    assert_eq!(flagged.len(), 1, "{:?}", payslips.warnings);
-    assert_eq!(flagged[0].outcome, Outcome::Fail);
+    let flagged = duplicate_warnings(payslips);
+    assert_eq!(flagged.len(), 2, "{:?}", payslips.warnings);
+    assert_eq!(flagged[0].file, None);
     assert!(
         flagged[0].reason.contains("files 1 and 2"),
         "{}",
         flagged[0].reason
+    );
+    assert_eq!(flagged[1].file, Some(2));
+    assert!(
+        flagged[1].reason.contains("a copy of file 1"),
+        "{}",
+        flagged[1].reason
+    );
+    assert_eq!(files_to_copy(payslips), ["hash-payslip-2026-09.pdf"]);
+}
+
+#[test]
+fn the_pdf_is_kept_when_the_scan_is_listed_first() {
+    let plan = plan(vec![item(
+        "payslips",
+        &[
+            "hash-Scan 14.pdf",
+            "hash-payslip-2026-09.pdf",
+            "hash-passport",
+        ],
+        "Two payslips.",
+    )]);
+
+    let verified = run(&plan, &with_scanned_payslip());
+
+    let payslips = &verified.items[1];
+    let flagged = duplicate_warnings(payslips);
+    assert_eq!(flagged[1].file, Some(1), "{flagged:?}");
+    assert!(flagged[1].reason.contains("a copy of file 2"));
+    // With the scan left out of the rules, file 3's results must still say file 3.
+    assert!(checks(payslips).contains(&("doc_type", Outcome::Fail, Some(3))));
+    assert_eq!(files_to_copy(payslips), ["hash-payslip-2026-09.pdf"]);
+}
+
+#[test]
+fn a_scan_does_not_count_as_another_payslip() {
+    // Three files, but two hold the September payslip: the count must fail.
+    let plan = plan(vec![item(
+        "payslips",
+        &[
+            "hash-payslip-02",
+            "hash-payslip-2026-09.pdf",
+            "hash-Scan 14.pdf",
+        ],
+        "Three payslips.",
+    )]);
+
+    let verified = run(&plan, &with_scanned_payslip());
+
+    let payslips = &verified.items[1];
+    let count = payslips.warnings.iter().find(|w| w.check == "count");
+    assert!(
+        count.is_some_and(|w| w.reason.starts_with("2 usable")),
+        "{:?}",
+        payslips.warnings
+    );
+    // Results for the kept files still name their place in the model's list.
+    assert!(
+        payslips
+            .warnings
+            .iter()
+            .all(|w| w.file != Some(3) || w.check == "no_duplicate_files")
     );
 }
 
@@ -408,4 +483,55 @@ fn statuses_read_back_from_their_names() {
         assert_eq!(ItemStatus::parse(status.as_str()), Some(status));
     }
     assert_eq!(ItemStatus::parse("done"), None);
+}
+
+#[test]
+fn a_missing_slot_stuffed_with_other_files_copies_none() {
+    let verified = run(
+        &plan(vec![
+            item("passport", &["hash-payslip-01", "hash-payslip-02"], "Here."),
+            item("payslips", &PAYSLIPS, "Last three months."),
+        ]),
+        &docs(),
+    );
+
+    assert_eq!(verified.items[0].status, ItemStatus::Missing);
+    assert!(files_to_copy(&verified.items[0]).is_empty());
+    assert_eq!(files_to_copy(&verified.items[1]), PAYSLIPS);
+}
+
+#[test]
+fn a_wrong_type_file_in_a_problem_slot_is_not_copied() {
+    let mut hashes = PAYSLIPS.to_vec();
+    hashes.insert(1, "hash-passport");
+    let verified = run(
+        &plan(vec![
+            item("passport", &["hash-passport"], "Valid passport."),
+            item("payslips", &hashes, "Last three months."),
+        ]),
+        &docs(),
+    );
+
+    let payslips = &verified.items[1];
+    assert_eq!(payslips.status, ItemStatus::Problem);
+    assert_eq!(payslips.hashes.len(), 4, "verify keeps what the model said");
+    assert_eq!(files_to_copy(payslips), PAYSLIPS);
+}
+
+#[test]
+fn a_file_whose_name_could_not_be_checked_is_still_copied() {
+    let mut docs = docs();
+    docs[0].fields.person_name = None;
+    let verified = run(
+        &plan(vec![item(
+            "passport",
+            &["hash-passport"],
+            "Valid passport.",
+        )]),
+        &docs,
+    );
+
+    let passport = &verified.items[0];
+    assert!(checks(passport).contains(&("name_matches_owner", Outcome::Unknown, Some(1))));
+    assert_eq!(files_to_copy(passport), ["hash-passport"]);
 }

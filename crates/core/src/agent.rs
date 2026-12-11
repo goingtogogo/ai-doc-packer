@@ -6,10 +6,12 @@ mod engine;
 mod tests;
 pub mod tools;
 
+use std::collections::HashMap;
 use std::ops::ControlFlow;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use chrono::NaiveDate;
+use regex::{Captures, Regex};
 use rig_core::message::Message;
 use serde_json::json;
 
@@ -29,11 +31,11 @@ use engine::Engine;
 use tools::{ClassifySetup, Session, SessionInput, rig_tools};
 
 /// The agent's system prompt. Built into the binary so a missing file can never change
-/// what is sent; a new prompt is a new file (`v2.md`) and a new version id.
-pub const AGENT_PROMPT: &str = include_str!("../../../prompts/agent/v1.md");
+/// what is sent; a new prompt is a new file (`v3.md`) and a new version id.
+pub const AGENT_PROMPT: &str = include_str!("../../../prompts/agent/v3.md");
 
 /// Recorded in every request, trace and cassette key built from `AGENT_PROMPT`.
-pub const AGENT_PROMPT_VERSION: &str = "agent-v1";
+pub const AGENT_PROMPT_VERSION: &str = "agent-v3";
 
 /// The models and prices one run uses.
 pub struct Agent<'a> {
@@ -273,23 +275,53 @@ struct Request {
     scope: String,
 }
 
+// Constant patterns, checked by the tests: `expect` cannot fail at run time.
+/// A `[d3]` or `[ d3, d4 ]` citation: the spaces before it, then its ids.
+static CITATION: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"([ \t]*)\[\s*(d\d+(?:\s*,\s*d\d+)*)\s*\]").expect("a constant pattern")
+});
+
+static ISO_DATE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\b\d{4}-\d{2}-\d{2}\b").expect("a constant pattern"));
+
 /// The ids written as `[d3]` in `text`, each once, in order.
 pub fn cited_ids(text: &str) -> Vec<String> {
     let mut ids: Vec<String> = Vec::new();
-    for part in text.split('[').skip(1) {
-        let Some((inside, _)) = part.split_once(']') else {
-            continue;
-        };
-        for id in inside.split(',').map(str::trim) {
-            let numbered = id
-                .strip_prefix('d')
-                .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
-            if numbered && !ids.iter().any(|known| known == id) {
+    for found in CITATION.captures_iter(text) {
+        for id in found[2].split(',').map(str::trim) {
+            if !ids.iter().any(|known| known == id) {
                 ids.push(id.to_string());
             }
         }
     }
     ids
+}
+
+/// An answer as the user reads it: each `[d3]` becomes its file name from `names` (by
+/// id), and dates are written as the file list writes them. An unknown id is dropped.
+pub fn shown_text(text: &str, names: &HashMap<String, String>) -> String {
+    let named = CITATION.replace_all(text, |found: &Captures| {
+        let files: Vec<&str> = found[2]
+            .split(',')
+            .filter_map(|id| names.get(id.trim()).map(String::as_str))
+            .collect();
+        if files.is_empty() {
+            String::new()
+        } else {
+            format!("{}{}", &found[1], files.join(", "))
+        }
+    });
+    ISO_DATE
+        .replace_all(&named, |found: &Captures| match found[0].parse() {
+            Ok(date) => date_label(date),
+            Err(_) => found[0].to_string(),
+        })
+        .into_owned()
+}
+
+/// "May 31, 2032": the app's file list and its answers write dates this way.
+pub fn date_label(date: NaiveDate) -> String {
+    date.format("%b %-d, %Y").to_string()
 }
 
 /// The task for a pack request: the pack's requirements and the as-of date. Ids, labels,

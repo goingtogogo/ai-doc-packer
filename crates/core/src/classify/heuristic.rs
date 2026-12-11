@@ -174,6 +174,11 @@ const RULES: &[Rule] = &[
             "full time",
         ],
     },
+    Rule {
+        doc_type: DocType::Receipt,
+        titles: &["receipt", "receipts"],
+        clues: &["thank you for your purchase"],
+    },
 ];
 
 /// Classifies from the file name and text. Pass the name, not the path: folders like

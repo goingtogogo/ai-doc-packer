@@ -597,7 +597,7 @@
     },
     {
       "file": "jordan/receipt-sample-grocers.pdf",
-      "docType": "other",
+      "docType": "receipt",
       "person": "jordan",
       "title": "Shop receipt",
       "issuer": "Sample Grocers (fictional)",
@@ -608,7 +608,7 @@
     },
     {
       "file": "priya/receipt-photo.jpg",
-      "docType": "other",
+      "docType": "receipt",
       "person": "priya",
       "title": "Shop receipt",
       "issuer": "Sample Grocers (fictional)",

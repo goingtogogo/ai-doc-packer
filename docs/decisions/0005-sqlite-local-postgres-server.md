@@ -1,6 +1,6 @@
 # 0005 — SQLite in the app, PostgreSQL only on the server
 
-Status: **Accepted** (hosting decided in week 4)
+Status: **Superseded by [0008](0008-golden-set-no-server.md)** (no server: SQLite only)
 
 ## Context
 The app must work offline for one person. The live dashboard needs a shared store for

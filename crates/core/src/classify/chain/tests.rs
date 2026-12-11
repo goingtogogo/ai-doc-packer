@@ -125,14 +125,14 @@ fn level_0_the_primary_answers_with_the_prompt_file_and_schema() {
     assert_eq!(result.fields, expected_good());
     assert_eq!(result.fallback_level, 0);
     assert_eq!(result.model, setup.primary.model);
-    assert_eq!(result.prompt_version.as_deref(), Some("classify-v1"));
+    assert_eq!(result.prompt_version.as_deref(), Some("classify-v2"));
     assert_eq!(setup.db.classification("h1").unwrap(), Some(result));
 
     let requests = provider.requests();
     assert_eq!(requests.len(), 1);
     let request: &ChatRequest = &requests[0];
     assert_eq!(request.model, setup.primary.model);
-    assert_eq!(request.prompt_version.as_deref(), Some("classify-v1"));
+    assert_eq!(request.prompt_version.as_deref(), Some("classify-v2"));
     assert_eq!(request.json_schema, Some(classification_schema()));
     assert_eq!(request.messages[0].role, Role::System);
     assert_eq!(text_of(&request.messages[0]), CLASSIFY_PROMPT);

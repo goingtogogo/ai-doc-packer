@@ -3,6 +3,8 @@
 
 use std::collections::HashSet;
 use std::ops::ControlFlow;
+use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use aidm_core::classify::{Classifier, ClassifyError, DEFAULT_RETRY_BACKOFF};
@@ -10,15 +12,26 @@ use aidm_core::db::{DbError, IndexDb, ReindexStep};
 use aidm_core::extract::{CoreGraphicsRenderer, ExtractError, Extractor, Page, SipsConverter};
 use aidm_core::index::IndexedFile;
 use aidm_core::pricing::Pricing;
-use aidm_core::provider::Provider;
+use aidm_core::provider::{Provider, ProviderConfig};
 use aidm_core::telemetry::{Step, TraceContext};
 use anyhow::Context as _;
 
+use crate::meter::SessionMeter;
 use crate::pipeline::{Event, RunInput};
 
 /// Joins pages into one text for the model. Must stay the CLI's separator: the text is
 /// part of every cassette key, so a different one would miss every recorded reply.
 const PAGE_SEPARATOR: &str = "\n\n";
+
+/// What classifying needs besides the provider: shared by a chat message and the run that
+/// follows adding a folder.
+pub struct ClassifySetup {
+    /// The app's cache folder, for rendered PDF pages and converted HEIC images.
+    pub cache_dir: PathBuf,
+    pub config: ProviderConfig,
+    /// The status bar's numbers; shared by every run of this app session.
+    pub meter: Arc<SessionMeter>,
+}
 
 /// How the steps before the agent ended.
 pub enum Prepared {
@@ -54,7 +67,20 @@ pub fn index_and_classify(
     // Core's classifier always asks the model, so skipping stored ones keeps a second
     // message free.
     let to_classify = unclassified_files(db)?;
-    let report = classify_files(input, provider, pricing, db, &to_classify, stop, send)?;
+    // Usually so: files are classified when their folder is added.
+    if to_classify.is_empty() {
+        return Ok(Prepared::Ready(None));
+    }
+    let progress = |done, total| send(Event::Progress { done, total });
+    let report = classify_files(
+        &input.classify,
+        provider,
+        pricing,
+        db,
+        &to_classify,
+        stop,
+        &progress,
+    )?;
     if report.stopped {
         return Ok(Prepared::Stopped);
     }
@@ -63,7 +89,7 @@ pub fn index_and_classify(
 
 /// Files of the latest index run with no stored classification, one per content (a copy
 /// with the same hash is the same document), in path order.
-fn unclassified_files(db: &IndexDb) -> anyhow::Result<Vec<IndexedFile>> {
+pub fn unclassified_files(db: &IndexDb) -> anyhow::Result<Vec<IndexedFile>> {
     let mut files = db.current_files().context("cannot read the index")?;
     files.sort_by(|a, b| a.path.cmp(&b.path));
     let mut seen = HashSet::new();
@@ -84,7 +110,7 @@ fn unclassified_files(db: &IndexDb) -> anyhow::Result<Vec<IndexedFile>> {
 
 /// What the classify step did, for the note after it.
 #[derive(Debug, Default)]
-struct ClassifyReport {
+pub struct ClassifyReport {
     classified: usize,
     /// Answered by the retry, the secondary model or the heuristic (spec §7: the UI says
     /// when results came from a fallback).
@@ -93,12 +119,12 @@ struct ClassifyReport {
     failed: Vec<String>,
     /// Images the user chose not to send.
     images_skipped: usize,
-    stopped: bool,
+    pub stopped: bool,
 }
 
 impl ClassifyReport {
     /// A note for the chat; `None` when nothing was new, so a question stays quiet.
-    fn summary(&self, total: usize) -> Option<String> {
+    pub fn summary(&self, total: usize) -> Option<String> {
         if total == 0 {
             return None;
         }
@@ -135,40 +161,39 @@ impl ClassifyReport {
     }
 }
 
-fn classify_files(
-    input: &RunInput,
+/// Extracts and classifies `files` in order, storing each answer. `progress` gets
+/// `(done, total)` before each file and once at the end.
+pub fn classify_files(
+    setup: &ClassifySetup,
     provider: &Provider,
     pricing: &Pricing,
     db: &mut IndexDb,
     files: &[IndexedFile],
     stop: &AtomicBool,
-    send: &dyn Fn(Event),
+    progress: &dyn Fn(usize, usize),
 ) -> anyhow::Result<ClassifyReport> {
     let renderer = CoreGraphicsRenderer {
-        cache_dir: input.cache_dir.clone(),
+        cache_dir: setup.cache_dir.clone(),
     };
     let extractor = Extractor {
         provider,
-        vision: &input.config.vision,
+        vision: &setup.config.vision,
         converter: &SipsConverter,
         renderer: Some(&renderer),
-        cache_dir: &input.cache_dir,
+        cache_dir: &setup.cache_dir,
         pricing,
     };
     let classifier = Classifier {
         provider,
-        primary: &input.config.classify,
-        secondary: &input.config.secondary,
+        primary: &setup.config.classify,
+        secondary: &setup.config.secondary,
         pricing,
         retry_backoff: DEFAULT_RETRY_BACKOFF,
     };
 
     let mut report = ClassifyReport::default();
     for (done, file) in files.iter().enumerate() {
-        send(Event::Progress {
-            done,
-            total: files.len(),
-        });
+        progress(done, files.len());
         if stop.load(Ordering::Relaxed) {
             report.stopped = true;
             return Ok(report);
@@ -227,7 +252,7 @@ fn classify_files(
                 report.classified += 1;
                 if classification.fallback_level > 0 {
                     report.fallback += 1;
-                    input.meter.record_fallback();
+                    setup.meter.record_fallback();
                 }
             }
             Err(ClassifyError::Cancelled) => {
@@ -241,10 +266,7 @@ fn classify_files(
             }
         }
     }
-    send(Event::Progress {
-        done: files.len(),
-        total: files.len(),
-    });
+    progress(files.len(), files.len());
     Ok(report)
 }
 

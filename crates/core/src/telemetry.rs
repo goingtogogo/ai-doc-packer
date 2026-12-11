@@ -198,7 +198,7 @@ impl TraceContext {
 /// Provider and model name of a heuristic hop's trace row.
 pub const HEURISTIC: &str = "heuristic";
 
-/// The filter every log subscriber (CLI, app, server) must use. rig logs a server's
+/// The filter every log subscriber (CLI, app) must use. rig logs a server's
 /// error text at WARN, and that text may quote a document (spec §11).
 pub fn log_filter() -> tracing_subscriber::filter::Targets {
     tracing_subscriber::filter::Targets::new()

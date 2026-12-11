@@ -1,6 +1,7 @@
 //! One chat message on a background thread (spec §7): index and classify what's new, then
 //! the agent answers or builds a pack. Events go to the panel over a channel.
 
+use std::collections::HashMap;
 use std::ops::ControlFlow;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -9,22 +10,23 @@ use std::sync::mpsc::Sender;
 
 use aidm_core::agent::{
     Agent, AgentError, AgentEvent, Answer, ChatTurn, Context as AgentContext, UndoProposal,
+    shown_text,
 };
 use aidm_core::db::IndexDb;
 use aidm_core::packs::{Pack, Packs};
 use aidm_core::picker::{classified_files, pick, preferred_paths, rules_plan};
-use aidm_core::planner::load_documents;
+use aidm_core::planner::{PlanDoc, load_documents};
 use aidm_core::pricing::Pricing;
-use aidm_core::provider::{ModelRole, Provider, ProviderConfig};
+use aidm_core::provider::{ModelRole, Provider};
 use aidm_core::rules::OwnerProfile;
 use aidm_core::telemetry::{Step, TraceContext};
 use aidm_core::verify::verify;
 use anyhow::{Context as _, bail};
 use chrono::NaiveDate;
 
-use crate::classify_step::{Prepared, index_and_classify};
+use crate::classify_step::{ClassifySetup, Prepared, index_and_classify};
 use crate::consent::{Consent, notice_gate};
-use crate::meter::{SessionMeter, metered};
+use crate::meter::metered;
 use crate::plan_card::{PlanCard, saved_card};
 
 /// What the background thread tells the panel, in order.
@@ -40,6 +42,9 @@ pub enum Event {
     Text(String),
     /// The agent called this tool: shown as a step (spec §6).
     Tool(String),
+    /// Each document's file name by id, sent before the agent starts: the chat shows
+    /// the name where the agent writes `[d3]`.
+    FileNames(HashMap<String, String>),
 }
 
 /// What the user sent: their words, and the pack when they clicked a pack button.
@@ -92,11 +97,7 @@ pub struct RunInput {
     pub packs_dir: PathBuf,
     pub owner: OwnerProfile,
     pub as_of: NaiveDate,
-    /// The app's cache folder, for rendered PDF pages and converted HEIC images.
-    pub cache_dir: PathBuf,
-    pub config: ProviderConfig,
-    /// The status bar's numbers; shared by every run of this app session.
-    pub meter: Arc<SessionMeter>,
+    pub classify: ClassifySetup,
 }
 
 /// How a message ended when it did not fail.
@@ -147,7 +148,11 @@ pub fn run_message(
     };
     let pricing = Pricing::bundled().context("cannot read the bundled prices")?;
     // The gate asks before the meter counts, so a request the user refused is never counted.
-    let metered = metered(provider, input.meter.clone(), Arc::new(pricing.clone()));
+    let metered = metered(
+        provider,
+        input.classify.meter.clone(),
+        Arc::new(pricing.clone()),
+    );
     let gate = notice_gate(&metered, consent.clone(), stop.clone());
 
     let mut db = IndexDb::open(&input.db_path)
@@ -161,14 +166,20 @@ pub fn run_message(
     if documents.is_empty() {
         bail!("no classified documents yet");
     }
+    let files = document_files(&db, &documents)?;
+    let names: HashMap<String, String> = files
+        .iter()
+        .map(|file| (file.id.clone(), file.name.clone()))
+        .collect();
+    send(Event::FileNames(names.clone()));
 
     send(Event::Status("Thinking".to_string()));
     let packs = Packs::open(&input.packs_dir).context("cannot read the packs folder")?;
     let agent = Agent {
         provider: &gate,
-        role: input.config.role(ModelRole::Plan),
-        classify: input.config.role(ModelRole::Classify),
-        secondary: &input.config.secondary,
+        role: input.classify.config.role(ModelRole::Plan),
+        classify: input.classify.config.role(ModelRole::Classify),
+        secondary: &input.classify.config.secondary,
         pricing: &pricing,
     };
     let context = AgentContext {
@@ -199,9 +210,10 @@ pub fn run_message(
                     // The model proposes; verify re-runs every rule and sets the status.
                     let plan = verify(pack, &run.plan, &run.documents, input.as_of, &input.owner)
                         .context("the plan could not be checked")?;
+                    let card = saved_card(&mut db, pack, &plan, None)?;
                     Reply {
                         text: run.text,
-                        card: Some(saved_card(&mut db, pack, &plan, None)?),
+                        card: Some(named_rationales(card, &names)),
                         links: Vec::new(),
                         undo: run.undo,
                     }
@@ -230,7 +242,7 @@ pub fn run_message(
                 // shown; the provider's HTTP text may quote the request.
                 Err(error) => bail!("{error}"),
             };
-            answer_reply(&mut db, input, answer)?
+            answer_reply(&mut db, input, answer, &files, &names)?
         }
     };
     Ok(RunEnd::Replied(Box::new(reply)))
@@ -285,31 +297,16 @@ fn rules_card(
     saved_card(db, pack, &plan, Some(warning))
 }
 
-/// A question's answer: its links, and a Plan card if the agent proposed a pack.
-fn answer_reply(db: &mut IndexDb, input: &RunInput, answer: Answer) -> anyhow::Result<Reply> {
-    let card = match &answer.proposal {
-        Some(proposed) => {
-            let plan = verify(
-                &proposed.pack,
-                &proposed.plan,
-                &proposed.documents,
-                input.as_of,
-                &input.owner,
-            )
-            .context("the plan could not be checked")?;
-            Some(saved_card(db, &proposed.pack, &plan, None)?)
-        }
-        None => None,
-    };
+/// Each document's file, by the ids the agent uses: the same copy the picker and the CLI
+/// show. A document whose file is gone has none.
+fn document_files(db: &IndexDb, documents: &[PlanDoc]) -> anyhow::Result<Vec<FileLink>> {
     let files = db.current_files().context("cannot read the index")?;
     let paths: Vec<(String, String)> = files
         .iter()
         .map(|f| (f.path.to_string_lossy().into_owned(), f.hash.clone()))
         .collect();
-    // One path per document: the same copy the picker and the CLI show.
     let path_by_hash = preferred_paths(paths.iter().map(|(p, h)| (p.as_str(), h.as_str())));
-    let links = answer
-        .cited
+    let links = documents
         .iter()
         .filter_map(|doc| {
             let path = PathBuf::from(path_by_hash.get(&doc.hash)?);
@@ -321,6 +318,45 @@ fn answer_reply(db: &mut IndexDb, input: &RunInput, answer: Answer) -> anyhow::R
             })
         })
         .collect();
+    Ok(links)
+}
+
+/// The model writes the card's reasons too: shown like its answers, ids as file names.
+fn named_rationales(mut card: PlanCard, names: &HashMap<String, String>) -> PlanCard {
+    for item in &mut card.items {
+        item.rationale = item.rationale.take().map(|text| shown_text(&text, names));
+    }
+    card
+}
+
+/// A question's answer: its links, and a Plan card if the agent proposed a pack.
+fn answer_reply(
+    db: &mut IndexDb,
+    input: &RunInput,
+    answer: Answer,
+    files: &[FileLink],
+    names: &HashMap<String, String>,
+) -> anyhow::Result<Reply> {
+    let card = match &answer.proposal {
+        Some(proposed) => {
+            let plan = verify(
+                &proposed.pack,
+                &proposed.plan,
+                &proposed.documents,
+                input.as_of,
+                &input.owner,
+            )
+            .context("the plan could not be checked")?;
+            let card = saved_card(db, &proposed.pack, &plan, None)?;
+            Some(named_rationales(card, names))
+        }
+        None => None,
+    };
+    let links = answer
+        .cited
+        .iter()
+        .filter_map(|doc| files.iter().find(|file| file.id == doc.id).cloned())
+        .collect();
     Ok(Reply {
         text: answer.text,
         card,
@@ -329,5 +365,7 @@ fn answer_reply(db: &mut IndexDb, input: &RunInput, answer: Answer) -> anyhow::R
     })
 }
 
+#[cfg(test)]
+mod soak;
 #[cfg(test)]
 mod tests;

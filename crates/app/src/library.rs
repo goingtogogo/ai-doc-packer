@@ -1,0 +1,535 @@
+//! The user's library: settings, the indexed rows and the running index job. A plain
+//! entity with no view; the file list, Settings and the status line read it.
+
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
+
+use gpui_kit::{AppContext as _, Context, EventEmitter, PathPromptOptions, Task};
+
+use crate::agent_panel::RunSettings;
+use crate::folders::{AddedFolder, added_message, plan_add, removed_message, without};
+use crate::indexer::{
+    ClassifyOutcome, ClassifyRun, IndexJob, IndexOutcome, canonical_folders, read_rows,
+    run_classify, run_index,
+};
+use crate::rows::{ListGeneration, Row};
+use crate::settings::{self, Settings};
+
+/// How often the progress line redraws while indexing.
+const PROGRESS_TICK: Duration = Duration::from_millis(100);
+
+/// Where the app keeps its files. `None` if the data folder could not be made; the list
+/// then stays empty and the status line says why.
+struct Paths {
+    /// The app data folder; core's `provider.toml` lives here too.
+    dir: PathBuf,
+    settings: PathBuf,
+    db: PathBuf,
+}
+
+/// What an index run changes in the folder list, so the status line can say what happened.
+enum Change {
+    /// `skipped` holds one message per chosen folder that was not added, and why.
+    Added {
+        added: Vec<AddedFolder>,
+        skipped: Vec<String>,
+    },
+    Removed(PathBuf),
+}
+
+pub enum LibraryEvent {
+    /// The rows were replaced. Not on every notify: the progress tick notifies ten times
+    /// a second, and the file list must not rebuild its tree that often.
+    RowsChanged,
+    /// An index run finished: the root starts classifying what is new (spec §7, steps 1–3).
+    Indexed,
+}
+
+pub struct Library {
+    paths: Option<Paths>,
+    settings: Settings,
+    home: Option<PathBuf>,
+    // `Rc` so the file list shares the rows instead of copying them.
+    rows: Rc<[Row]>,
+    /// The running index or classify run, if any. Only one runs at a time.
+    job: Option<Arc<IndexJob>>,
+    /// The last thing worth telling the user (an error, "cancelled", how many files).
+    status: String,
+    /// Tags each list read, so a slow start-up read cannot replace a newer list.
+    generation: ListGeneration,
+    // GPUI cancels a task when it is dropped, so running tasks are kept here.
+    _load: Task<()>,
+    _index: Task<()>,
+    _ticker: Task<()>,
+}
+
+impl EventEmitter<LibraryEvent> for Library {}
+
+impl Library {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        let mut status = String::new();
+        let paths = match settings::app_dir() {
+            Ok(dir) => Some(Paths {
+                settings: settings::settings_path(&dir),
+                db: settings::db_path(&dir),
+                dir,
+            }),
+            Err(err) => {
+                status = format!("{err:#}");
+                None
+            }
+        };
+        let settings = match &paths {
+            Some(paths) => Settings::load(&paths.settings).unwrap_or_else(|err| {
+                status = format!("{err:#}");
+                Settings::default()
+            }),
+            None => Settings::default(),
+        };
+        let mut library = Self {
+            paths,
+            settings,
+            home: dirs::home_dir(),
+            rows: Rc::from(Vec::new()),
+            job: None,
+            status,
+            generation: ListGeneration::default(),
+            _load: Task::ready(()),
+            _index: Task::ready(()),
+            _ticker: Task::ready(()),
+        };
+        library.load_rows(cx);
+        library
+    }
+
+    pub fn settings(&self) -> &Settings {
+        &self.settings
+    }
+
+    pub fn rows(&self) -> Rc<[Row]> {
+        self.rows.clone()
+    }
+
+    pub fn home(&self) -> Option<&Path> {
+        self.home.as_deref()
+    }
+
+    pub fn status(&self) -> &str {
+        &self.status
+    }
+
+    pub fn job(&self) -> Option<&IndexJob> {
+        self.job.as_deref()
+    }
+
+    /// Indexing or classifying: either writes the index database.
+    pub fn is_indexing(&self) -> bool {
+        self.job.is_some()
+    }
+
+    /// The app data folder and whether the first-run notice was accepted: what the panel
+    /// needs to build a [`ClassifyRun`].
+    pub fn classify_settings(&self) -> Option<(PathBuf, bool)> {
+        let paths = self.paths.as_ref()?;
+        Some((
+            paths.dir.clone(),
+            self.settings.provider_notice_acknowledged,
+        ))
+    }
+
+    pub fn db_path(&self) -> Option<PathBuf> {
+        self.paths.as_ref().map(|paths| paths.db.clone())
+    }
+
+    pub fn set_status(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.status = text.to_string();
+        cx.notify();
+    }
+
+    /// Reads the list from the index database on a background thread, so start-up does
+    /// not wait on the disk.
+    pub fn load_rows(&mut self, cx: &mut Context<Self>) {
+        let Some(paths) = &self.paths else { return };
+        let db = paths.db.clone();
+        let home = self.home.clone();
+        let tag = self.generation.next();
+        let work = cx.background_spawn(async move { read_rows(&db, home.as_deref()) });
+        self._load = cx.spawn(async move |this, cx| {
+            let result = work.await;
+            // `Err` here means the window was closed; nothing left to update.
+            let _ = this.update(cx, |library, cx| match result {
+                // An index run finished while this read was slow: its list is newer.
+                Ok(_) if !library.generation.is_current(tag) => {}
+                Ok(rows) => library.set_rows(rows, cx),
+                Err(err) => library.set_status(&format!("{err:#}"), cx),
+            });
+        });
+    }
+
+    fn set_rows(&mut self, rows: Vec<Row>, cx: &mut Context<Self>) {
+        self.rows = rows.into();
+        cx.emit(LibraryEvent::RowsChanged);
+        cx.notify();
+    }
+
+    /// ⌘O: asks for one or more folders, then indexes them with the ones already added.
+    /// The caller has checked that nothing else uses the index.
+    pub fn add_folder(&mut self, cx: &mut Context<Self>) {
+        if self.job.is_some() {
+            return;
+        }
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: true,
+            prompt: Some("Add folder".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            match chosen.await {
+                Ok(Ok(Some(chosen))) => {
+                    let _ = this.update(cx, |library, cx| library.add_chosen(&chosen, cx));
+                }
+                Ok(Err(err)) => {
+                    let message = format!("Cannot open the folder dialog: {err:#}");
+                    let _ = this.update(cx, |library, cx| library.set_status(&message, cx));
+                }
+                // The user closed the dialog without choosing.
+                _ => {}
+            }
+        })
+        .detach();
+    }
+
+    /// Adds the chosen folders, or says why none were added. Never silent.
+    fn add_chosen(&mut self, chosen: &[PathBuf], cx: &mut Context<Self>) {
+        let new = match canonical_folders(chosen) {
+            Ok(new) => new,
+            Err(err) => return self.set_status(&format!("{err:#}"), cx),
+        };
+        let plan = plan_add(&self.settings.folders, &new);
+        if plan.added.is_empty() {
+            // Nothing new to index: re-running would change nothing the user can see.
+            return self.set_status(&plan.skipped.join(" · "), cx);
+        }
+        let change = Change::Added {
+            added: plan.added,
+            skipped: plan.skipped,
+        };
+        self.start_index(plan.folders, change, cx);
+    }
+
+    /// Takes a folder off the list and re-indexes without it. Core only drops its rows
+    /// from the index; the files on disk are never touched.
+    pub fn remove_folder(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
+        if self.job.is_some() {
+            return;
+        }
+        let folders = without(&self.settings.folders, &folder);
+        self.start_index(folders, Change::Removed(folder), cx);
+    }
+
+    /// Re-indexes `folders` (the whole new list) on a background thread. The list is saved
+    /// only if the run finishes.
+    fn start_index(&mut self, folders: Vec<PathBuf>, change: Change, cx: &mut Context<Self>) {
+        let Some(paths) = &self.paths else { return };
+        let job = Arc::new(IndexJob::default());
+        self.job = Some(job.clone());
+        self.status.clear();
+
+        let db = paths.db.clone();
+        let home = self.home.clone();
+        let run_folders = folders.clone();
+        let work =
+            cx.background_spawn(async move { run_index(&db, &run_folders, &job, home.as_deref()) });
+        self._index = cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |library, cx| {
+                library.index_finished(result, folders, change, cx)
+            });
+        });
+        self.start_ticker(cx);
+    }
+
+    /// Redraws the progress line while a run lasts; the job holds the numbers.
+    fn start_ticker(&mut self, cx: &mut Context<Self>) {
+        self._ticker = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(PROGRESS_TICK).await;
+                let running = this.update(cx, |library, cx| {
+                    cx.notify();
+                    library.job.is_some()
+                });
+                if !matches!(running, Ok(true)) {
+                    break;
+                }
+            }
+        });
+        cx.notify();
+    }
+
+    fn index_finished(
+        &mut self,
+        result: anyhow::Result<IndexOutcome>,
+        folders: Vec<PathBuf>,
+        change: Change,
+        cx: &mut Context<Self>,
+    ) {
+        self.job = None;
+        match result {
+            Ok(IndexOutcome::Finished { rows, unreadable }) => {
+                let mut messages = match change {
+                    Change::Added { added, skipped } => {
+                        let mut messages = added_message(&added, &rows);
+                        messages.extend(skipped);
+                        messages
+                    }
+                    Change::Removed(folder) => vec![removed_message(&folder)],
+                };
+                if unreadable > 0 {
+                    messages.push(format!("{unreadable} paths could not be read"));
+                }
+                self.status = messages.join(" · ");
+                // Before `set_rows`: the file list builds its tree from these folders.
+                self.settings.folders = folders;
+                self.save_settings();
+                // Makes any read still in flight stale.
+                self.generation.next();
+                self.set_rows(rows, cx);
+                cx.emit(LibraryEvent::Indexed);
+            }
+            Ok(IndexOutcome::Cancelled) => {
+                self.status = "Indexing cancelled; nothing changed.".to_string();
+            }
+            Err(err) => self.status = format!("{err:#}"),
+        }
+        cx.notify();
+    }
+
+    /// Classifies the indexed files that have no label yet, on a background thread. `run`
+    /// is `Err` when the panel cannot classify; the status line then says why.
+    pub fn start_classify(&mut self, run: Result<ClassifyRun, String>, cx: &mut Context<Self>) {
+        let Some(paths) = &self.paths else { return };
+        if self.job.is_some() {
+            return;
+        }
+        let run = match run {
+            Ok(run) => run,
+            Err(err) => return self.add_status(&format!("Not classified: {err}"), cx),
+        };
+        let job = Arc::new(IndexJob::classifying());
+        self.job = Some(job.clone());
+
+        let db = paths.db.clone();
+        let home = self.home.clone();
+        let work =
+            cx.background_spawn(async move { run_classify(&db, &run, &job, home.as_deref()) });
+        self._index = cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |library, cx| library.classify_finished(result, cx));
+        });
+        self.start_ticker(cx);
+        cx.notify();
+    }
+
+    fn classify_finished(
+        &mut self,
+        result: anyhow::Result<ClassifyOutcome>,
+        cx: &mut Context<Self>,
+    ) {
+        self.job = None;
+        let (rows, message) = match result {
+            Ok(ClassifyOutcome::Finished { rows, note }) => (rows, note),
+            Ok(ClassifyOutcome::Stopped { rows, left }) => (rows, Some(stopped_message(left))),
+            Err(err) => {
+                self.add_status(&format!("Not classified: {err:#}"), cx);
+                return;
+            }
+        };
+        if let Some(message) = message {
+            self.add_status(&message, cx);
+        }
+        self.generation.next();
+        self.set_rows(rows, cx);
+    }
+
+    /// Keeps what the index run said, so both show.
+    fn add_status(&mut self, text: &str, cx: &mut Context<Self>) {
+        if !self.status.is_empty() {
+            self.status.push_str(" · ");
+        }
+        self.status.push_str(text);
+        cx.notify();
+    }
+
+    pub fn cancel_index(&mut self, cx: &mut Context<Self>) {
+        if let Some(job) = &self.job {
+            job.request_stop();
+            cx.notify();
+        }
+    }
+
+    pub fn save_owner(&mut self, name: String, aliases: Vec<String>, cx: &mut Context<Self>) {
+        self.settings.owner_name = name;
+        self.settings.owner_aliases = aliases;
+        if self.save_settings() {
+            self.status = "Settings saved.".to_string();
+        }
+        cx.notify();
+    }
+
+    /// Stored so the first-run notice is shown once per install (spec §11).
+    pub fn acknowledge_notice(&mut self, cx: &mut Context<Self>) {
+        self.settings.provider_notice_acknowledged = true;
+        self.save_settings();
+        cx.notify();
+    }
+
+    /// Writes the settings file. On failure, says so in the status line and returns false.
+    fn save_settings(&mut self) -> bool {
+        let Some(paths) = &self.paths else {
+            return false;
+        };
+        match self.settings.save(&paths.settings) {
+            Ok(()) => true,
+            Err(err) => {
+                self.status = format!("{err:#}");
+                false
+            }
+        }
+    }
+
+    /// What a chat message needs, or why it cannot start yet.
+    pub fn run_settings(&self) -> Result<RunSettings, String> {
+        let Some(paths) = &self.paths else {
+            return Err("The app data folder is not available; see the status line.".into());
+        };
+        // One writer at a time: the run re-indexes the same database.
+        if let Some(job) = &self.job {
+            let step = if job.classifying {
+                "classifying"
+            } else {
+                "indexing"
+            };
+            return Err(format!(
+                "Wait for {step} to finish (see the line under the files), then send the \
+                 message again."
+            ));
+        }
+        if self.settings.folders.is_empty() {
+            return Err("Add a folder first (⌘O).".into());
+        }
+        // Every pack checks the name on each document against the owner (spec §7.5).
+        if self.settings.owner_name.trim().is_empty() {
+            return Err(
+                "Set your name in Settings (⌘,) first: every document's name is \
+                        checked against it."
+                    .into(),
+            );
+        }
+        Ok(RunSettings {
+            db_path: paths.db.clone(),
+            folders: self.settings.folders.clone(),
+            owner: aidm_core::rules::OwnerProfile {
+                name: self.settings.owner_name.clone(),
+                aliases: self.settings.owner_aliases.clone(),
+            },
+            app_dir: paths.dir.clone(),
+            notice_acknowledged: self.settings.provider_notice_acknowledged,
+        })
+    }
+}
+
+/// After a cancel or a "Don't send": what is left is labelled on the next message.
+fn stopped_message(left: usize) -> String {
+    format!(
+        "Classifying stopped; {left} files not labelled yet. They are labelled when you send a message."
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn library(settings: Settings) -> Library {
+        Library {
+            paths: Some(Paths {
+                dir: PathBuf::from("/data"),
+                settings: PathBuf::from("/data/app.toml"),
+                db: PathBuf::from("/data/index.sqlite"),
+            }),
+            settings,
+            home: None,
+            rows: Rc::from(Vec::new()),
+            job: None,
+            status: String::new(),
+            generation: ListGeneration::default(),
+            _load: Task::ready(()),
+            _index: Task::ready(()),
+            _ticker: Task::ready(()),
+        }
+    }
+
+    fn ready_settings() -> Settings {
+        Settings {
+            folders: vec![PathBuf::from("/docs")],
+            owner_name: "Alex Example".into(),
+            ..Settings::default()
+        }
+    }
+
+    #[test]
+    fn a_message_needs_a_folder_and_an_owner() {
+        let no_folder = library(Settings {
+            folders: Vec::new(),
+            ..ready_settings()
+        });
+        assert!(
+            no_folder
+                .run_settings()
+                .unwrap_err()
+                .contains("Add a folder")
+        );
+
+        let no_owner = library(Settings {
+            owner_name: "  ".into(),
+            ..ready_settings()
+        });
+        assert!(
+            no_owner
+                .run_settings()
+                .unwrap_err()
+                .contains("Set your name")
+        );
+
+        let ready = library(ready_settings()).run_settings().unwrap();
+        assert_eq!(ready.db_path, PathBuf::from("/data/index.sqlite"));
+        assert_eq!(ready.owner.name, "Alex Example");
+    }
+
+    #[test]
+    fn a_message_waits_for_indexing_or_classifying_and_needs_the_data_folder() {
+        let mut indexing = library(ready_settings());
+        indexing.job = Some(Arc::new(IndexJob::default()));
+        assert!(
+            indexing
+                .run_settings()
+                .unwrap_err()
+                .contains("Wait for indexing")
+        );
+
+        let mut classifying = library(ready_settings());
+        classifying.job = Some(Arc::new(IndexJob::classifying()));
+        assert!(
+            classifying
+                .run_settings()
+                .unwrap_err()
+                .contains("Wait for classifying")
+        );
+
+        let mut no_paths = library(ready_settings());
+        no_paths.paths = None;
+        assert!(no_paths.run_settings().unwrap_err().contains("data folder"));
+    }
+}

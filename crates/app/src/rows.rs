@@ -88,9 +88,9 @@ fn type_label(doc_type: DocType) -> String {
     doc_type.as_str().replace('_', " ")
 }
 
-/// "Dec 15, 2025": easier to read at a glance than 2025-12-15.
+/// "Dec 15, 2025": easier to read at a glance than 2025-12-15. Core's, so answers match.
 pub fn date_label(date: NaiveDate) -> String {
-    date.format("%b %-d, %Y").to_string()
+    aidm_core::agent::date_label(date)
 }
 
 /// "312 KB", "1.4 MB": 1000 per step like Finder, so sizes match what the user sees there.

@@ -1,10 +1,12 @@
 //! The conversation of one app session (spec §6): the markdown the panel shows, and the
 //! history sent with each new question. Nothing is kept after quit.
 
-use aidm_core::agent::ChatTurn;
+use std::collections::HashMap;
+
 use aidm_core::agent::tools::{
     CHECK_PACK, CLASSIFY_DOCUMENT, PROPOSE_PACK, READ_DOCUMENT, SEARCH_DOCUMENTS, UNDO_LAST_APPLY,
 };
+use aidm_core::agent::{ChatTurn, shown_text};
 
 use crate::pipeline::{Event, Reply};
 
@@ -18,6 +20,11 @@ pub struct Transcript {
     text: String,
     /// Where the agent's reply to the newest message starts, once it has started.
     reply_start: Option<usize>,
+    /// The agent's latest text that may be half an id or a date ("[d4", "2032-05"):
+    /// shown once the next piece completes it, so `shown_text` sees it whole.
+    held: String,
+    /// File names by document id, for `shown_text`; the run sends them first.
+    names: HashMap<String, String>,
 }
 
 impl Transcript {
@@ -39,26 +46,43 @@ impl Transcript {
         note.to_string()
     }
 
-    /// Adds what the run streamed. Returns the text added, if any.
+    /// Adds what the run streamed. Returns the text added, if any. The agent's text is
+    /// shown as `shown_text` writes it: file names for `[d3]` ids, dates like the file list.
     pub fn apply(&mut self, event: &Event) -> Option<String> {
-        let added = match event {
-            Event::Note(note) => note.clone(),
-            Event::Text(text) => text.clone(),
-            // A line of its own, so the steps read as a list between the agent's words.
-            Event::Tool(name) => format!("\n\n› *{}*\n\n", tool_label(name)),
-            Event::Status(_) | Event::Progress { .. } => return None,
-        };
         if matches!(event, Event::Text(_) | Event::Tool(_)) && self.reply_start.is_none() {
             self.reply_start = Some(self.text.len());
         }
+        let added = match event {
+            Event::Text(text) => {
+                self.held.push_str(text);
+                let rest = self.held.split_off(ready_len(&self.held));
+                let ready = std::mem::replace(&mut self.held, rest);
+                shown_text(&ready, &self.names)
+            }
+            Event::FileNames(names) => {
+                self.names = names.clone();
+                return None;
+            }
+            Event::Note(note) => self.release() + note,
+            // A line of its own, so the steps read as a list between the agent's words.
+            Event::Tool(name) => self.release() + &format!("\n\n› *{}*\n\n", tool_label(name)),
+            Event::Status(_) | Event::Progress { .. } => return None,
+        };
         self.text.push_str(&added);
         Some(added)
     }
 
-    /// Ends the reply with a gap before the next message.
-    pub fn end_reply(&mut self) {
-        self.text.push_str("\n\n");
+    /// Ends the reply with a gap before the next message. Returns the text added.
+    pub fn end_reply(&mut self) -> String {
+        let added = self.release() + "\n\n";
+        self.text.push_str(&added);
         self.reply_start = None;
+        added
+    }
+
+    /// The held text, as shown: nothing more is coming to complete it.
+    fn release(&mut self) -> String {
+        shown_text(&std::mem::take(&mut self.held), &self.names)
     }
 
     /// For a run that ended with no reply: cuts the agent's text back and says so. False
@@ -68,9 +92,23 @@ impl Transcript {
             return false;
         };
         self.text.truncate(at);
+        self.held.clear();
         self.text.push_str(NO_REPLY_NOTE);
         true
     }
+}
+
+/// How much of `text` can be shown now: all but the start of an id ("[d4, d") and the
+/// digits, dashes and spaces at the end, which the next piece may turn into an id or a date.
+fn ready_len(text: &str) -> usize {
+    let id_chars = |c: char| c == 'd' || c == ',' || c.is_ascii_digit() || c.is_whitespace();
+    let open = match text.rfind('[') {
+        Some(at) if text[at + 1..].chars().all(id_chars) => at,
+        _ => text.len(),
+    };
+    text[..open]
+        .trim_end_matches(|c: char| c.is_ascii_digit() || c == '-' || c.is_whitespace())
+        .len()
 }
 
 /// What a tool call reads as in the chat.
@@ -132,9 +170,47 @@ mod tests {
         assert_eq!(
             transcript.text(),
             "**You:** When does my passport expire?\n\n\n\n› *Searching your documents*\n\n\
-             It expires on 2030-01-01.\n\n"
+             It expires on Jan 1, 2030.\n\n"
         );
         assert_eq!(tool_label("delete_all"), "Using `delete_all`");
+    }
+
+    #[test]
+    fn an_answer_names_files_for_ids_and_writes_dates_like_the_file_list_even_when_split() {
+        let answer = "Your passport ([d42]) expires on 2032-05-31. The old one is in [d41], \
+                      issued 2012-06-01.";
+        let names = HashMap::from([
+            ("d41".to_string(), "old-passport.pdf".to_string()),
+            ("d42".to_string(), "passport.pdf".to_string()),
+        ]);
+        // Split everywhere, so ids and dates arrive in pieces as they stream.
+        for size in 1..12 {
+            let mut transcript = Transcript::default();
+            assert_eq!(transcript.apply(&Event::FileNames(names.clone())), None);
+            let mut shown = String::new();
+            let chars: Vec<char> = answer.chars().collect();
+            for piece in chars.chunks(size) {
+                let text = piece.iter().collect();
+                shown.push_str(&transcript.apply(&Event::Text(text)).unwrap());
+            }
+            shown.push_str(&transcript.end_reply());
+            assert_eq!(shown, transcript.text());
+            assert_eq!(
+                shown,
+                "Your passport (passport.pdf) expires on May 31, 2032. The old one is in \
+                 old-passport.pdf, issued Jun 1, 2012.\n\n",
+                "pieces of {size}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_bracket_that_starts_no_id_is_shown_at_once() {
+        let mut transcript = Transcript::default();
+        let shown = transcript.apply(&Event::Text("See [below".to_string()));
+        assert_eq!(shown.as_deref(), Some("See [below"));
+        let held = transcript.apply(&Event::Text("; it is [d".to_string()));
+        assert_eq!(held.as_deref(), Some("; it is"));
     }
 
     #[test]

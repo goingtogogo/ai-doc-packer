@@ -117,7 +117,7 @@ test("distractor: unrelated receipts and memes", () => {
   const unrelated = distractors("unrelated");
   assert.ok(unrelated.some((d) => d.title === "Shop receipt"));
   assert.ok(unrelated.some((d) => d.title === "Meme"));
-  for (const d of unrelated) assert.equal(d.docType, "other", d.file);
+  for (const d of unrelated) assert.equal(d.docType, d.title === "Shop receipt" ? "receipt" : "other", d.file);
 });
 
 test("the manifest records each file's distractor reason and source", () => {
