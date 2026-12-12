@@ -1,15 +1,18 @@
 // `npm run eval:golden -- --live [--k 3] [--max-usd 2] [--config <provider.toml>]`
-// Runs the golden set live against the configured model. Costs money: the owner runs it.
+// Runs the golden set live against the configured model, then sends it to Braintrust.
+// Costs money: the owner runs it.
 import { spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { parseArgs } from "node:util";
 import type { Workspace } from "./aidm.ts";
 import { closeWorkspace, indexCorpus, openWorkspace, relativeTo } from "./aidm.ts";
+import type { GoldenRun } from "./braintrust.ts";
+import { goldenEval, uploadGolden } from "./braintrust.ts";
 import { loadDataset } from "./dataset.ts";
-import type { AskRun, GoldenCase, PackCase, PackRun, Verdict } from "./golden.ts";
-import { exactValue, goldenProblems, loadGolden, packFilesMatch, scoreAsk, shortRefusal } from "./golden.ts";
+import type { AskRun, GoldenCase, PackRun, RunOutput } from "./golden.ts";
+import { goldenProblems, loadGolden, scoreRun } from "./golden.ts";
 import type { CaseResult, GoldenResult } from "./golden-results.ts";
 import { formatTable, underCap } from "./golden-results.ts";
 import { aidmBinary, REPO_ROOT, RESULTS_DIR } from "./paths.ts";
@@ -23,7 +26,10 @@ interface Corpus {
   classified: Map<string, Record<string, unknown>>;
 }
 
-function main(): number {
+/** One run's output for the scorer (null when aidm gave none) and its verdict. */
+type Outcome = Pick<GoldenRun, "output" | "verdict">;
+
+async function main(): Promise<number> {
   const { values } = parseArgs({
     options: {
       live: { type: "boolean" },
@@ -67,6 +73,7 @@ function main(): number {
     prompt_versions: [],
     cases: [],
   };
+  const finished: GoldenRun[] = [];
   const spent = () => [...corpora.values()].reduce((sum, corpus) => sum + cost(corpus.ws.db), 0);
 
   // A live call's cost comes from pricing.toml; without it the cap cannot be kept.
@@ -93,6 +100,7 @@ function main(): number {
     return corpus;
   };
 
+  let file = "";
   try {
     for (const c of golden.cases) {
       const row: CaseResult = { id: c.id, kind: c.kind, runs: 0, passed: 0, not_run: 0, cost_usd: 0, failures: [] };
@@ -106,7 +114,8 @@ function main(): number {
           row.not_run += 1;
           continue;
         }
-        const verdict = safely(() => runCase(c, corpus, providerFlags));
+        const { output, verdict } = safely(() => runCase(c, corpus, providerFlags));
+        finished.push({ case: c, run, output, verdict });
         row.runs += 1;
         if (verdict.pass) row.passed += 1;
         else if (!row.failures.includes(verdict.reason)) row.failures.push(verdict.reason);
@@ -122,37 +131,42 @@ function main(): number {
     for (const corpus of corpora.values()) closeWorkspace(corpus.ws);
     const dir = join(RESULTS_DIR, "golden");
     mkdirSync(dir, { recursive: true });
-    const file = join(dir, `${result.created_at.slice(0, 19).replaceAll(":", "-")}Z.json`);
+    file = join(dir, `${result.created_at.slice(0, 19).replaceAll(":", "-")}Z.json`);
     writeFileSync(file, `${JSON.stringify(result, null, 2)}\n`);
     console.log(formatTable(result));
     console.log(`\nwrote ${relativeTo(REPO_ROOT, file)}`);
   }
+  // After the local file is written, so a failed upload loses nothing.
+  console.log(await uploadGolden(goldenEval(result, finished, basename(file))));
   return 0;
 }
 
-function runCase(c: GoldenCase, corpus: Corpus, providerFlags: string[]): Verdict {
-  if (c.kind === "classify") {
-    return exactValue(c.expected, corpus.classified.get(c.file));
-  }
+function runCase(c: GoldenCase, corpus: Corpus, providerFlags: string[]): Outcome {
+  if (c.kind === "classify") return scored(c, corpus.classified.get(c.file));
   const common = ["--owner", c.owner, "--as-of", c.as_of, "--packs-dir", join(REPO_ROOT, "packs"), "--db", corpus.ws.db, "--json", ...providerFlags];
   if (c.kind === "pack") {
     const target = c.types === undefined ? [c.pack ?? ""] : ["--types", c.types.join(",")];
     const out = runAidm(["pack", ...target, ...common]);
-    if (typeof out === "string") return { pass: false, reason: out };
-    return packFilesMatch(c.expected, packRun(corpus.ws, out));
+    return typeof out === "string" ? failed(out) : scored(c, packRun(corpus.ws, out));
   }
   const out = runAidm(["ask", c.question, ...common]);
-  if (typeof out === "string") return { pass: false, reason: out };
-  const run = askRun(corpus.ws, out);
-  return c.kind === "ask" ? scoreAsk(c, run) : shortRefusal(run);
+  return typeof out === "string" ? failed(out) : scored(c, askRun(corpus.ws, out));
+}
+
+function scored(c: GoldenCase, output: RunOutput | undefined): Outcome {
+  return { output: output ?? null, verdict: scoreRun(c, output) };
+}
+
+function failed(reason: string): Outcome {
+  return { output: null, verdict: { pass: false, reason } };
 }
 
 /** A run that throws (unexpected output) is one failed run, not the end of a paid session. */
-function safely(score: () => Verdict): Verdict {
+function safely(score: () => Outcome): Outcome {
   try {
     return score();
   } catch (error) {
-    return { pass: false, reason: error instanceof Error ? error.message.split("\n")[0] : "error" };
+    return failed(error instanceof Error ? error.message.split("\n")[0] : "error");
   }
 }
 
@@ -168,7 +182,11 @@ function classifyLive(ws: Workspace, providerFlags: string[]): Map<string, Recor
   const out = runAidm(["classify", "--db", ws.db, "--json", ...providerFlags]);
   if (typeof out === "string") throw new Error(out);
   const files = (out as { files: Array<Record<string, unknown> & { path: string }> }).files;
-  return new Map(files.map((file) => [relativeTo(ws.corpusDir, file.path), file]));
+  // Relative paths only: the absolute temp path holds the user's name, and runs go to Braintrust.
+  return new Map(files.map((file) => {
+    const path = relativeTo(ws.corpusDir, file.path);
+    return [path, { ...file, path }];
+  }));
 }
 
 function packRun(ws: Workspace, raw: unknown): PackRun {
@@ -220,4 +238,4 @@ function round6(value: number): number {
   return Math.round(value * 1e6) / 1e6;
 }
 
-process.exitCode = main();
+process.exitCode = await main();

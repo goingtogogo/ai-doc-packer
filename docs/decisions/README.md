@@ -13,4 +13,4 @@ decision: write a new one that supersedes it.
 | [0005](0005-sqlite-local-postgres-server.md) | SQLite in the app, PostgreSQL only on the server | Superseded by 0008 |
 | [0006](0006-github-issues-herdr-factory.md) | GitHub Issues + herdr agents as the delivery process | Accepted |
 | [0007](0007-agent-first-rig.md) | Agent-first: one chat agent on rig, with a harness we own | Proposed |
-| [0008](0008-golden-set-no-server.md) | Golden set only; no Braintrust, no server | Accepted |
+| [0008](0008-golden-set-no-server.md) | Golden set on Braintrust; no server | Accepted (corrected in #153) |

@@ -19,6 +19,33 @@ overall pass rate, the total cost and the model and prompt versions, and writes
 `results/golden/<time>.json`. It stops starting new runs once the spend reaches
 `--max-usd`; the rest show as "not run". `npm test` never calls a model.
 
+Commit the result files you cite: `results/golden/` is tracked, not ignored, because
+docs may only quote numbers that are in `evals/results/`.
+
+## Braintrust
+
+After writing the local file, the run is also sent to Braintrust (project `ai-doc-manager`)
+with `Eval()`, as one experiment named after the results file, so runs and their
+comparisons show in its dashboard. It sends the runs already made: no model call is
+repeated. Each finished run is one row, scored by the same function from `src/golden.ts`.
+
+**Key:** both keys live in macOS Keychain only, never in a file, an env var or a log:
+`aidm-nebius` for the model (`docs/cli.md`) and `aidm-braintrust` for the upload. Add it once:
+
+```sh
+security add-generic-password -U -s aidm-braintrust -a "$USER" -w "$(pbpaste)"
+```
+
+With no key the run still works and ends with one line: `not uploaded to Braintrust: ...`.
+A failed upload prints the same kind of line; the local file is already written.
+
+**What gets sent:** synthetic fixture data only. Per run: the case id, kind, run number,
+question or file (relative to the corpus), owner, `as_of`, expected value, what `aidm`
+returned (the classified fields, the answer and cited files, or the pack's files per slot)
+and the score with its failure reason. Per experiment: `k`, the spend cap and spend, models,
+prompt versions and the results file name; from git only the commit and branch. File paths
+are relative to the corpus; no key and no real documents are sent. `npm test` never uploads: the upload is faked.
+
 ## See what got better or worse
 
 ```sh

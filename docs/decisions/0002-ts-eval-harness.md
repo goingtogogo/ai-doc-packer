@@ -1,7 +1,7 @@
 # 0002 — TypeScript + Braintrust eval harness calling the Rust CLI
 
-Status: **Superseded in part by [0008](0008-golden-set-no-server.md)** (no Braintrust,
-no Postgres mirror, no eval replay in CI)
+Status: **Superseded in part by [0008](0008-golden-set-no-server.md)** (no Postgres
+mirror, no eval replay in CI; Braintrust stays, for the golden set)
 
 ## Context
 Evals need datasets, scorers, experiment tracking and dashboards. Writing all of that in
