@@ -6,3 +6,16 @@ node_modules/
 *.log
 # local app data / caches
 /.cache/
+
+# editor files
+.idea/
+.vscode/
+*.swp
+*~
+
+# local agent settings (the tracked skills in .claude/skills/ stay)
+.claude/settings.local.json
+
+# local-only notes: agent briefs and scratch, never published
+/briefs/
+/scratch/

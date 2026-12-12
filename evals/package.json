@@ -17,5 +17,8 @@
     "@types/node": "22.20.7",
     "tsx": "4.23.15",
     "typescript": "5.9.3"
+  },
+  "dependencies": {
+    "braintrust": "4.1.0"
   }
 }

@@ -12,7 +12,7 @@ crates/core    all logic: index, extract, classify, packs, rules, planner, apply
                mock and record/replay below it). No UI deps.
 crates/cli     binary `aidm` (index | classify | pack | ask | apply | undo | dupes, all with --json)
 crates/app     GPUI + gpui-component desktop app; thin layer over core. macOS only.
-evals/         TypeScript golden set (live, owner only); calls `aidm ... --json`
+evals/         TypeScript golden set (live, owner only); calls `aidm ... --json`, sends runs to Braintrust
 fixtures/      synthetic document generator (TS) + generated corpus
 packs/         pack definitions (YAML)       prompts/  versioned prompt files
 ```
@@ -32,6 +32,8 @@ CI (`.github/workflows/ci.yml`, ubuntu-latest) runs the same three checks, with
 `cargo test --locked`, on every PR and push to `main`. `app.yml` lints, builds and tests the app on macOS only
 when app paths change.
 `core-macos.yml` lints and tests `core` on macOS only when core, `packs/` or build files change.
+Commits use the GitHub noreply address, never a personal one (one run covers every worktree):
+`git config user.email "17799611+goingtogogo@users.noreply.github.com"`.
 TypeScript: `fixtures/` and `evals/` each have `npm run typecheck` and `npm test` (CI runs
 both). `npm run eval:golden -- --live` (evals/README.md) calls the live model: owner only.
 

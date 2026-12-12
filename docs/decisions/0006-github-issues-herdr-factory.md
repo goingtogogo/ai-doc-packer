@@ -1,6 +1,6 @@
 # 0006 — GitHub Issues + herdr agents as the delivery process
 
-Status: **Accepted** (2026-12-09). Replaces the Linear plan in `docs/shaping-notes.md`.
+Status: **Accepted** (2026-12-09). Replaces the earlier Linear plan (pre-spec notes, kept outside the repo).
 
 ## Context
 Work is done by Claude Code agents running in herdr-app, coordinated by a lead agent, with

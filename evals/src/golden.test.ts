@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { loadDataset } from "./dataset.ts";
 import type { AskCase } from "./golden.ts";
-import { citesFile, exactValue, goldenProblems, loadGolden, packFilesMatch, scoreAsk, shortRefusal } from "./golden.ts";
+import { citesFile, exactValue, goldenProblems, loadGolden, packFilesMatch, scoreAsk, scoreRun, shortRefusal } from "./golden.ts";
 import type { CaseResult, GoldenResult } from "./golden-results.ts";
 import { compareResults, formatTable, overallPassRate, parseGoldenResult, underCap } from "./golden-results.ts";
 
@@ -130,4 +130,12 @@ test("compare lists cases that got better or worse, and version changes", () => 
 
 test("compare refuses a results file that is not a golden run", () => {
   assert.throws(() => parseGoldenResult('{"dataset_version": "v1"}', "old.json"), /not a golden results file/);
+});
+
+test("scoreRun uses each kind's scorer, and a missing output fails", () => {
+  const pack = { id: "p", kind: "pack" as const, owner: "P", as_of: "2026-12-10", pack: "rent", expected: { id: ["a.pdf"] } };
+  assert.equal(scoreRun(pack, { planned_by: "model", slots: { id: ["a.pdf"] } }).pass, true);
+  assert.deepEqual(scoreRun(pack, undefined), { pass: false, reason: "no output" });
+  const classify = { id: "c", kind: "classify" as const, owner: "P", as_of: "2026-12-10", file: "a.pdf", expected: { doc_type: "p60" } };
+  assert.deepEqual(scoreRun(classify, undefined), { pass: false, reason: "file not classified" });
 });

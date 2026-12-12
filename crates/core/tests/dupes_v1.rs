@@ -198,7 +198,6 @@ fn replay_v1() -> Replayed {
 }
 
 #[test]
-#[ignore = "classify-v2 needs a live re-record of evals/cassettes/v1 (#136)"]
 fn v1_duplicate_pairs_are_found_and_nothing_else() {
     let Replayed {
         db, corpus, failed, ..
@@ -237,7 +236,6 @@ fn v1_duplicate_pairs_are_found_and_nothing_else() {
 /// Verify flags a plan that takes a payslip and its own scan, on the real v1 pair
 /// (`payslip-2026-09.pdf` and `Scan 14.pdf`), when the scan can be read here.
 #[test]
-#[ignore = "classify-v2 needs a live re-record of evals/cassettes/v1 (#136)"]
 fn verify_flags_the_v1_scan_of_a_chosen_payslip() {
     let replayed = replay_v1();
     if replayed.failed.contains("priya/Scan 14.pdf") {
@@ -305,7 +303,6 @@ fn hash_in(replayed: &Replayed, name: &str) -> String {
 /// The live golden runs put jordan's scan of the November payslip in the pack (#137).
 /// Listed first by the model, it is still the scan that is left out, not the PDF.
 #[test]
-#[ignore = "classify-v2 needs a live re-record of evals/cassettes/v1 (#136)"]
 fn verify_never_copies_the_v1_scan_of_a_chosen_payslip() {
     let replayed = replay_v1();
     if replayed.failed.contains(JORDAN_SCAN) {
@@ -346,7 +343,6 @@ fn verify_never_copies_the_v1_scan_of_a_chosen_payslip() {
 }
 
 #[test]
-#[ignore = "classify-v2 needs a live re-record of evals/cassettes/v1 (#136)"]
 fn the_rules_only_picker_skips_the_v1_scan_of_a_payslip() {
     let replayed = replay_v1();
     if replayed.failed.contains(JORDAN_SCAN) {

@@ -170,3 +170,22 @@ export function packFilesMatch(expected: Record<string, string[]>, run: PackRun)
   }
   return PASS;
 }
+
+/** What one run of a case gave the scorer: the classified file, the answer or the pack. */
+export type RunOutput = Record<string, unknown> | AskRun | PackRun;
+
+/** The golden.ts function that scores each kind of case; Braintrust shows scores by it. */
+export const SCORER: Record<GoldenCase["kind"], string> = {
+  classify: "exactValue",
+  ask: "scoreAsk",
+  refuse: "shortRefusal",
+  pack: "packFilesMatch",
+};
+
+/** Scores one run with its kind's scorer. */
+export function scoreRun(c: GoldenCase, output: RunOutput | undefined): Verdict {
+  if (c.kind === "classify") return exactValue(c.expected, output as Record<string, unknown> | undefined);
+  if (output === undefined) return fail("no output");
+  if (c.kind === "pack") return packFilesMatch(c.expected, output as PackRun);
+  return c.kind === "ask" ? scoreAsk(c, output as AskRun) : shortRefusal(output as AskRun);
+}

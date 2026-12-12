@@ -291,7 +291,7 @@ outage falls through to the heuristic classifier.
 
 ## 8. Architecture
 
-Cargo workspace + a TS eval package (no server: ADR 0008).
+Cargo workspace + a TS eval package that also sends golden runs to Braintrust (no server: ADR 0008).
 
 ```
 crates/
@@ -299,7 +299,7 @@ crates/
             # apply/undo, telemetry. No UI deps. All logic lives here.
   cli/      # binary `aidm`: index | classify | pack | ask | apply | undo | dupes (all --json)
   app/      # GPUI + gpui-component desktop app; thin layer over core
-evals/      # TypeScript golden set; calls `aidm ... --json`
+evals/      # TypeScript golden set; calls `aidm ... --json`, sends runs to Braintrust
 fixtures/   # synthetic document generator (TS) + generated corpus
 packs/      # pack definitions (YAML)
 prompts/    # versioned prompt files
@@ -309,8 +309,8 @@ docs/       # spec, decisions (ADRs), shaping notes
 - **Local storage:** SQLite (via `rusqlite` or `sqlx`) in the app data dir: `files`,
   `extractions`, `classifications`, `plans`, `plan_items`, `operations`, `traces`.
 - **Decision records:** `docs/decisions/NNNN-title.md` for: GPUI over Tauri, TS eval harness
-  over Rust, hosted models over local, copy-not-move, agent-first on rig, golden set only
-  with no server.
+  over Rust, hosted models over local, copy-not-move, agent-first on rig, golden set on
+  Braintrust with no server.
 
 ## 9. Observability
 
@@ -347,7 +347,8 @@ whole step, and a `model_call` span (model, fallback level) inside it for each c
 ## 10. Evals
 
 Harness: the golden set in `evals/` (TypeScript, invoking the CLI; `evals/README.md`). It runs
-live, by the owner only; each run writes `evals/results/golden/<timestamp>.json`.
+live, by the owner only; each run writes `evals/results/golden/<timestamp>.json` and is sent
+to Braintrust (`Eval()`) as one experiment, to compare runs in its dashboard (ADR 0008).
 
 ### Dataset (synthetic, versioned)
 - `fixtures/generator/` renders fake documents from templates (HTML → PDF; some rasterised to
@@ -453,8 +454,8 @@ Issues should be ≤ half a day. Week 1 runs sequentially; parallel agents from 
 **Week 3 — Agent, evals, app**
 - Planner tool loop + verify step.
 - TS/Braintrust harness: classify, extract, pack, dupes suites; replay cache; first baseline run.
-  (Later replaced by the golden set; Braintrust and the replay suites were dropped: ADR 0008.
-  The baseline results are kept in `evals/results/replay/`.)
+  (Later replaced by the golden set, which still runs on Braintrust; the replay suites were
+  dropped: ADR 0008. The baseline results are kept in `evals/results/replay/`.)
 - App: wire file list + agent panel + Plan card + apply/undo.
 
 **Week 4 — Polish, story** (the planned server and dashboard were dropped: ADR 0008)
@@ -477,7 +478,7 @@ second pack.
 | 7 | Weekly hours? | ~12 h |
 | 8 | Name? | ai-doc-manager (working); CLI binary `aidm` |
 | 9 | Nebius: tool calling, structured output, vision on chosen models; pricing; retention; EU region | **decided:** GO, `MiniMaxAI/MiniMax-M3` for all roles (M3.1-Flash was removed by Nebius, 2026-12-10); ZDR to be enabled by the owner before real documents (§11); no EU pinning (`docs/spikes/provider.md`) |
-| 10 | Dashboard hosting (Fly/Railway + Neon?) | **dropped:** no server or dashboard (ADR 0008) |
+| 10 | Dashboard hosting (Fly/Railway + Neon?) | **dropped:** no server or dashboard of our own; evals use Braintrust's (ADR 0008) |
 | 11 | Rust LLM client crate vs hand-rolled `reqwest` | **decided:** an OpenAI client crate (e.g. `async-openai`), owner decision; #35 confirms it works with Nebius |
 | 12 | HEIC + scanned-PDF rendering | **decided:** HEIC via macOS `sips`; scanned PDFs via CoreGraphics (spike #39, GO); pdfium not needed |
 | 13 | Agent shape (2026-12-10, owner) | **decided:** one chat agent with the whole harness, on `rig-core`; classify stays up front; custom packs from a list of types; replay keeps the hash and uses the recording's date (ADR 0007) |

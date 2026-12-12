@@ -269,7 +269,6 @@ fn a_replay_miss_on_a_pack_is_an_error_with_no_fallback() {
 /// The app's classify requests must match the CLI's byte for byte, or recordings miss.
 /// Text PDFs only: scans and HEIC bytes vary by macOS version.
 #[test]
-#[ignore = "classify-v2 needs a live re-record of evals/cassettes/v1 (#136)"]
 fn replay_v1_classifies_corpus_pdfs_then_stops_at_the_agent() {
     let mut setup = setup();
     let docs = TempDir::new().unwrap();

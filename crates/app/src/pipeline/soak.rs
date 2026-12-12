@@ -3,7 +3,10 @@
 
 use super::*;
 use crate::chat::{Transcript, history_turn};
-use aidm_core::provider::{ChatResponse, FinishReason, MockProvider, MockStep, ToolCall, Usage};
+use crate::meter::SessionMeter;
+use aidm_core::provider::{
+    ChatResponse, FinishReason, MockProvider, MockStep, ProviderConfig, ToolCall, Usage,
+};
 use std::fs;
 use std::path::Path;
 use std::sync::mpsc;
@@ -105,9 +108,11 @@ fn soak_a_long_session() {
                 aliases: Vec::new(),
             },
             as_of: "2026-12-10".parse().unwrap(),
-            cache_dir: data.path().join("cache"),
-            config: ProviderConfig::default(),
-            meter: Arc::new(SessionMeter::default()),
+            classify: ClassifySetup {
+                cache_dir: data.path().join("cache"),
+                config: ProviderConfig::default(),
+                meter: Arc::new(SessionMeter::default()),
+            },
         };
         transcript.user("When does my passport expire?");
         let (tx, rx) = mpsc::channel();

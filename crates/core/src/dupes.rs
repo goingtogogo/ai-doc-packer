@@ -130,7 +130,7 @@ pub fn near_duplicate(
         (a.period_end, b.period_end),
     ];
     if !keys_on_period(a.doc_type) {
-        other_dates.push((a.issue_date, b.issue_date));
+        other_dates.push((readable_issue_date(a), readable_issue_date(b)));
     }
     for (x, y) in other_dates {
         if let (Some(x), Some(y)) = (x, y)
@@ -165,6 +165,15 @@ fn key_date(fields: &DocumentFields) -> Option<NaiveDate> {
         | DocType::RightToRent => fields.expiry_date,
         DocType::TenancyAgreement | DocType::EmploymentLetter => fields.issue_date,
         DocType::Receipt | DocType::Other => None,
+    }
+}
+
+/// The issue date, or `None` if it falls after the expiry date: that is a misread (v1: a
+/// photo of a licence issued 2023 read as 2033), so it can't tell two copies apart.
+fn readable_issue_date(fields: &DocumentFields) -> Option<NaiveDate> {
+    match (fields.issue_date, fields.expiry_date) {
+        (Some(issued), Some(expires)) if issued > expires => None,
+        (issued, _) => issued,
     }
 }
 
@@ -397,6 +406,23 @@ mod tests {
             doc.doc_type = DocType::Passport;
             doc.expiry_date = date("2032-05-31");
         }
+        assert_eq!(near_duplicate(&a, PAYSLIP_TEXT, &b, PAYSLIP_TEXT), None);
+    }
+
+    #[test]
+    fn an_issue_date_after_the_expiry_date_is_ignored() {
+        // v1: a photo of a driving licence read "issued 10 February 2033", the PDF says 2023.
+        let mut a = payslip("Jordan Fixture", "2026-10-31");
+        a.doc_type = DocType::DrivingLicence;
+        a.period_end = None;
+        a.expiry_date = date("2033-02-09");
+        a.issue_date = date("2023-02-10");
+        let mut b = a.clone();
+        b.issue_date = date("2033-02-10");
+        assert!(near_duplicate(&a, PAYSLIP_TEXT, &b, PAYSLIP_TEXT).is_some());
+
+        // A possible issue date that differs still means another document.
+        b.issue_date = date("2024-02-10");
         assert_eq!(near_duplicate(&a, PAYSLIP_TEXT, &b, PAYSLIP_TEXT), None);
     }
 
