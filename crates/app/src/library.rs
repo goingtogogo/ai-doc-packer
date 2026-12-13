@@ -16,6 +16,7 @@ use crate::indexer::{
 };
 use crate::rows::{ListGeneration, Row};
 use crate::settings::{self, Settings};
+use crate::user_actions::{FileAction, run_action, undo};
 
 /// How often the progress line redraws while indexing.
 const PROGRESS_TICK: Duration = Duration::from_millis(100);
@@ -59,10 +60,15 @@ pub struct Library {
     status: String,
     /// Tags each list read, so a slow start-up read cannot replace a newer list.
     generation: ListGeneration,
+    /// The user's moves, renames and copies this session, newest last, for ⌘Z.
+    actions: Vec<UndoStep>,
+    /// A move, rename, copy or its undo is running; only one at a time.
+    acting: bool,
     // GPUI cancels a task when it is dropped, so running tasks are kept here.
     _load: Task<()>,
     _index: Task<()>,
     _ticker: Task<()>,
+    _action: Task<()>,
 }
 
 impl EventEmitter<LibraryEvent> for Library {}
@@ -96,9 +102,12 @@ impl Library {
             job: None,
             status,
             generation: ListGeneration::default(),
+            actions: Vec::new(),
+            acting: false,
             _load: Task::ready(()),
             _index: Task::ready(()),
             _ticker: Task::ready(()),
+            _action: Task::ready(()),
         };
         library.load_rows(cx);
         library
@@ -137,6 +146,89 @@ impl Library {
             paths.dir.clone(),
             self.settings.provider_notice_acknowledged,
         ))
+    }
+
+    /// A move, rename or copy (or its undo) is writing the index database.
+    pub fn is_acting(&self) -> bool {
+        self.acting
+    }
+
+    /// The newest move, rename or copy of this session that ⌘Z can still undo.
+    pub fn last_action(&self) -> Option<i64> {
+        self.actions.last().map(|step| step.operation_id)
+    }
+
+    /// Moves, renames or copies files the user picked in the list, on a background
+    /// thread. The root has checked that nothing else uses the index.
+    pub fn run_file_action(&mut self, action: FileAction, cx: &mut Context<Self>) {
+        let Some(paths) = &self.paths else { return };
+        if self.job.is_some() || self.acting {
+            return;
+        }
+        self.acting = true;
+        let db = paths.db.clone();
+        let roots = self.settings.folders.clone();
+        let work = cx.background_spawn(async move { run_action(&db, &roots, &action) });
+        self._action = cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |library, cx| {
+                library.acting = false;
+                match result {
+                    Ok(outcome) => {
+                        if let Some(operation_id) = outcome.operation_id {
+                            library.actions.push(UndoStep {
+                                operation_id,
+                                paths: outcome.paths,
+                            });
+                        }
+                        library.status = outcome.message;
+                    }
+                    Err(err) => library.status = format!("{err:#}"),
+                }
+                // The index already has the new paths; show them.
+                library.load_rows(cx);
+                cx.notify();
+            });
+        });
+        cx.notify();
+    }
+
+    /// ⌘Z after a move, rename or copy: undoes the newest one, where the files are unchanged.
+    pub fn undo_last_action(&mut self, cx: &mut Context<Self>) {
+        let Some(paths) = &self.paths else { return };
+        if self.job.is_some() || self.acting {
+            return;
+        }
+        let Some(step) = self.actions.pop() else {
+            return;
+        };
+        let operation_id = step.operation_id;
+        self.acting = true;
+        let db = paths.db.clone();
+        let roots = self.settings.folders.clone();
+        let work = cx.background_spawn(async move { undo(&db, &roots, operation_id) });
+        self._action = cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |library, cx| {
+                library.acting = false;
+                library.status = match result {
+                    Ok(outcome) => {
+                        // Like Apply: a file the OS refused can be tried again with ⌘Z.
+                        if outcome.retry_possible {
+                            library.actions.push(step);
+                        }
+                        outcome.message
+                    }
+                    Err(err) => {
+                        library.actions.push(step);
+                        format!("Undo failed: {err:#}")
+                    }
+                };
+                library.load_rows(cx);
+                cx.notify();
+            });
+        });
+        cx.notify();
     }
 
     pub fn db_path(&self) -> Option<PathBuf> {
@@ -293,6 +385,8 @@ impl Library {
                 self.status = messages.join(" · ");
                 // Before `set_rows`: the file list builds its tree from these folders.
                 self.settings.folders = folders;
+                // ⌘Z must never reach into a folder that was just taken off the list.
+                keep_steps_inside(&mut self.actions, &self.settings.folders);
                 self.save_settings();
                 // Makes any read still in flight stale.
                 self.generation.next();
@@ -417,6 +511,9 @@ impl Library {
                  message again."
             ));
         }
+        if self.acting {
+            return Err("Wait for the move or copy to finish, then send the message again.".into());
+        }
         if self.settings.folders.is_empty() {
             return Err("Add a folder first (⌘O).".into());
         }
@@ -439,6 +536,21 @@ impl Library {
             notice_acknowledged: self.settings.provider_notice_acknowledged,
         })
     }
+}
+
+/// One ⌘Z step: a move, rename or copy, and every path it touched.
+struct UndoStep {
+    operation_id: i64,
+    paths: Vec<PathBuf>,
+}
+
+/// Drops the steps that touch a path outside `folders`.
+fn keep_steps_inside(steps: &mut Vec<UndoStep>, folders: &[PathBuf]) {
+    steps.retain(|step| {
+        step.paths
+            .iter()
+            .all(|path| folders.iter().any(|folder| path.starts_with(folder)))
+    });
 }
 
 /// After a cancel or a "Don't send": what is left is labelled on the next message.
@@ -465,9 +577,12 @@ mod tests {
             job: None,
             status: String::new(),
             generation: ListGeneration::default(),
+            actions: Vec::new(),
+            acting: false,
             _load: Task::ready(()),
             _index: Task::ready(()),
             _ticker: Task::ready(()),
+            _action: Task::ready(()),
         }
     }
 
@@ -477,6 +592,21 @@ mod tests {
             owner_name: "Alex Example".into(),
             ..Settings::default()
         }
+    }
+
+    #[test]
+    fn removing_a_folder_forgets_the_undo_steps_that_touch_it() {
+        let step = |id: i64, paths: &[&str]| UndoStep {
+            operation_id: id,
+            paths: paths.iter().map(PathBuf::from).collect(),
+        };
+        let mut steps = vec![
+            step(1, &["/old/a.pdf", "/docs/a.pdf"]),
+            step(2, &["/docs/b.pdf", "/docs/visa/b.pdf"]),
+        ];
+        keep_steps_inside(&mut steps, &[PathBuf::from("/docs")]);
+        let left: Vec<i64> = steps.iter().map(|step| step.operation_id).collect();
+        assert_eq!(left, vec![2]);
     }
 
     #[test]

@@ -54,6 +54,9 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["f
 
 [target."cfg(unix)".dependencies]
 libc = "0.2"
+# A rename that never overwrites (macOS `renamex_np` RENAME_EXCL, Linux `renameat2`), for
+# the user's moves in the list (ADR 0009). Already in Cargo.lock through tempfile.
+rustix = { version = "1", features = ["fs"] }
 
 # Keychain access for the provider API key (spec §11). macOS only, so core still builds on Ubuntu.
 [target.'cfg(target_os = "macos")'.dependencies]

@@ -15,6 +15,8 @@ pub enum LoggedFileState {
     Removed,
     /// An undo found it already gone (the user deleted or moved it).
     Missing,
+    /// The user moved or renamed it in the list: it is theirs now, so undo keeps it (ADR 0009).
+    Moved,
 }
 
 impl LoggedFileState {
@@ -23,6 +25,7 @@ impl LoggedFileState {
             LoggedFileState::Created => "created",
             LoggedFileState::Removed => "removed",
             LoggedFileState::Missing => "missing",
+            LoggedFileState::Moved => "moved",
         }
     }
 
@@ -31,6 +34,7 @@ impl LoggedFileState {
             "created" => Some(LoggedFileState::Created),
             "removed" => Some(LoggedFileState::Removed),
             "missing" => Some(LoggedFileState::Missing),
+            "moved" => Some(LoggedFileState::Moved),
             _ => None,
         }
     }
@@ -100,13 +104,13 @@ impl IndexDb {
         Ok(())
     }
 
-    /// The files operation `operation_id` created, in the order it made them, or `None`
-    /// if there is no such operation.
+    /// The files apply `operation_id` created, in the order it made them, or `None` if
+    /// there is no such apply. A user's move or copy is not an apply, so this never undoes one.
     pub fn operation_files(&self, operation_id: i64) -> Result<Option<Vec<LoggedFile>>, DbError> {
         let exists = self
             .conn
             .query_row(
-                "SELECT 1 FROM operations WHERE id = ?1",
+                "SELECT 1 FROM operations WHERE id = ?1 AND kind = 'apply'",
                 params![operation_id],
                 |_| Ok(()),
             )

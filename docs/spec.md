@@ -27,13 +27,15 @@ a pack folder, and copies the files after you approve — with undo.
 - G2. Assemble a pack from a pack definition or a list of document types the user names,
   with rule checks and a reasoned plan.
 - G2b. Answer questions about the user's documents in chat, with the file linked (Flow B).
-- G3. Never modify user files without explicit approval; copy by default; every apply is undoable.
+- G3. Never modify user files without explicit approval; Apply only copies; every apply is undoable.
+  The user may move, rename and paste their own files in the list, each undoable (ADR 0009).
 - G4. Versioned eval set + scoring; at least one documented before/after improvement.
 - G5. Per-request trace: provider, model, tokens, cost, latency, status, fallback level.
 - G6. Public repo with README story, demo video, downloadable macOS build.
 
 ### Non-goals (MVP)
-- Dual-pane file manager, general file operations (rename/delete/move outside a pack apply).
+- Dual-pane file manager, deleting files, moving folders. The user can move, rename and paste
+  files in the list (ADR 0009); the agent and pack Apply never move, rename or delete.
 - Folder reorganisation (stretch, §13).
 - Windows/Linux builds (code should not block them, but only macOS is shipped).
 - Cloud sync, accounts, multi-user, mobile.
@@ -138,9 +140,19 @@ Principles: minimal chrome, keyboard-first, instant. No branding work in MVP bey
 - **Chat panel:** one conversation per app session (nothing kept after quit); streaming
   markdown; each tool call shown as a step; Plan card with per-item status and Apply / Undo;
   answers link to files.
-- **Status bar:** model in use, fallback indicator, session cost, last request latency.
-- **Keyboard:** `⌘K` focus agent input, `⌘O` add folder, `⌘↩` apply plan, `⌘Z` undo last apply,
-  `↑/↓` list nav, `/` filter.
+- **Status bar:** quiet by default. Live: the session cost once a model call is made, with a
+  dot when a fallback answered; model in use, fallback and last request latency on hover.
+  Mock or replay: a grey "Offline", with the mode on hover, as nothing is sent or spent.
+  Progress (with Cancel) while indexing or classifying, and messages worth reading (an
+  empty folder, an error).
+- **Keyboard:** `⌘K` focus agent input, `⌘O` add folder, `⌘↩` apply plan, `⌘Z` undo the last
+  apply, move, rename or paste, `↑/↓` list nav, `/` filter.
+- **Moving files (ADR 0009):** in the list, drag a file onto a folder to move it, `⌘C`/`⌘X`
+  then `⌘V` to copy or move it, `Enter` to rename it (Enter saves, Esc cancels). Only inside
+  added folders; a clash gets a suffix; the index follows the file.
+- **Right-click menu:** on a line or the selection: Add to Chat (paths inside their added
+  folder go into the agent input), Quick Look, Reveal in Finder `⌥⌘R`, Copy/Cut/Paste,
+  Copy Path `⌥⌘C`, Rename. ⌘C also puts the files on the macOS pasteboard.
 - **Settings:** owner profile (name + aliases), provider base URL, API key (stored in macOS
   Keychain), model per role, telemetry upload on/off (off by default), and a note that zero
   data retention must be on for the user's own key (§11).
@@ -307,10 +319,10 @@ docs/       # spec, decisions (ADRs), shaping notes
 ```
 
 - **Local storage:** SQLite (via `rusqlite` or `sqlx`) in the app data dir: `files`,
-  `extractions`, `classifications`, `plans`, `plan_items`, `operations`, `traces`.
+  `extractions`, `classifications`, `plans`, `plan_items`, `operations`, `file_actions`, `traces`.
 - **Decision records:** `docs/decisions/NNNN-title.md` for: GPUI over Tauri, TS eval harness
   over Rust, hosted models over local, copy-not-move, agent-first on rig, golden set on
-  Braintrust with no server.
+  Braintrust with no server, the user's moves in the list.
 
 ## 9. Observability
 
@@ -402,7 +414,8 @@ direct image classify; small vs large model for classify).
   endpoints are. Accepted risk (ADR 0003); revisit if EU-only processing becomes a requirement.
 - Telemetry stays local and never includes content, names, paths or filenames.
 - API keys in Keychain, never in plain files or logs.
-- File operations: copy only, no overwrite, operations log, hash-checked undo.
+- File operations: Apply and the agent copy only; the user may move, rename and paste in the
+  list, inside added folders (ADR 0009). No overwrite, operations log, hash-checked undo.
 - Repo contains synthetic data only.
 
 ## 12. Quality: tests and CI

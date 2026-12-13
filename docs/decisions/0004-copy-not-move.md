@@ -1,6 +1,7 @@
 # 0004 — Copy, never move; hash-checked undo
 
-Status: **Accepted**
+Status: **Accepted**; scope narrowed by [0009](0009-user-moves-in-list.md) (the user's own
+moves and renames in the file list)
 
 ## Context
 The app touches personal, sometimes irreplaceable documents. A wrong move or delete is far

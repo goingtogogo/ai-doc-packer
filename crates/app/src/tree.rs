@@ -11,7 +11,7 @@ use crate::rows::{Row, short_folder};
 #[derive(Debug)]
 struct Folder {
     path: PathBuf,
-    /// The last part of the path; for a root, the whole folder with home shown as `~`.
+    /// The last part of the path. The full path of an added folder is in Settings.
     name: String,
     /// Indexes into `Tree::folders`, sorted by name.
     folders: Vec<usize>,
@@ -122,6 +122,8 @@ impl Tree {
             tree.folders[current].files.push(row_ix);
         }
 
+        tree.tell_roots_apart(home);
+
         // Sort once here, so drawing never sorts. Folders and files are kept apart, and
         // folders are listed first.
         let names: Vec<String> = tree.folders.iter().map(|f| f.name.clone()).collect();
@@ -134,6 +136,23 @@ impl Tree {
                 .sort_by(|&a, &b| by_name(&rows[a].name, &rows[b].name));
         }
         tree
+    }
+
+    /// Two added folders with the same last name ("Documents" on two disks) show their
+    /// short paths instead, so they can be told apart. Unique names stay short.
+    fn tell_roots_apart(&mut self, home: Option<&Path>) {
+        let names: Vec<String> = self
+            .roots
+            .iter()
+            .map(|&root| self.folders[root].name.clone())
+            .collect();
+        for (ix, &root) in self.roots.iter().enumerate() {
+            let clashes = names.iter().filter(|name| **name == names[ix]).count() > 1;
+            if clashes {
+                let folder = &mut self.folders[root];
+                folder.name = short_folder(&folder.path, home);
+            }
+        }
     }
 
     /// Returns the root folder for `path`, making it if it is new.
@@ -149,7 +168,7 @@ impl Tree {
         let ix = self.folders.len();
         self.folders.push(Folder {
             path: path.to_path_buf(),
-            name: short_folder(path, home),
+            name: last_part(path, home),
             folders: Vec::new(),
             files: Vec::new(),
         });
@@ -261,12 +280,47 @@ impl Tree {
     }
 }
 
+/// "Documents" for `~/Documents`. The home folder itself is `~`, and a path with no last
+/// part (`/`) is shown whole.
+fn last_part(path: &Path, home: Option<&Path>) -> String {
+    match path.file_name() {
+        Some(last) if Some(path) != home => last.to_string_lossy().into_owned(),
+        _ => short_folder(path, home),
+    }
+}
+
 /// Name order as a person expects it: ignoring case first, then exact, so the order is
 /// stable when two names differ only by case.
 fn by_name(a: &str, b: &str) -> Ordering {
     a.to_lowercase()
         .cmp(&b.to_lowercase())
         .then_with(|| a.cmp(b))
+}
+
+/// The folders above the selected line, outermost first, for the top bar. A selected
+/// folder includes itself.
+pub fn breadcrumb(tree: &Tree, lines: &[Line], selected: Option<usize>) -> Vec<String> {
+    let Some(mut ix) = selected.filter(|&ix| ix < lines.len()) else {
+        return Vec::new();
+    };
+    if matches!(lines[ix].kind, LineKind::File(_)) {
+        match lines[ix].parent {
+            Some(parent) => ix = parent,
+            None => return Vec::new(),
+        }
+    }
+    let mut names = Vec::new();
+    loop {
+        if let LineKind::Folder { folder, .. } = lines[ix].kind {
+            names.push(tree.folder_name(folder).to_string());
+        }
+        match lines[ix].parent {
+            Some(parent) => ix = parent,
+            None => break,
+        }
+    }
+    names.reverse();
+    names
 }
 
 /// Right: open a shut folder; on an open one, step to its first child.
@@ -365,7 +419,7 @@ mod tests {
         assert_eq!(
             shown(&tree, &rows, &lines),
             vec![
-                "/docs/",
+                "docs/",
                 "  Bank/",
                 "    2024/",
                 "      old.pdf",
@@ -396,14 +450,7 @@ mod tests {
         let lines = tree.flatten(&OpenFolders::default(), None);
         assert_eq!(
             shown(&tree, &rows, &lines),
-            vec![
-                "/b/",
-                "  one.pdf",
-                "/a/",
-                "  two.pdf",
-                "~/Docs/",
-                "  three.pdf"
-            ]
+            vec!["b/", "  one.pdf", "a/", "  two.pdf", "Docs/", "  three.pdf"]
         );
     }
 
@@ -411,7 +458,7 @@ mod tests {
     fn an_added_folder_with_no_files_still_shows() {
         let tree = Tree::build(&[PathBuf::from("/empty")], &[], None);
         let lines = tree.flatten(&OpenFolders::default(), None);
-        assert_eq!(shown(&tree, &[], &lines), vec!["/empty/"]);
+        assert_eq!(shown(&tree, &[], &lines), vec!["empty/"]);
     }
 
     #[test]
@@ -421,7 +468,7 @@ mod tests {
         let lines = tree.flatten(&OpenFolders::default(), None);
         assert_eq!(
             shown(&tree, &rows, &lines),
-            vec!["/docs/", "/stray/", "  x.pdf"]
+            vec!["docs/", "stray/", "  x.pdf"]
         );
     }
 
@@ -433,7 +480,7 @@ mod tests {
         let lines = tree.flatten(&open, None);
         assert_eq!(
             shown(&tree, &rows, &lines),
-            vec!["/docs/", "  inner/", "  b.pdf"]
+            vec!["docs/", "  inner/", "  b.pdf"]
         );
 
         // Opening the inner folder shows its file; shutting the root hides everything.
@@ -449,7 +496,7 @@ mod tests {
         );
         open.set(Path::new("/docs"), false);
         let lines = tree.flatten(&open, None);
-        assert_eq!(shown(&tree, &rows, &lines), vec!["/docs/"]);
+        assert_eq!(shown(&tree, &rows, &lines), vec!["docs/"]);
     }
 
     #[test]
@@ -466,7 +513,7 @@ mod tests {
         let lines = tree.flatten(&open, None);
         assert_eq!(
             shown(&tree, &second, &lines),
-            vec!["/docs/", "  inner/", "    a.pdf", "    b.pdf"]
+            vec!["docs/", "  inner/", "    a.pdf", "    b.pdf"]
         );
     }
 
@@ -490,11 +537,11 @@ mod tests {
         assert_eq!(
             shown(&tree, &rows, &lines),
             vec![
-                "/docs/",
+                "docs/",
                 "  rent/",
                 "    deep/",
                 "      lease.pdf",
-                "/other/",
+                "other/",
                 "  lease-copy.pdf",
             ]
         );
@@ -503,7 +550,7 @@ mod tests {
         let flags = matches(&rows, "nothing-like-this");
         assert!(tree.flatten(&open, Some(&flags)).is_empty());
         let lines = tree.flatten(&open, None);
-        assert_eq!(shown(&tree, &rows, &lines), vec!["/docs/", "/other/"]);
+        assert_eq!(shown(&tree, &rows, &lines), vec!["docs/", "other/"]);
     }
 
     #[test]
@@ -544,5 +591,51 @@ mod tests {
         let tree = Tree::build(&[PathBuf::from("/empty")], &[], None);
         let lines = tree.flatten(&OpenFolders::default(), None);
         assert_eq!(key_right(&lines, Some(0)), KeyMove::Nothing);
+    }
+
+    #[test]
+    fn the_breadcrumb_lists_the_folders_above_the_selection() {
+        let rows = rows(&["/home/me/docs/payslips/a.pdf", "/home/me/docs/b.pdf"]);
+        let tree = Tree::build(&[PathBuf::from("/home/me/docs")], &rows, None);
+        let lines = tree.flatten(&open_all(&tree), None); // docs/, payslips/, a.pdf, b.pdf
+
+        // A file shows its folders; a folder shows itself too; a root shows its last part.
+        assert_eq!(breadcrumb(&tree, &lines, Some(2)), ["docs", "payslips"]);
+        assert_eq!(breadcrumb(&tree, &lines, Some(1)), ["docs", "payslips"]);
+        assert_eq!(breadcrumb(&tree, &lines, Some(3)), ["docs"]);
+        assert_eq!(breadcrumb(&tree, &lines, Some(0)), ["docs"]);
+    }
+
+    #[test]
+    fn no_selection_gives_an_empty_breadcrumb() {
+        let rows = rows(&["/docs/a.pdf"]);
+        let tree = Tree::build(&[PathBuf::from("/docs")], &rows, None);
+        let lines = tree.flatten(&open_all(&tree), None);
+        assert!(breadcrumb(&tree, &lines, None).is_empty());
+        assert!(breadcrumb(&tree, &lines, Some(9)).is_empty());
+    }
+
+    #[test]
+    fn added_folders_with_the_same_name_show_their_paths() {
+        let home = Path::new("/home/me");
+        let roots = [
+            PathBuf::from("/home/me/Documents"),
+            PathBuf::from("/Volumes/Backup/Documents"),
+            PathBuf::from("/home/me/visa"),
+        ];
+        let tree = Tree::build(&roots, &[], Some(home));
+        let lines = tree.flatten(&OpenFolders::default(), None);
+        assert_eq!(
+            shown(&tree, &[], &lines),
+            ["~/Documents/", "/Volumes/Backup/Documents/", "visa/"]
+        );
+    }
+
+    #[test]
+    fn a_folder_with_no_last_part_is_shown_whole() {
+        let home = Path::new("/home/me");
+        assert_eq!(last_part(Path::new("/"), Some(home)), "/");
+        assert_eq!(last_part(home, Some(home)), "~");
+        assert_eq!(last_part(Path::new("/home/me/visa"), Some(home)), "visa");
     }
 }

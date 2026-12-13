@@ -20,6 +20,15 @@ anyhow.workspace = true
 chrono = { workspace = true, features = ["clock"] }
 # Same data folder lookup as the CLI, so app and CLI share one index database.
 dirs = "7.0.0"
+# Asks macOS whether the Quick Look window is still on screen. Both already come in
+# through GPUI at these versions.
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["CFArray", "CFDictionary", "CFNumber", "CFString"] }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["CGWindow"] }
+# Puts copied files on the macOS pasteboard and shows several files in one Finder window;
+# GPUI's own clipboard drops file entries and reveals one path at a time.
+objc2 = "0.6.5"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSPasteboard", "NSWorkspace"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSArray", "NSString", "NSURL"] }
 serde.workspace = true
 # The app's own settings file (folders, owner profile).
 toml = "0.8"

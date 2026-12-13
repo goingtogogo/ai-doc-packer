@@ -133,7 +133,9 @@ flowchart TD
     U -->|you edited it, replaced it,<br/>or the original is gone| K[Copy kept, with a reason]
 ```
 
-- The app **copies**. It never moves, renames, deletes or overwrites your files.
+- Apply and the agent only **copy**. They never move, rename, delete or overwrite your files.
+- You can move, rename and paste your own files in the list (drag onto a folder, ⌘X then ⌘V,
+  Enter to rename), only inside folders you added. Nothing is overwritten, and ⌘Z undoes it.
 - If a name is already taken in the pack folder, the copy gets a suffix.
 - Copying only happens when **you** press Apply. The agent can only propose.
 - Every apply is logged. Undo removes a copy only if it is the exact same file the app

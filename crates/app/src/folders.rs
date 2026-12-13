@@ -105,11 +105,12 @@ pub fn plan_add(current: &[PathBuf], chosen: &[PathBuf]) -> AddPlan {
     }
 }
 
-/// The status after a run that added folders: how many documents each one holds.
+/// The status after a run that added folders, only where there is news: an empty folder,
+/// or one that replaced a folder inside it. A plain add shows in the list, so says nothing.
 pub fn added_message(added: &[AddedFolder], rows: &[Row]) -> Vec<String> {
     added
         .iter()
-        .map(|item| {
+        .filter_map(|item| {
             let name = folder_name(&item.folder);
             let count = rows
                 .iter()
@@ -121,10 +122,13 @@ pub fn added_message(added: &[AddedFolder], rows: &[Row]) -> Vec<String> {
                 n => format!("Added {name}: {n} documents"),
             };
             if item.replaces.is_empty() {
-                return text;
+                return (count == 0).then_some(text);
             }
             let inner: Vec<String> = item.replaces.iter().map(|p| folder_name(p)).collect();
-            format!("{text} (replaces {}, which is inside it)", inner.join(", "))
+            Some(format!(
+                "{text} (replaces {}, which is inside it)",
+                inner.join(", ")
+            ))
         })
         .collect()
 }
@@ -252,7 +256,7 @@ mod tests {
     }
 
     #[test]
-    fn added_message_counts_documents_or_says_none_were_found() {
+    fn added_message_says_only_when_a_folder_had_no_documents() {
         let added = vec![
             AddedFolder {
                 folder: PathBuf::from("/rent"),
@@ -267,10 +271,7 @@ mod tests {
 
         assert_eq!(
             added_message(&added, &rows),
-            vec![
-                "Added rent: 1 document".to_string(),
-                "No documents found in empty".to_string(),
-            ]
+            vec!["No documents found in empty".to_string()]
         );
     }
 

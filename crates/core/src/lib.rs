@@ -7,6 +7,7 @@ pub mod classify;
 pub mod db;
 pub mod dupes;
 pub mod extract;
+pub mod file_actions;
 pub mod index;
 pub mod packs;
 pub mod picker;

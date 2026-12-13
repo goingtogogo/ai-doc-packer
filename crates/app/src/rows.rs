@@ -8,7 +8,8 @@ use aidm_core::index::IndexedFile;
 use aidm_core::types::DocType;
 use chrono::{DateTime, Local, NaiveDate};
 
-/// How sure the classifier was, as the colour of the dot in the list.
+/// How sure the classifier was. Only `Low` shows in the list, as a "check this" dot after
+/// the type; `High` and `Medium` look the same there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Confidence {
     High,
@@ -18,10 +19,13 @@ pub enum Confidence {
     Unclassified,
 }
 
-/// At or above this the dot is green.
+/// At or above this a classification counts as `High`.
 const HIGH_CONFIDENCE: f64 = 0.8;
-/// At or above this (and below high) the dot is amber; below it, red.
+/// Below this a classification is `Low`, and its type gets a "check this" dot.
 const MEDIUM_CONFIDENCE: f64 = 0.5;
+
+/// The type column's text for a file not classified yet.
+pub const UNCLASSIFIED: &str = "—";
 
 /// One line in the file list.
 #[derive(Debug, Clone, PartialEq)]
@@ -66,7 +70,7 @@ pub fn make_row(
             type_label(c.fields.doc_type),
             confidence_of(c.fields.confidence),
         ),
-        None => ("—".to_string(), Confidence::Unclassified),
+        None => (UNCLASSIFIED.to_string(), Confidence::Unclassified),
     };
     let modified = date_label(DateTime::<Local>::from(file.mtime).date_naive());
 

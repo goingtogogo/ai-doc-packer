@@ -235,6 +235,7 @@ fn keep_reason(reason: KeepReason) -> &'static str {
         KeepReason::Unreadable => "unreadable",
         KeepReason::SourceGone => "source_gone",
         KeepReason::CouldNotRemove => "could_not_remove",
+        KeepReason::MovedByYou => "moved_by_you",
     }
 }
 

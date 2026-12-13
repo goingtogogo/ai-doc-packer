@@ -83,6 +83,8 @@ pub enum KeepReason {
     /// The file it was copied from is gone or has changed, so this copy may be the last
     /// one of that document. Undo never removes it (spec §7.7, ADR 0004).
     SourceGone,
+    /// The user moved or renamed it in the file list, so it is theirs now (ADR 0009).
+    MovedByYou,
     /// It matched, but deleting it failed (for example a read-only folder). Undo went on
     /// with the other files; a later undo tries again.
     CouldNotRemove,
@@ -115,7 +117,7 @@ pub enum ApplyError {
 }
 
 /// How many suffixes to try on a name clash before giving up.
-const MAX_SUFFIX: u32 = 999;
+pub(crate) const MAX_SUFFIX: u32 = 999;
 
 /// Copy every item of `plan` into `target_dir` (created if needed) and write
 /// `README.txt`. See the module docs for the safety rules.
@@ -242,6 +244,13 @@ pub fn undo(db: &IndexDb, operation_id: i64) -> Result<UndoReport, ApplyError> {
 
     let mut report = UndoReport::default();
     for file in files {
+        if file.state == LoggedFileState::Moved {
+            report.kept.push(KeptFile {
+                path: file.path,
+                reason: KeepReason::MovedByYou,
+            });
+            continue;
+        }
         if file.state != LoggedFileState::Created {
             report.already_undone += 1;
             continue;
@@ -315,7 +324,7 @@ fn keep_reason(file: &LoggedFile) -> io::Result<Option<KeepReason>> {
 
 /// The device and inode of an open file: which file it is, not what it holds.
 #[cfg(unix)]
-fn file_id(file: &File) -> io::Result<(u64, u64)> {
+pub(crate) fn file_id(file: &File) -> io::Result<(u64, u64)> {
     use std::os::unix::fs::MetadataExt;
     let meta = file.metadata()?;
     Ok((meta.dev(), meta.ino()))
@@ -323,7 +332,7 @@ fn file_id(file: &File) -> io::Result<(u64, u64)> {
 
 /// Non-unix builds (none ship yet) have no inode; the hash check still applies.
 #[cfg(not(unix))]
-fn file_id(_file: &File) -> io::Result<(u64, u64)> {
+pub(crate) fn file_id(_file: &File) -> io::Result<(u64, u64)> {
     Ok((0, 0))
 }
 
@@ -346,19 +355,13 @@ fn utf8(path: &Path) -> Result<&str, ApplyError> {
 
 /// Create `stem.ext`, or `stem-2.ext`... on a clash. `create_new` makes check and create
 /// one step, so a file appearing in between is never overwritten.
-fn create_new_with_suffix(
+pub(crate) fn create_new_with_suffix(
     dir: &Path,
     stem: &str,
     ext: &str,
 ) -> Result<(PathBuf, File), ApplyError> {
     for n in 1..=MAX_SUFFIX {
-        let name = match (n, ext.is_empty()) {
-            (1, true) => stem.to_string(),
-            (1, false) => format!("{stem}.{ext}"),
-            (_, true) => format!("{stem}-{n}"),
-            (_, false) => format!("{stem}-{n}.{ext}"),
-        };
-        let path = dir.join(name);
+        let path = dir.join(suffixed_name(stem, ext, n));
         match OpenOptions::new().write(true).create_new(true).open(&path) {
             Ok(file) => return Ok((path, file)),
             Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -370,9 +373,19 @@ fn create_new_with_suffix(
     })
 }
 
+/// `stem.ext` for the first try, then `stem-2.ext`, `stem-3.ext`...
+pub(crate) fn suffixed_name(stem: &str, ext: &str, n: u32) -> String {
+    match (n, ext.is_empty()) {
+        (1, true) => stem.to_string(),
+        (1, false) => format!("{stem}.{ext}"),
+        (_, true) => format!("{stem}-{n}"),
+        (_, false) => format!("{stem}-{n}.{ext}"),
+    }
+}
+
 /// Copy `source` into `dest`, hashing the bytes as they are written, so the logged hash
 /// is exactly what landed in the copy.
-fn copy_and_hash(source: &Path, dest: &mut File) -> Result<String, ApplyError> {
+pub(crate) fn copy_and_hash(source: &Path, dest: &mut File) -> Result<String, ApplyError> {
     let io_err = |path: &Path| {
         let path = path.to_path_buf();
         move |source| ApplyError::Io { path, source }

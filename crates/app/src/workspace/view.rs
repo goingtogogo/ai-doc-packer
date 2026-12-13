@@ -1,23 +1,32 @@
-//! Drawing the window: the two sides, the status line and the model bar, and the
+//! Drawing the window: the top bar, the two sides, the footer with progress and cost, and the
 //! window-wide key actions.
 
+use gpui_kit::component::breadcrumb::Breadcrumb;
 use gpui_kit::component::button::Button;
-use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_kit::component::input::Input;
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{
+    ActiveTheme as _, Icon, IconName, Sizable as _, TitleBar, h_flex, v_flex,
+};
 use gpui_kit::{
     App, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render,
-    RenderOnce, Styled as _, Window, div, px,
+    RenderOnce, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 
 use crate::agent_panel::AgentPanel;
 use crate::file_list::FileList;
 use crate::keymap::{
-    AddFolder, ApplyPlan, CloseSettings, FocusAgentInput, ToggleSettings, UndoApply,
+    AddFolder, ApplyPlan, CloseSettings, FocusAgentInput, ToggleFullScreen, ToggleSettings,
+    UndoApply,
 };
 use crate::library::Library;
+use crate::meter::{cost_text, details_text};
 use crate::workspace::{FileOp, Workspace};
 
 /// The chat panel keeps one width, whatever it shows; the file list takes the rest.
 const CHAT_WIDTH: Pixels = px(420.0);
+/// Wide enough for a file name; the rest of the bar is for where you are and the packs.
+const SEARCH_WIDTH: Pixels = px(280.0);
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -41,6 +50,7 @@ impl Render for Workspace {
                 this.focus_agent_input(window, cx)
             }))
             .on_action(cx.listener(|this, _: &AddFolder, _, cx| this.add_folder(cx)))
+            .on_action(|_: &ToggleFullScreen, window, _| window.toggle_fullscreen())
             .on_action(
                 cx.listener(|this, _: &ToggleSettings, window, cx| {
                     this.toggle_settings(window, cx)
@@ -52,9 +62,8 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|this, _: &ApplyPlan, _, cx| this.request_file_op(FileOp::Apply, cx)),
             )
-            .on_action(cx.listener(|this, _: &UndoApply, _, cx| {
-                this.request_file_op(FileOp::Undo(None), cx)
-            }))
+            .on_action(cx.listener(|this, _: &UndoApply, _, cx| this.undo(cx)))
+            .child(self.render_top_bar(cx))
             .child(
                 h_flex()
                     .flex_1()
@@ -76,19 +85,82 @@ impl Render for Workspace {
                         div()
                             .w(CHAT_WIDTH)
                             .flex_shrink_0()
+                            .border_l_1()
+                            .border_color(cx.theme().border)
+                            // The chrome's tone, so the Plan card's white surface lifts off it.
+                            .bg(cx.theme().title_bar)
                             .h_full()
                             .overflow_hidden()
                             .child(right),
                     ),
             )
-            .child(ModelBar {
-                panel: self.panel.clone(),
-            })
+    }
+}
+
+impl Workspace {
+    /// One row with the window's traffic lights: where you are, search, then the packs.
+    fn render_top_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let file_list = self.file_list.read(cx);
+        let folders = file_list.breadcrumb();
+        let filter = file_list.filter();
+        let muted = cx.theme().muted_foreground;
+        let place = if folders.is_empty() {
+            div()
+                .text_color(muted)
+                .child("All folders")
+                .into_any_element()
+        } else {
+            Breadcrumb::new().children(folders).into_any_element()
+        };
+        let buttons = self.panel.update(cx, |panel, cx| {
+            panel.render_top_buttons(cx).into_any_element()
+        });
+
+        // Two parts with the same widths as the columns below, so search ends where the
+        // list ends and the packs start where the chat starts.
+        TitleBar::new().child(
+            h_flex()
+                .size_full()
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .pr_3()
+                        .gap_3()
+                        .child(
+                            h_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap_2()
+                                .child(Icon::new(IconName::Folder).size_4().text_color(muted))
+                                .child(place),
+                        )
+                        .child(
+                            div().w(SEARCH_WIDTH).flex_shrink_0().child(
+                                Input::new(&filter)
+                                    .small()
+                                    .cleanable(true)
+                                    .prefix(Icon::new(IconName::Search).small().text_color(muted)),
+                            ),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .w(CHAT_WIDTH)
+                        .flex_shrink_0()
+                        .h_full()
+                        .px_3()
+                        .border_l_1()
+                        .border_color(cx.theme().border)
+                        .child(buttons),
+                ),
+        )
     }
 }
 
 /// The line under the list: progress and Cancel while indexing or classifying, otherwise
-/// counts.
+/// the app's last message (if any) and the cost.
 #[derive(IntoElement)]
 struct StatusLine {
     library: Entity<Library>,
@@ -99,7 +171,12 @@ struct StatusLine {
 
 impl RenderOnce for StatusLine {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let line = h_flex().gap_2().px_2().py_1().text_sm();
+        let line = h_flex()
+            .gap_2()
+            .px_4()
+            .py_1p5()
+            .text_sm()
+            .text_color(cx.theme().muted_foreground);
         let library = self.library.read(cx);
         if let Some(job) = library.job() {
             // The run stops before its next file, which can take a moment on a large one.
@@ -123,52 +200,59 @@ impl RenderOnce for StatusLine {
             );
         }
 
-        let (matching, total) = self.file_list.read(cx).counts();
-        line.child(div().child(count_text(matching, total)))
+        let selected = selection_text(self.file_list.read(cx).selected_count());
+        line.children(selected.map(|text| div().flex_shrink_0().child(text)))
             .child(
                 div()
                     .flex_1()
                     .truncate()
                     .child(library.status().to_string()),
             )
-            .child(
-                div()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("⌘O add folder · / filter · ⌘↩ apply · ⌘Z undo · ⌘, settings"),
-            )
+            .child(ModelStatus { panel: self.panel })
     }
 }
 
-/// The bottom bar (spec §6): model in use, fallback indicator, session cost and the
-/// last request's latency. Metadata only, never document text or names.
+/// The footer's right side: the session's cost, nothing before the first model call. The
+/// rest of spec §6 (model, fallback, latency) is on hover; a dot says a fallback answered.
+/// Offline (mock or replay) it says "Offline" instead, as nothing is spent.
 #[derive(IntoElement)]
-struct ModelBar {
+struct ModelStatus {
     panel: Entity<AgentPanel>,
 }
 
-impl RenderOnce for ModelBar {
+impl RenderOnce for ModelStatus {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let panel = self.panel.read(cx);
-        let stats = panel.meter_stats();
-        let mut text = crate::meter::status_text(&stats);
-        if panel.is_offline() {
-            text = format!("Offline (nothing sent or spent) · {text}");
+        // Recordings and the mock script cost nothing; a grey word says so instead.
+        if let Some(note) = panel.offline_note() {
+            return div()
+                .id("offline")
+                .tooltip(move |window, cx| Tooltip::new(note).build(window, cx))
+                .child("Offline")
+                .into_any_element();
         }
-        let color = if stats.fallback {
-            cx.theme().warning
-        } else {
-            cx.theme().muted_foreground
+        let stats = panel.meter_stats();
+        let (Some(cost), Some(details)) = (cost_text(&stats), details_text(&stats)) else {
+            return div().into_any_element();
         };
         h_flex()
-            .w_full()
-            .px_2()
-            .py_1()
-            .text_sm()
-            .border_t_1()
-            .border_color(cx.theme().border)
-            .text_color(color)
-            .child(text)
+            .id("model-status")
+            .tooltip(move |window, cx| Tooltip::new(details.clone()).build(window, cx))
+            .gap_1p5()
+            .flex_shrink_0()
+            .children(
+                stats
+                    .fallback
+                    .then(|| div().size_1p5().rounded_full().bg(cx.theme().warning)),
+            )
+            .child(cost)
+            .into_any_element()
     }
+}
+
+/// "N selected", only once there is more than one; a single line needs no count.
+fn selection_text(count: usize) -> Option<String> {
+    (count > 1).then(|| format!("{count} selected"))
 }
 
 fn progress_text(walking: bool, done: usize, total: usize) -> String {
@@ -189,17 +273,16 @@ fn classify_progress_text(waiting: bool, done: usize, total: usize) -> String {
     }
 }
 
-fn count_text(matching: usize, total: usize) -> String {
-    if matching == total {
-        format!("{total} files")
-    } else {
-        format!("{matching} of {total} files")
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_footer_counts_the_selection_only_past_one_line() {
+        assert_eq!(selection_text(0), None);
+        assert_eq!(selection_text(1), None);
+        assert_eq!(selection_text(3), Some("3 selected".to_string()));
+    }
 
     #[test]
     fn progress_says_files_found_until_the_walk_ends() {
@@ -232,11 +315,5 @@ mod tests {
             classify_progress_text(false, 2, 5),
             "Classifying… 2 of 5 documents"
         );
-    }
-
-    #[test]
-    fn counts_show_the_filter_only_when_it_hides_rows() {
-        assert_eq!(count_text(12, 12), "12 files");
-        assert_eq!(count_text(3, 12), "3 of 12 files");
     }
 }

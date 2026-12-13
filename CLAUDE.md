@@ -39,8 +39,10 @@ both). `npm run eval:golden -- --live` (evals/README.md) calls the live model: o
 
 ## Rules that never bend
 
-- **User files:** copy, never move, rename or delete. Never overwrite (add a suffix on a
-  clash). Every apply is logged; undo removes only what the apply created, and only if the
+- **User files:** the agent, its tools and pack Apply copy only: never move, rename or
+  delete. Only the user's own action in the file list may move, rename or paste a file, and
+  only inside added folders (ADR 0009). Never overwrite (add a suffix on a clash). Every
+  apply, move, rename and copy is logged; undo acts only on what was done, and only if the
   hash still matches.
 - **Privacy:** read only folders the user added. Telemetry and traces carry metadata
   only: never document text, names, paths or filenames. API keys live in macOS Keychain,

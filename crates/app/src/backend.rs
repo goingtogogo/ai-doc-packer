@@ -60,6 +60,16 @@ impl Backend {
         !matches!(self, Backend::Live)
     }
 
+    /// The footer's hover text when offline, so a mock or replay session never looks like
+    /// a live one; `None` when live.
+    pub fn offline_note(&self) -> Option<&'static str> {
+        match self {
+            Backend::Live => None,
+            Backend::Replay(_) => Some("Replay mode: recorded answers; nothing is sent or spent."),
+            Backend::Mock(_) => Some("Mock mode: scripted answers; nothing is sent or spent."),
+        }
+    }
+
     /// Builds the provider. Live reads Keychain here, which may show a dialog, so call it on
     /// the background thread.
     pub fn provider(
@@ -159,6 +169,11 @@ mod tests {
         let mock = Backend::from_env(Some("x"), script.to_str()).unwrap();
         assert!(matches!(mock, Backend::Mock(_)));
         assert!(mock.is_offline());
+        assert!(
+            mock.offline_note()
+                .is_some_and(|note| note.starts_with("Mock"))
+        );
+        assert_eq!(Backend::Live.offline_note(), None);
 
         assert!(Backend::from_env(None, Some("/no/such/script.json")).is_err());
     }

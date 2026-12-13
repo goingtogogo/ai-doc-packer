@@ -1,0 +1,448 @@
+use super::*;
+use crate::apply::{self, ApplyPlan, PlanItem};
+use tempfile::TempDir;
+
+/// An added folder `docs/` holding `passport.pdf` and an empty `visa/`, indexed.
+struct Setup {
+    _dir: TempDir,
+    outside: PathBuf,
+    root: PathBuf,
+    db: IndexDb,
+}
+
+impl Setup {
+    fn new() -> Setup {
+        let dir = TempDir::new().unwrap();
+        // Canonical, as the app stores added folders (macOS temp dirs sit behind a link).
+        let base = dir.path().canonicalize().unwrap();
+        let root = base.join("docs");
+        fs::create_dir_all(root.join("visa")).unwrap();
+        fs::write(root.join("passport.pdf"), b"passport bytes").unwrap();
+        let outside = base.join("elsewhere");
+        fs::create_dir_all(&outside).unwrap();
+        let mut db = IndexDb::open_in_memory().unwrap();
+        db.reindex(&[&root]).unwrap();
+        Setup {
+            _dir: dir,
+            outside,
+            root,
+            db,
+        }
+    }
+
+    fn roots(&self) -> Vec<PathBuf> {
+        vec![self.root.clone()]
+    }
+
+    fn path(&self, rel: &str) -> PathBuf {
+        self.root.join(rel)
+    }
+
+    fn indexed_paths(&self) -> Vec<PathBuf> {
+        self.db
+            .current_files()
+            .unwrap()
+            .into_iter()
+            .map(|f| f.path)
+            .collect()
+    }
+}
+
+fn names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn a_move_takes_the_file_and_its_index_row_to_the_folder() {
+    let s = Setup::new();
+    let report = move_files(
+        &s.db,
+        &s.roots(),
+        &[s.path("passport.pdf")],
+        &s.path("visa"),
+    )
+    .unwrap();
+
+    assert_eq!(
+        report.done,
+        vec![DoneFile {
+            from: s.path("passport.pdf"),
+            to: s.path("visa/passport.pdf"),
+        }]
+    );
+    assert!(!s.path("passport.pdf").exists());
+    assert_eq!(
+        fs::read(s.path("visa/passport.pdf")).unwrap(),
+        b"passport bytes"
+    );
+    assert_eq!(s.indexed_paths(), vec![s.path("visa/passport.pdf")]);
+}
+
+#[test]
+fn a_move_never_overwrites_it_adds_a_suffix() {
+    let s = Setup::new();
+    fs::write(s.path("visa/passport.pdf"), b"another passport").unwrap();
+    let report = move_files(
+        &s.db,
+        &s.roots(),
+        &[s.path("passport.pdf")],
+        &s.path("visa"),
+    )
+    .unwrap();
+
+    assert_eq!(report.done[0].to, s.path("visa/passport-2.pdf"));
+    assert_eq!(
+        fs::read(s.path("visa/passport.pdf")).unwrap(),
+        b"another passport"
+    );
+    assert_eq!(
+        fs::read(s.path("visa/passport-2.pdf")).unwrap(),
+        b"passport bytes"
+    );
+}
+
+#[test]
+fn a_move_into_its_own_folder_does_nothing() {
+    let s = Setup::new();
+    let report = move_files(&s.db, &s.roots(), &[s.path("passport.pdf")], &s.root).unwrap();
+    assert!(report.done.is_empty());
+    assert_eq!(report.skipped[0].reason, SkipReason::AlreadyThere);
+    assert!(s.path("passport.pdf").exists());
+}
+
+#[test]
+fn nothing_outside_the_added_folders_is_touched() {
+    let s = Setup::new();
+    let err = move_files(&s.db, &s.roots(), &[s.path("passport.pdf")], &s.outside).unwrap_err();
+    assert!(matches!(err, ActionError::TargetOutside { .. }), "{err}");
+
+    let stranger = s.outside.join("letter.pdf");
+    fs::write(&stranger, b"letter").unwrap();
+    let report = move_files(
+        &s.db,
+        &s.roots(),
+        std::slice::from_ref(&stranger),
+        &s.path("visa"),
+    )
+    .unwrap();
+    assert_eq!(report.skipped[0].reason, SkipReason::OutsideFolders);
+    assert!(stranger.exists());
+    assert!(s.path("passport.pdf").exists());
+}
+
+#[test]
+fn folders_and_links_are_not_moved() {
+    let s = Setup::new();
+    std::os::unix::fs::symlink(s.path("passport.pdf"), s.path("link.pdf")).unwrap();
+    let report = move_files(
+        &s.db,
+        &s.roots(),
+        &[s.path("visa"), s.path("link.pdf")],
+        &s.root,
+    )
+    .unwrap();
+    assert!(report.done.is_empty());
+    assert!(
+        report
+            .skipped
+            .iter()
+            .all(|skip| skip.reason == SkipReason::NotAFile)
+    );
+}
+
+#[test]
+fn a_rename_keeps_the_folder_and_adds_a_suffix_on_a_clash() {
+    let s = Setup::new();
+    fs::write(s.path("old passport.pdf"), b"old").unwrap();
+    let report = rename_file(
+        &s.db,
+        &s.roots(),
+        &s.path("passport.pdf"),
+        " old passport.pdf ",
+    )
+    .unwrap();
+
+    assert_eq!(report.done[0].to, s.path("old passport-2.pdf"));
+    assert_eq!(fs::read(s.path("old passport.pdf")).unwrap(), b"old");
+    assert_eq!(
+        fs::read(s.path("old passport-2.pdf")).unwrap(),
+        b"passport bytes"
+    );
+}
+
+#[test]
+fn a_rename_that_only_changes_case_works() {
+    let s = Setup::new();
+    let report = rename_file(&s.db, &s.roots(), &s.path("passport.pdf"), "Passport.pdf").unwrap();
+
+    assert_eq!(report.done[0].to, s.path("Passport.pdf"));
+    assert_eq!(names(&s.root), vec!["Passport.pdf", "visa"]);
+    assert_eq!(fs::read(s.path("Passport.pdf")).unwrap(), b"passport bytes");
+}
+
+#[test]
+fn a_name_must_be_a_plain_visible_name() {
+    let s = Setup::new();
+    for bad in ["", "  ", ".", "..", ".hidden.pdf", "a/b.pdf"] {
+        let err = rename_file(&s.db, &s.roots(), &s.path("passport.pdf"), bad).unwrap_err();
+        assert!(matches!(err, ActionError::BadName(_)), "{bad}: {err}");
+    }
+    assert!(s.path("passport.pdf").exists());
+}
+
+#[test]
+fn undo_puts_a_moved_file_back_with_its_index_row() {
+    let s = Setup::new();
+    let report = move_files(
+        &s.db,
+        &s.roots(),
+        &[s.path("passport.pdf")],
+        &s.path("visa"),
+    )
+    .unwrap();
+    let undone = undo_action(&s.db, &s.roots(), report.operation_id).unwrap();
+
+    assert_eq!(undone.undone, vec![s.path("visa/passport.pdf")]);
+    assert_eq!(fs::read(s.path("passport.pdf")).unwrap(), b"passport bytes");
+    assert!(!s.path("visa/passport.pdf").exists());
+    assert_eq!(s.indexed_paths(), vec![s.path("passport.pdf")]);
+
+    let again = undo_action(&s.db, &s.roots(), report.operation_id).unwrap();
+    assert_eq!(again.already_undone, 1);
+}
+
+#[test]
+fn undo_keeps_a_moved_file_that_was_edited() {
+    let s = Setup::new();
+    let report = move_files(
+        &s.db,
+        &s.roots(),
+        &[s.path("passport.pdf")],
+        &s.path("visa"),
+    )
+    .unwrap();
+    fs::write(s.path("visa/passport.pdf"), b"edited").unwrap();
+    let undone = undo_action(&s.db, &s.roots(), report.operation_id).unwrap();
+
+    assert_eq!(undone.kept[0].reason, UndoKeep::Changed);
+    assert_eq!(fs::read(s.path("visa/passport.pdf")).unwrap(), b"edited");
+    assert!(!s.path("passport.pdf").exists());
+}
+
+#[test]
+fn undo_never_overwrites_a_file_now_in_the_old_place() {
+    let s = Setup::new();
+    let report = rename_file(&s.db, &s.roots(), &s.path("passport.pdf"), "id.pdf").unwrap();
+    fs::write(s.path("passport.pdf"), b"a new file").unwrap();
+    let undone = undo_action(&s.db, &s.roots(), report.operation_id).unwrap();
+
+    assert_eq!(undone.kept[0].reason, UndoKeep::OldPlaceTaken);
+    assert_eq!(fs::read(s.path("passport.pdf")).unwrap(), b"a new file");
+    assert_eq!(fs::read(s.path("id.pdf")).unwrap(), b"passport bytes");
+}
+
+#[test]
+fn a_copy_is_indexed_and_undo_removes_it() {
+    let s = Setup::new();
+    let report = copy_files(&s.db, &s.roots(), &[s.path("passport.pdf")], &s.root).unwrap();
+
+    assert_eq!(report.done[0].to, s.path("passport-2.pdf"));
+    assert_eq!(
+        fs::read(s.path("passport-2.pdf")).unwrap(),
+        b"passport bytes"
+    );
+    assert_eq!(
+        s.indexed_paths(),
+        vec![s.path("passport-2.pdf"), s.path("passport.pdf")]
+    );
+
+    let undone = undo_action(&s.db, &s.roots(), report.operation_id).unwrap();
+    assert_eq!(undone.undone, vec![s.path("passport-2.pdf")]);
+    assert!(!s.path("passport-2.pdf").exists());
+    assert!(s.path("passport.pdf").exists());
+    assert_eq!(s.indexed_paths(), vec![s.path("passport.pdf")]);
+}
+
+#[test]
+fn undo_keeps_a_copy_that_was_edited_or_whose_source_is_gone() {
+    let s = Setup::new();
+    let edited = copy_files(
+        &s.db,
+        &s.roots(),
+        &[s.path("passport.pdf")],
+        &s.path("visa"),
+    )
+    .unwrap();
+    fs::write(s.path("visa/passport.pdf"), b"edited").unwrap();
+    let undone = undo_action(&s.db, &s.roots(), edited.operation_id).unwrap();
+    assert_eq!(undone.kept[0].reason, UndoKeep::Changed);
+
+    let orphan = copy_files(&s.db, &s.roots(), &[s.path("passport.pdf")], &s.root).unwrap();
+    fs::remove_file(s.path("passport.pdf")).unwrap();
+    let undone = undo_action(&s.db, &s.roots(), orphan.operation_id).unwrap();
+    assert_eq!(undone.kept[0].reason, UndoKeep::SourceGone);
+    assert!(s.path("passport-2.pdf").exists());
+}
+
+#[test]
+fn undo_of_a_copy_follows_its_source_when_the_user_moves_it() {
+    let s = Setup::new();
+    let copied = copy_files(
+        &s.db,
+        &s.roots(),
+        &[s.path("passport.pdf")],
+        &s.path("visa"),
+    )
+    .unwrap();
+    move_files(
+        &s.db,
+        &s.roots(),
+        &[s.path("passport.pdf")],
+        &s.path("visa"),
+    )
+    .unwrap();
+    let undone = undo_action(&s.db, &s.roots(), copied.operation_id).unwrap();
+
+    assert_eq!(undone.undone, vec![s.path("visa/passport.pdf")]);
+    assert_eq!(
+        fs::read(s.path("visa/passport-2.pdf")).unwrap(),
+        b"passport bytes"
+    );
+}
+
+fn apply_into(s: &Setup, target: &Path) -> apply::ApplyReport {
+    let plan = ApplyPlan {
+        title: "UK visa application".into(),
+        items: vec![PlanItem {
+            source: s.path("passport.pdf"),
+            name: "passport".into(),
+            label: "Passport".into(),
+        }],
+    };
+    apply::apply(&s.db, &plan, target).unwrap()
+}
+
+#[test]
+fn apply_undo_keeps_a_copy_the_user_moved_it_is_theirs_now() {
+    let s = Setup::new();
+    let applied = apply_into(&s, &s.path("visa"));
+    move_files(
+        &s.db,
+        &s.roots(),
+        &[s.path("visa/01-passport.pdf")],
+        &s.root,
+    )
+    .unwrap();
+
+    let undone = apply::undo(&s.db, applied.operation_id).unwrap();
+    assert_eq!(
+        undone.kept,
+        vec![apply::KeptFile {
+            path: s.path("visa/01-passport.pdf"),
+            reason: apply::KeepReason::MovedByYou,
+        }]
+    );
+    assert_eq!(undone.removed, vec![s.path("visa/README.txt")]);
+    assert_eq!(
+        fs::read(s.path("01-passport.pdf")).unwrap(),
+        b"passport bytes"
+    );
+}
+
+#[test]
+fn undoing_the_users_move_gives_the_copy_back_to_its_apply() {
+    let s = Setup::new();
+    let applied = apply_into(&s, &s.path("visa"));
+    let moved = rename_file(
+        &s.db,
+        &s.roots(),
+        &s.path("visa/01-passport.pdf"),
+        "mine.pdf",
+    )
+    .unwrap();
+    undo_action(&s.db, &s.roots(), moved.operation_id).unwrap();
+
+    let undone = apply::undo(&s.db, applied.operation_id).unwrap();
+    assert!(undone.kept.is_empty(), "{undone:?}");
+    assert!(!s.path("visa/01-passport.pdf").exists());
+    assert!(!s.path("visa/mine.pdf").exists());
+}
+
+#[test]
+fn undo_leaves_a_move_alone_once_its_folder_is_no_longer_added() {
+    let s = Setup::new();
+    let old = s.outside.join("old.pdf");
+    fs::write(&old, b"old").unwrap();
+    let both = vec![s.root.clone(), s.outside.clone()];
+    let moved = move_files(&s.db, &both, std::slice::from_ref(&old), &s.root).unwrap();
+    assert_eq!(moved.done.len(), 1);
+
+    // The user then takes `elsewhere/` off the list.
+    let undone = undo_action(&s.db, &s.roots(), moved.operation_id).unwrap();
+    assert_eq!(undone.kept[0].reason, UndoKeep::OutsideFolders);
+    assert!(!old.exists());
+    assert_eq!(fs::read(s.path("old.pdf")).unwrap(), b"old");
+
+    // Added again, the move can still be undone.
+    let undone = undo_action(&s.db, &both, moved.operation_id).unwrap();
+    assert_eq!(undone.undone.len(), 1);
+    assert!(old.exists());
+}
+
+#[test]
+fn a_disk_without_a_safe_rename_gets_its_own_reason() {
+    let unsupported = io::Error::from_raw_os_error(libc::ENOTSUP);
+    assert!(matches!(move_fail(unsupported), MoveFail::Unsupported));
+    let taken = io::Error::from(io::ErrorKind::AlreadyExists);
+    assert!(matches!(move_fail(taken), MoveFail::Taken));
+}
+
+#[test]
+fn the_exclusive_rename_never_replaces_a_file() {
+    let s = Setup::new();
+    fs::write(s.path("visa/id.pdf"), b"keep me").unwrap();
+    let err = rename_exclusive(&s.path("passport.pdf"), &s.path("visa/id.pdf")).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(fs::read(s.path("visa/id.pdf")).unwrap(), b"keep me");
+    assert!(s.path("passport.pdf").exists());
+}
+
+#[test]
+fn apply_undo_still_sees_a_source_the_user_renamed() {
+    let s = Setup::new();
+    let applied = apply_into(&s, &s.path("visa"));
+    rename_file(&s.db, &s.roots(), &s.path("passport.pdf"), "id.pdf").unwrap();
+
+    let undone = apply::undo(&s.db, applied.operation_id).unwrap();
+    assert!(undone.kept.is_empty(), "{undone:?}");
+    assert!(!s.path("visa/01-passport.pdf").exists());
+    assert!(s.path("id.pdf").exists());
+}
+
+#[test]
+fn an_apply_and_a_user_action_cannot_be_undone_as_each_other() {
+    let s = Setup::new();
+    let applied = apply_into(&s, &s.path("visa"));
+    let moved = move_files(
+        &s.db,
+        &s.roots(),
+        &[s.path("passport.pdf")],
+        &s.path("visa"),
+    )
+    .unwrap();
+
+    assert!(matches!(
+        apply::undo(&s.db, moved.operation_id),
+        Err(apply::ApplyError::UnknownOperation(_))
+    ));
+    assert!(matches!(
+        undo_action(&s.db, &s.roots(), applied.operation_id),
+        Err(ActionError::UnknownOperation(_))
+    ));
+    assert_eq!(s.db.latest_apply().unwrap(), Some(applied.operation_id));
+}
