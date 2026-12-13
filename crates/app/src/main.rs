@@ -11,6 +11,7 @@ mod chat;
 mod classify_step;
 mod consent;
 mod file_list;
+mod finder;
 mod folders;
 mod indexer;
 mod keymap;
@@ -18,16 +19,21 @@ mod library;
 mod meter;
 mod pipeline;
 mod plan_card;
+mod quick_look;
 mod rows;
+mod selection;
 mod settings;
 mod settings_view;
+mod theme;
 mod tree;
 mod ui;
+mod user_actions;
 mod workspace;
 
 use std::time::Instant;
 
-use gpui_kit::{App, AppContext as _, TaskExt as _, WindowOptions};
+use gpui_kit::component::TitleBar;
+use gpui_kit::{App, AppContext as _, TaskExt as _};
 
 use workspace::Workspace;
 
@@ -39,12 +45,16 @@ fn main() {
         .run(move |cx: &mut App| {
             // Must run before any gpui-component element is used.
             gpui_kit::init(cx);
+            theme::apply(cx);
             keymap::bind_keys(cx);
+            cx.on_action(|_: &keymap::Quit, cx| cx.quit());
+            cx.set_menus(keymap::menus());
 
             // macOS keeps an app alive with no windows; for a one-window app, quit instead.
             cx.on_window_closed(|cx, _| cx.quit()).detach();
 
-            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
+            // The app draws its own title bar, so search and packs share a row with the traffic lights.
+            gpui_kit::open_window(TitleBar::window_options(), cx, move |window, cx| {
                 cx.new(|cx| Workspace::new(started, window, cx))
             })
             .detach_and_log_err(cx);

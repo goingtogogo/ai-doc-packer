@@ -1,20 +1,28 @@
-//! The file list view: the filter box, the folder tree and the keyboard selection. The
-//! rows come from the [`Library`]; this view only arranges and filters them.
+//! The file list view: the filter (drawn in the top bar), the folder tree and the
+//! keyboard selection. The rows come from the [`Library`]; this view only arranges and
+//! filters them.
 
+use std::path::Path;
 use std::rc::Rc;
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
-    AppContext as _, Context, Entity, FocusHandle, ScrollStrategy, Subscription,
+    AppContext as _, Context, Entity, EventEmitter, FocusHandle, ScrollStrategy, Subscription,
     UniformListScrollHandle, Window,
 };
 
 use crate::keymap::ApplyPlan;
 use crate::library::{Library, LibraryEvent};
+use crate::quick_look::QuickLook;
 use crate::rows::{Row, filter_rows, select_next, select_prev};
-use crate::tree::{KeyMove, Line, LineKind, OpenFolders, Tree, key_left, key_right};
+use crate::selection::Selection;
+use crate::tree::{KeyMove, Line, LineKind, OpenFolders, Tree, breadcrumb, key_left, key_right};
 
+mod edit;
+mod menu;
 mod view;
+
+pub use edit::FileListEvent;
 
 pub struct FileList {
     library: Entity<Library>,
@@ -26,24 +34,29 @@ pub struct FileList {
     open: OpenFolders,
     /// The filter's result, one flag per row; `None` when the filter is empty.
     matches: Option<Vec<bool>>,
-    /// How many rows pass the filter, for the status line.
-    match_count: usize,
     /// What the list shows: folders and files, flattened so only on-screen lines are drawn.
     lines: Rc<[Line]>,
-    /// Index into `lines`.
-    selected: Option<usize>,
+    /// Indices into `lines`.
+    selection: Selection,
     scroll: UniformListScrollHandle,
     focus: FocusHandle,
     filter: Entity<InputState>,
+    quick_look: QuickLook,
+    /// What ⌘C or ⌘X picked, for ⌘V.
+    clipboard: Option<edit::Clipboard>,
+    /// The file whose name is being edited, if any.
+    renaming: Option<edit::Renaming>,
     _subscriptions: Vec<Subscription>,
 }
+
+impl EventEmitter<FileListEvent> for FileList {}
 
 impl FileList {
     pub fn new(library: Entity<Library>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         // Focus the list straight away, or ↑/↓ would do nothing until the user clicks it.
         focus.focus(window, cx);
-        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter ( / )"));
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Search files  /"));
         let subscriptions = vec![
             cx.subscribe_in(&filter, window, Self::on_filter_event),
             cx.subscribe(&library, |list, _, event, cx| {
@@ -53,6 +66,11 @@ impl FileList {
             }),
             // The empty-list message depends on whether an index run is going.
             cx.observe(&library, |_, _, cx| cx.notify()),
+            // GPUI quits without dropping views, so `Drop` alone would leave a preview up.
+            cx.on_app_quit(|list, _| {
+                list.quick_look.close();
+                async {}
+            }),
         ];
         Self {
             library,
@@ -60,19 +78,31 @@ impl FileList {
             tree: Rc::new(Tree::default()),
             open: OpenFolders::default(),
             matches: None,
-            match_count: 0,
             lines: Rc::from(Vec::new()),
-            selected: None,
+            selection: Selection::default(),
             scroll: UniformListScrollHandle::new(),
             focus,
             filter,
+            quick_look: QuickLook::default(),
+            clipboard: None,
+            renaming: None,
             _subscriptions: subscriptions,
         }
     }
 
-    /// `(matching, total)` row counts, for the status line.
-    pub fn counts(&self) -> (usize, usize) {
-        (self.match_count, self.rows.len())
+    /// The filter box; the top bar draws it, the list owns it.
+    pub fn filter(&self) -> Entity<InputState> {
+        self.filter.clone()
+    }
+
+    /// The folders above the selected line, for the top bar.
+    pub fn breadcrumb(&self) -> Vec<String> {
+        breadcrumb(&self.tree, &self.lines, self.selection.head())
+    }
+
+    /// How many lines are selected, for the footer.
+    pub fn selected_count(&self) -> usize {
+        self.selection.count()
     }
 
     /// Gives the list the keyboard, so ↑/↓ work.
@@ -93,10 +123,10 @@ impl FileList {
 
     fn apply_filter(&mut self, cx: &mut Context<Self>) {
         let query = self.filter.read(cx).value();
-        (self.match_count, self.matches) = match_flags(&self.rows, &query);
+        self.matches = match_flags(&self.rows, &query);
         self.refresh_lines();
         // The old selection points into the old list; start again from the top.
-        self.selected = None;
+        self.selection.clear();
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         cx.notify();
     }
@@ -120,41 +150,116 @@ impl FileList {
         };
         let path = self.tree.folder_path(folder).to_path_buf();
         self.open.set(&path, !open);
-        // Lines above `ix` do not change, so the folder keeps its place and its selection.
+        // Lines below `ix` move, so a wider selection would point at the wrong lines.
         self.refresh_lines();
         self.select(Some(ix), cx);
     }
 
     fn select(&mut self, index: Option<usize>, cx: &mut Context<Self>) {
-        self.selected = index;
-        if let Some(ix) = index {
-            // Keeps the selected row on screen; Nearest avoids jumping when it is already visible.
+        self.selection.select_one(index);
+        self.show_head(cx);
+    }
+
+    /// Keeps the keyboard's line on screen; Nearest avoids jumping when it is already visible.
+    fn show_head(&mut self, cx: &mut Context<Self>) {
+        if let Some(ix) = self.selection.head() {
             self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
         }
         cx.notify();
     }
 
     fn select_next(&mut self, cx: &mut Context<Self>) {
-        let next = select_next(self.selected, self.lines.len());
+        let next = select_next(self.selection.head(), self.lines.len());
         self.select(next, cx);
     }
 
     fn select_prev(&mut self, cx: &mut Context<Self>) {
-        let prev = select_prev(self.selected, self.lines.len());
+        let prev = select_prev(self.selection.head(), self.lines.len());
         self.select(prev, cx);
+    }
+
+    /// Shift-↑/↓.
+    fn grow_selection(&mut self, down: bool, cx: &mut Context<Self>) {
+        self.selection.grow(down, self.lines.len());
+        self.show_head(cx);
+    }
+
+    /// ⌘A: every line the list shows, so a filter limits it.
+    fn select_all(&mut self, cx: &mut Context<Self>) {
+        self.selection.select_all(self.lines.len());
+        cx.notify();
+    }
+
+    fn collapse_selection(&mut self, cx: &mut Context<Self>) {
+        self.selection.collapse();
+        cx.notify();
+    }
+
+    /// A click on line `ix`: Shift takes the range, ⌘ adds or removes the line. Ctrl is
+    /// left alone, as ctrl-click is the Mac's right-click.
+    fn click_line(&mut self, ix: usize, shift: bool, cmd: bool, cx: &mut Context<Self>) {
+        if shift {
+            self.selection.extend_to(ix);
+        } else if cmd {
+            self.selection.toggle(ix);
+        } else if matches!(
+            self.lines.get(ix).map(|line| line.kind),
+            Some(LineKind::Folder { .. })
+        ) {
+            self.toggle_folder(ix, cx);
+            return;
+        } else {
+            self.selection.select_one(Some(ix));
+        }
+        self.show_head(cx);
     }
 
     /// Right (`open`) or Left on the selected line.
     fn key_move(&mut self, open: bool, cx: &mut Context<Self>) {
         let step = if open {
-            key_right(&self.lines, self.selected)
+            key_right(&self.lines, self.selection.head())
         } else {
-            key_left(&self.lines, self.selected)
+            key_left(&self.lines, self.selection.head())
         };
         match step {
             KeyMove::Toggle(ix) => self.toggle_folder(ix, cx),
             KeyMove::Select(ix) => self.select(Some(ix), cx),
             KeyMove::Nothing => {}
+        }
+    }
+
+    /// Space: preview the line the keyboard is on (the last one clicked when several
+    /// are selected), or shut the preview already open.
+    fn toggle_preview(&mut self) {
+        if self.quick_look.is_open() {
+            self.quick_look.close();
+        } else if let Some(path) = selected_file(&self.lines, &self.rows, self.selection.head()) {
+            self.quick_look.open(path);
+        }
+    }
+
+    /// The menu's Quick Look: shows the clicked file, replacing any preview, never shuts it.
+    fn show_preview(&mut self) {
+        if let Some(path) = selected_file(&self.lines, &self.rows, self.selection.head()) {
+            self.quick_look.open(path);
+        }
+    }
+
+    /// Double-click: just this line is selected, and it is shown.
+    fn preview_line(&mut self, ix: usize, cx: &mut Context<Self>) {
+        self.selection.select_one(Some(ix));
+        self.show_head(cx);
+        if let Some(path) = selected_file(&self.lines, &self.rows, Some(ix)) {
+            self.quick_look.open(path);
+        }
+    }
+
+    /// Esc: shut the preview, or let Esc go on to the next binding (closing Settings).
+    fn close_preview(&mut self, cx: &mut Context<Self>) {
+        if self.quick_look.is_open() {
+            self.quick_look.close();
+        } else {
+            cx.propagate();
         }
     }
 
@@ -181,17 +286,24 @@ impl FileList {
     }
 }
 
-/// How many rows pass the filter, and one flag per row; no flags when the filter is empty.
-fn match_flags(rows: &[Row], query: &str) -> (usize, Option<Vec<bool>>) {
-    let passing = filter_rows(rows, query);
+/// The file on the selected line; none for a folder or no selection.
+fn selected_file<'a>(lines: &[Line], rows: &'a [Row], selected: Option<usize>) -> Option<&'a Path> {
+    match lines.get(selected?)?.kind {
+        LineKind::File(row_ix) => rows.get(row_ix).map(|row| row.path.as_path()),
+        LineKind::Folder { .. } => None,
+    }
+}
+
+/// One flag per row, true where it passes the filter; none when the filter is empty.
+fn match_flags(rows: &[Row], query: &str) -> Option<Vec<bool>> {
     if query.trim().is_empty() {
-        return (passing.len(), None);
+        return None;
     }
     let mut flags = vec![false; rows.len()];
-    for ix in &passing {
-        flags[*ix] = true;
+    for ix in filter_rows(rows, query) {
+        flags[ix] = true;
     }
-    (passing.len(), Some(flags))
+    Some(flags)
 }
 
 #[cfg(test)]
@@ -211,14 +323,54 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_filter_passes_every_row_without_flags() {
+    fn only_a_selected_file_line_gives_a_path_to_preview() {
+        let rows = [row("passport.pdf")];
+        let tree = Tree::build(&["/docs".into()], &rows, None);
+        let lines = tree.flatten(&OpenFolders::default(), None);
+        let file_ix = lines
+            .iter()
+            .position(|line| matches!(line.kind, LineKind::File(_)));
+        let folder_ix = lines
+            .iter()
+            .position(|line| matches!(line.kind, LineKind::Folder { .. }));
+
+        assert_eq!(
+            selected_file(&lines, &rows, file_ix),
+            Some(Path::new("/docs/passport.pdf"))
+        );
+        assert_eq!(selected_file(&lines, &rows, folder_ix), None);
+        assert_eq!(selected_file(&lines, &rows, None), None);
+        assert_eq!(selected_file(&lines, &rows, Some(99)), None);
+    }
+
+    #[test]
+    fn with_several_selected_the_last_clicked_file_is_previewed() {
+        let rows = [row("lease.pdf"), row("passport.pdf")];
+        let tree = Tree::build(&["/docs".into()], &rows, None);
+        let lines = tree.flatten(&OpenFolders::default(), None);
+        let files: Vec<usize> = (0..lines.len())
+            .filter(|&ix| matches!(lines[ix].kind, LineKind::File(_)))
+            .collect();
+        let mut selection = Selection::default();
+        selection.select_one(Some(files[1]));
+        selection.toggle(files[0]);
+
+        assert_eq!(selection.count(), 2);
+        assert_eq!(
+            selected_file(&lines, &rows, selection.head()),
+            Some(Path::new("/docs/lease.pdf"))
+        );
+    }
+
+    #[test]
+    fn an_empty_filter_gives_no_flags() {
         let rows = [row("passport.pdf"), row("lease.pdf")];
-        assert_eq!(match_flags(&rows, "  "), (2, None));
+        assert_eq!(match_flags(&rows, "  "), None);
     }
 
     #[test]
     fn a_filter_flags_the_matching_rows() {
         let rows = [row("passport.pdf"), row("lease.pdf")];
-        assert_eq!(match_flags(&rows, "lease"), (1, Some(vec![false, true])));
+        assert_eq!(match_flags(&rows, "lease"), Some(vec![false, true]));
     }
 }

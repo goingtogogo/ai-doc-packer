@@ -189,6 +189,11 @@ impl AgentPanel {
         self.consent.is_waiting()
     }
 
+    /// This session's last apply that ⌘Z can still undo.
+    pub fn last_apply(&self) -> Option<i64> {
+        self.last_operation
+    }
+
     /// A message, or an Apply or Undo, is using the index database.
     pub fn is_busy(&self) -> bool {
         self.running || self.file_busy
@@ -199,9 +204,10 @@ impl AgentPanel {
         self.meter.stats()
     }
 
-    /// Replies come from recordings or a script: the bar's cost was never spent.
-    pub fn is_offline(&self) -> bool {
-        self.backend.is_offline()
+    /// Replies come from recordings or a script: what the footer says on hover, or `None`
+    /// when live.
+    pub fn offline_note(&self) -> Option<&'static str> {
+        self.backend.offline_note()
     }
 
     fn card(&self) -> Option<&PlanCard> {
@@ -223,6 +229,21 @@ impl AgentPanel {
         self.ending = None;
         self.file_note = None;
         cx.notify();
+    }
+
+    /// Right-click, Add to Chat: the file names go after what is typed so far, and the
+    /// user finishes the message ("check these for the visa pack") and sends it.
+    pub fn add_files_to_input(
+        &self,
+        names: &[String],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let text = with_file_names(&self.input.read(cx).value(), names);
+        self.input.update(cx, |input, cx| {
+            input.set_value(text, window, cx);
+            input.focus(window, cx);
+        });
     }
 
     /// Moves keyboard focus to the input box (bound to ⌘K).
@@ -262,5 +283,31 @@ impl AgentPanel {
         }
         input.update(cx, |input, cx| input.set_value("", window, cx));
         cx.emit(PanelEvent::RunRequested(Message::typed(text)));
+    }
+}
+
+/// `typed` with `names` after it, and a space so the user can type on straight away.
+fn with_file_names(typed: &str, names: &[String]) -> String {
+    let typed = typed.trim_end();
+    let names = names.join(", ");
+    if typed.is_empty() {
+        format!("{names} ")
+    } else {
+        format!("{typed} {names} ")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn added_files_go_after_what_is_typed() {
+        let names = ["passport.pdf".to_string(), "lease.pdf".to_string()];
+        assert_eq!(with_file_names("", &names), "passport.pdf, lease.pdf ");
+        assert_eq!(
+            with_file_names("check  ", &names[..1]),
+            "check passport.pdf "
+        );
     }
 }

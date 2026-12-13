@@ -1,12 +1,13 @@
 //! The window's root view: the file list on the left, the chat (or Settings) on the right.
 //! The index and the agent write one database, so the checks spanning both live here.
 
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use gpui_kit::{AppContext as _, Context, Entity, Subscription, Window};
 
 use crate::agent_panel::{AgentPanel, PanelEvent};
-use crate::file_list::FileList;
+use crate::file_list::{FileList, FileListEvent};
 use crate::library::{Library, LibraryEvent};
 use crate::settings_view::{SettingsEvent, SettingsView};
 
@@ -39,6 +40,7 @@ impl Workspace {
         let subscriptions = vec![
             cx.subscribe(&panel, Self::on_panel_event),
             cx.subscribe(&library, Self::on_library_event),
+            cx.subscribe_in(&file_list, window, Self::on_file_list_event),
             cx.subscribe_in(&settings, window, Self::on_settings_event),
             // The status lines show the library, the list's counts and the panel's meter.
             cx.observe_in(&library, window, |workspace, _, window, cx| {
@@ -114,6 +116,56 @@ impl Workspace {
         library.update(cx, |library, cx| library.start_classify(run, cx));
     }
 
+    /// A move, copy or rename the user asked for in the list (ADR 0009). Like Apply, it
+    /// waits until nothing else writes the index.
+    fn on_file_list_event(
+        &mut self,
+        _: &Entity<FileList>,
+        event: &FileListEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let action = match event {
+            FileListEvent::Act(action) => action,
+            FileListEvent::AddToChat(files) => return self.add_to_chat(files, window, cx),
+        };
+        if self.index_busy(cx) {
+            return;
+        }
+        let action = action.clone();
+        self.library
+            .update(cx, |library, cx| library.run_file_action(action, cx));
+    }
+
+    /// ⌘Z: undoes the newest of this session's last Apply and last move, rename or copy.
+    /// Operation ids only grow, so the larger id is the newer one.
+    fn undo(&mut self, cx: &mut Context<Self>) {
+        let action = self.library.read(cx).last_action();
+        let apply = self.panel.read(cx).last_apply();
+        if newest_is_action(action, apply) {
+            if self.index_busy(cx) {
+                return;
+            }
+            self.library
+                .update(cx, |library, cx| library.undo_last_action(cx));
+        } else {
+            self.request_file_op(FileOp::Undo(None), cx);
+        }
+    }
+
+    /// True, with a status line saying why, while something else writes the index.
+    fn index_busy(&mut self, cx: &mut Context<Self>) -> bool {
+        let library = self.library.read(cx);
+        if library.is_indexing() {
+            self.set_status("Wait for indexing to finish.", cx);
+            return true;
+        }
+        if library.is_acting() {
+            return true;
+        }
+        self.panel_busy(cx)
+    }
+
     fn on_settings_event(
         &mut self,
         _: &Entity<SettingsView>,
@@ -123,7 +175,7 @@ impl Workspace {
     ) {
         match event {
             SettingsEvent::RemoveFolder(folder) => {
-                if self.library.read(cx).is_indexing() || self.panel_busy(cx) {
+                if self.index_busy(cx) {
                     return;
                 }
                 let folder = folder.clone();
@@ -136,7 +188,7 @@ impl Workspace {
 
     /// ⌘O. The folder dialog opens only when no agent run uses the index.
     fn add_folder(&mut self, cx: &mut Context<Self>) {
-        if self.library.read(cx).is_indexing() || self.panel_busy(cx) {
+        if self.index_busy(cx) {
             return;
         }
         self.library
@@ -151,6 +203,9 @@ impl Workspace {
         };
         if self.library.read(cx).is_indexing() {
             return self.set_status("Wait for indexing to finish.", cx);
+        }
+        if self.library.read(cx).is_acting() {
+            return self.set_status("Wait for the move or copy to finish.", cx);
         }
         self.panel.update(cx, |panel, cx| match op {
             FileOp::Apply => panel.apply(db, cx),
@@ -190,10 +245,73 @@ impl Workspace {
         }
     }
 
+    /// Each file as its path inside its added folder, so two files with one name differ.
+    fn add_to_chat(&mut self, files: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+        let roots = &self.library.read(cx).settings().folders;
+        let names: Vec<String> = files.iter().map(|file| chat_name(file, roots)).collect();
+        self.settings_open = false;
+        self.panel
+            .update(cx, |panel, cx| panel.add_files_to_input(&names, window, cx));
+        cx.notify();
+    }
+
     fn focus_agent_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings_open = false;
         self.panel
             .update(cx, |panel, cx| panel.focus_input(window, cx));
         cx.notify();
+    }
+}
+
+/// `file` relative to the added folder holding it (the deepest, if folders nest); just
+/// the name if none does.
+fn chat_name(file: &Path, roots: &[PathBuf]) -> String {
+    let inside = roots
+        .iter()
+        .filter_map(|root| file.strip_prefix(root).ok())
+        .min_by_key(|rest| rest.components().count());
+    inside
+        .or_else(|| file.file_name().map(Path::new))
+        .map(|rest| rest.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// Whether ⌘Z should undo the list's last action rather than the last Apply.
+fn newest_is_action(action: Option<i64>, apply: Option<i64>) -> bool {
+    match (action, apply) {
+        (Some(action), Some(apply)) => action > apply,
+        (Some(_), None) => true,
+        (None, _) => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_chat_file_is_named_by_its_path_inside_its_added_folder() {
+        let roots = [PathBuf::from("/docs"), PathBuf::from("/docs/jordan/visa")];
+        assert_eq!(
+            chat_name(Path::new("/docs/jordan/passport.pdf"), &roots),
+            "jordan/passport.pdf"
+        );
+        assert_eq!(
+            chat_name(Path::new("/docs/jordan/visa/evisa.pdf"), &roots),
+            "evisa.pdf"
+        );
+        assert_eq!(
+            chat_name(Path::new("/elsewhere/lease.pdf"), &roots),
+            "lease.pdf"
+        );
+    }
+
+    #[test]
+    fn cmd_z_undoes_whichever_came_last() {
+        assert!(newest_is_action(Some(5), Some(4)));
+        assert!(!newest_is_action(Some(3), Some(4)));
+        assert!(newest_is_action(Some(1), None));
+        assert!(!newest_is_action(None, Some(4)));
+        assert!(!newest_is_action(None, None));
     }
 }

@@ -1,25 +1,41 @@
-//! Drawing the file list: the filter box, the column header and one [`FileLine`] per line.
+//! Drawing the file list: the column header and one [`FileLine`] per line.
 
-use gpui_kit::component::input::Input;
+use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::list::ListItem;
-use gpui_kit::component::{ActiveTheme as _, Icon, IconName, h_flex, v_flex};
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu};
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    App, ClickEvent, Context, Div, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
-    Pixels, Render, RenderOnce, SharedString, Styled as _, Window, div, px, uniform_list,
+    AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity, Hsla,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, RenderOnce,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px, uniform_list,
 };
 
 use crate::file_list::FileList;
-use crate::keymap::{CloseFolder, FocusFilter, LIST_CONTEXT, OpenFolder, SelectNext, SelectPrev};
-use crate::rows::Confidence;
+use crate::file_list::edit::DraggedFiles;
+use crate::keymap::{
+    AddToChat, CancelRename, CloseFolder, ClosePreview, CloseSettings, CopyFiles, CopyPath,
+    CutFiles, FocusFilter, GrowDown, GrowUp, LIST_CONTEXT, OpenFolder, PasteFiles, Preview,
+    RENAMING_CONTEXT, RenameFile, RevealInFinder, SelectAll, SelectNext, SelectPrev, ShowPreview,
+};
+use crate::quick_look::{RowClick, on_row_click};
+use crate::rows::{Confidence, UNCLASSIFIED};
 use crate::tree::LineKind;
 use crate::ui::ClickHandler;
+
+/// What a line does when files are dropped on it.
+type DropHandler = Box<dyn Fn(&DraggedFiles, &mut Window, &mut App)>;
+/// Builds the right-click menu of a line.
+type MenuBuilder = Box<dyn Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu>;
 
 /// Column widths shared by the header and every line, so the cells sit under their headers.
 const TYPE_WIDTH: Pixels = px(128.0);
 const DATE_WIDTH: Pixels = px(112.0);
 const SIZE_WIDTH: Pixels = px(80.0);
 /// One fixed height for every line, so a long name can never make a line taller.
-const LINE_HEIGHT: Pixels = px(24.0);
+const LINE_HEIGHT: Pixels = px(22.0);
+/// How far each folder level moves its lines right.
+const INDENT: Pixels = px(14.0);
 
 impl Render for FileList {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -35,27 +51,48 @@ impl Render for FileList {
             self.render_list(cx).into_any_element()
         };
 
+        let context = if self.renaming.is_some() {
+            RENAMING_CONTEXT
+        } else {
+            LIST_CONTEXT
+        };
         v_flex()
             .flex_1()
             .w_full()
-            // Outside the list's key context, so `/` typed here is just text.
-            .child(div().p_2().child(Input::new(&self.filter)))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .w_full()
-                    .key_context(LIST_CONTEXT)
-                    .track_focus(&self.focus)
-                    .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.select_next(cx)))
-                    .on_action(cx.listener(|this, _: &SelectPrev, _, cx| this.select_prev(cx)))
-                    .on_action(cx.listener(|this, _: &OpenFolder, _, cx| this.key_move(true, cx)))
-                    .on_action(cx.listener(|this, _: &CloseFolder, _, cx| this.key_move(false, cx)))
-                    .on_action(cx.listener(|this, _: &FocusFilter, window, cx| {
-                        this.filter.update(cx, |input, cx| input.focus(window, cx));
-                    }))
-                    .child(header(cx))
-                    .child(body),
+            .key_context(context)
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.select_next(cx)))
+            .on_action(cx.listener(|this, _: &SelectPrev, _, cx| this.select_prev(cx)))
+            .on_action(cx.listener(|this, _: &OpenFolder, _, cx| this.key_move(true, cx)))
+            .on_action(cx.listener(|this, _: &CloseFolder, _, cx| this.key_move(false, cx)))
+            .on_action(cx.listener(|this, _: &GrowDown, _, cx| this.grow_selection(true, cx)))
+            .on_action(cx.listener(|this, _: &GrowUp, _, cx| this.grow_selection(false, cx)))
+            .on_action(cx.listener(|this, _: &SelectAll, _, cx| this.select_all(cx)))
+            // Esc is the window's key too: pass it on so it still shuts Settings.
+            .on_action(cx.listener(|this, _: &CloseSettings, _, cx| {
+                this.collapse_selection(cx);
+                cx.propagate();
+            }))
+            .on_action(cx.listener(|this, _: &Preview, _, _| this.toggle_preview()))
+            .on_action(cx.listener(|this, _: &ShowPreview, _, _| this.show_preview()))
+            .on_action(cx.listener(|this, _: &ClosePreview, _, cx| this.close_preview(cx)))
+            .on_action(cx.listener(|this, _: &CopyFiles, _, cx| this.copy_selection(false, cx)))
+            .on_action(cx.listener(|this, _: &CutFiles, _, cx| this.copy_selection(true, cx)))
+            .on_action(cx.listener(|this, _: &PasteFiles, _, cx| this.paste(cx)))
+            .on_action(
+                cx.listener(|this, _: &RenameFile, window, cx| this.start_rename(window, cx)),
             )
+            .on_action(
+                cx.listener(|this, _: &CancelRename, window, cx| this.cancel_rename(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &AddToChat, _, cx| this.add_to_chat(cx)))
+            .on_action(cx.listener(|this, _: &RevealInFinder, _, _| this.reveal_selection()))
+            .on_action(cx.listener(|this, _: &CopyPath, _, cx| this.copy_paths(cx)))
+            .on_action(cx.listener(|this, _: &FocusFilter, window, cx| {
+                this.filter.update(cx, |input, cx| input.focus(window, cx));
+            }))
+            .child(header(cx))
+            .child(body)
     }
 }
 
@@ -72,6 +109,8 @@ impl FileList {
         .track_scroll(&self.scroll)
         .flex_1()
         .w_full()
+        // A small inset, so the rounded highlight of a selected line doesn't touch the edges.
+        .px_1()
     }
 
     fn render_line(&self, ix: usize, cx: &mut Context<Self>) -> FileLine {
@@ -84,8 +123,15 @@ impl FileList {
             },
             LineKind::File(row_ix) => {
                 let row = &self.rows[row_ix];
+                let editor = self
+                    .renaming
+                    .as_ref()
+                    .filter(|renaming| renaming.path == row.path)
+                    .map(|renaming| renaming.input.clone());
                 LineContent::File {
                     name: row.name.clone().into(),
+                    editor,
+                    icon: file_icon(&row.path),
                     doc_type: row.doc_type.clone().into(),
                     modified: row.modified.clone().into(),
                     size: row.size.clone().into(),
@@ -93,46 +139,78 @@ impl FileList {
                 }
             }
         };
-        // A click also gives the list the keyboard, so ←/→ and ↑/↓ work straight away.
-        let on_click = cx.listener(move |this, _: &ClickEvent, window, cx| {
-            this.focus.focus(window, cx);
-            if is_folder {
-                this.toggle_folder(ix, cx);
-            } else {
-                this.select(Some(ix), cx);
+        let editing = matches!(
+            &content,
+            LineContent::File {
+                editor: Some(_),
+                ..
             }
+        );
+        // A click also gives the list the keyboard, so ←/→ and ↑/↓ work straight away.
+        let on_click = cx.listener(move |this, event: &ClickEvent, window, cx| {
+            // A click inside the name being edited is for the text box.
+            if editing {
+                return;
+            }
+            this.focus.focus(window, cx);
+            let modifiers = event.modifiers();
+            // A plain second click on a file previews it; anything else is a normal click.
+            let plain = !modifiers.shift && !modifiers.platform;
+            match on_row_click(is_folder, event.click_count()) {
+                RowClick::Preview if plain => this.preview_line(ix, cx),
+                _ => this.click_line(ix, modifiers.shift, modifiers.platform, cx),
+            }
+        });
+        let on_drop =
+            cx.listener(move |this, dragged: &DraggedFiles, _, cx| this.drop_on(ix, dragged, cx));
+        // The menu is built after the press, so it sees the selection the press made.
+        let list = cx.weak_entity();
+        let menu: MenuBuilder = Box::new(move |menu, _, cx| match list.upgrade() {
+            Some(list) => list.update(cx, |list, cx| list.context_menu(ix, menu, cx)),
+            None => menu,
         });
         FileLine {
             ix,
             depth: line.depth,
-            selected: self.selected == Some(ix),
+            selected: self.selection.contains(ix),
             content,
             on_click: Box::new(on_click),
+            drag: if editing { None } else { self.drag_payload(ix) },
+            on_drop: Box::new(on_drop),
+            menu,
         }
     }
 }
 
-/// The confidence dot's colour.
-fn dot_color(confidence: Confidence, cx: &App) -> Hsla {
-    let theme = cx.theme();
+/// The confidence dot's colour: only for a low-confidence type, so a dot stays rare
+/// enough to mean "check this one".
+fn dot_color(confidence: Confidence, cx: &App) -> Option<Hsla> {
     match confidence {
-        Confidence::High => theme.success,
-        Confidence::Medium => theme.warning,
-        Confidence::Low => theme.danger,
-        Confidence::Unclassified => theme.muted_foreground,
+        Confidence::Low => Some(cx.theme().warning),
+        Confidence::High | Confidence::Medium | Confidence::Unclassified => None,
     }
 }
 
-/// Column headers over the list. The side padding matches `ListItem`'s, so the
-/// columns line up with each [`FileLine`].
+/// A PDF gets the page-of-text icon, anything else (photos, scans) the plain file.
+fn file_icon(path: &std::path::Path) -> IconName {
+    let is_pdf = path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"));
+    if is_pdf {
+        IconName::FileText
+    } else {
+        IconName::File
+    }
+}
+
+/// Column headers over the list. The side padding is `ListItem`'s plus the list's inset,
+/// so the columns line up with each [`FileLine`].
 fn header(cx: &App) -> impl IntoElement {
     div()
-        .px_3()
+        .px_4()
         .py_1()
         .text_sm()
         .text_color(cx.theme().muted_foreground)
-        .border_b_1()
-        .border_color(cx.theme().border)
         .child(
             columns_line()
                 .child(name_cell(px(0.0)).child(div().truncate().child("Name")))
@@ -149,10 +227,13 @@ enum LineContent {
     },
     File {
         name: SharedString,
+        /// The text box, while this file's name is being edited.
+        editor: Option<Entity<InputState>>,
+        icon: IconName,
         doc_type: SharedString,
         modified: SharedString,
         size: SharedString,
-        dot: Hsla,
+        dot: Option<Hsla>,
     },
 }
 
@@ -164,12 +245,16 @@ struct FileLine {
     selected: bool,
     content: LineContent,
     on_click: ClickHandler,
+    /// What dragging this line carries; `None` for a folder.
+    drag: Option<DraggedFiles>,
+    on_drop: DropHandler,
+    menu: MenuBuilder,
 }
 
 impl RenderOnce for FileLine {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        // The indent shows the nesting; one step per level.
-        let name_cell = name_cell(px(16.0 * self.depth as f32));
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let muted = cx.theme().muted_foreground;
+        let name_cell = name_cell(INDENT * self.depth as f32);
         let cells = match self.content {
             LineContent::Folder { name, open } => {
                 let chevron = if open {
@@ -179,12 +264,26 @@ impl RenderOnce for FileLine {
                 };
                 columns_line().child(
                     name_cell
-                        .child(Icon::new(chevron).size_4().flex_shrink_0())
-                        .child(div().ml_1().min_w_0().truncate().child(name)),
+                        .child(
+                            Icon::new(chevron)
+                                .size_4()
+                                .flex_shrink_0()
+                                .text_color(muted),
+                        )
+                        .child(
+                            Icon::new(IconName::Folder)
+                                .size_4()
+                                .flex_shrink_0()
+                                .ml_1()
+                                .text_color(muted),
+                        )
+                        .child(line_name(self.ix, name)),
                 )
             }
             LineContent::File {
                 name,
+                editor,
+                icon,
                 doc_type,
                 modified,
                 size,
@@ -192,29 +291,98 @@ impl RenderOnce for FileLine {
             } => columns_line()
                 .child(
                     name_cell
-                        // Same width as a chevron, so names line up with folders.
+                        // A chevron's width of space, so file icons sit under folder icons.
+                        .child(div().size_4().flex_shrink_0())
                         .child(
-                            div()
+                            Icon::new(icon)
                                 .size_4()
                                 .flex_shrink_0()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(div().size_2().rounded_full().bg(dot)),
+                                .ml_1()
+                                .text_color(muted),
                         )
-                        .child(div().ml_1().min_w_0().truncate().child(name)),
+                        .child(match editor {
+                            Some(editor) => div()
+                                .ml_2()
+                                .flex_1()
+                                .min_w_0()
+                                .child(Input::new(&editor).xsmall())
+                                .into_any_element(),
+                            None => line_name(self.ix, name).into_any_element(),
+                        }),
                 )
-                .child(column(TYPE_WIDTH).child(doc_type))
-                .child(column(DATE_WIDTH).child(modified))
-                .child(column(SIZE_WIDTH).text_right().child(size)),
+                // A row, so the tag takes its text's width, not the column's.
+                .child(
+                    h_flex()
+                        .w(TYPE_WIDTH)
+                        .flex_shrink_0()
+                        .child(type_tag(doc_type, dot, cx)),
+                )
+                .child(
+                    column(DATE_WIDTH)
+                        .text_sm()
+                        .text_color(muted)
+                        .child(modified),
+                )
+                .child(
+                    column(SIZE_WIDTH)
+                        .text_right()
+                        .text_sm()
+                        .text_color(muted)
+                        .child(size),
+                ),
         };
         // A ListItem only takes its content's width unless told otherwise; rows must span the header.
-        ListItem::new(self.ix)
+        let on_drop = self.on_drop;
+        let mut item = ListItem::new(self.ix)
             .w_full()
+            .rounded_md()
             .selected(self.selected)
             .on_click(self.on_click)
-            .child(cells)
+            .drag_over::<DraggedFiles>(|style, _, _, cx| style.bg(cx.theme().drop_target))
+            .on_drop(move |dragged: &DraggedFiles, window, cx| on_drop(dragged, window, cx));
+        if let Some(drag) = self.drag {
+            item = item.on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.label()));
+        }
+        let menu = self.menu;
+        item.child(cells)
+            .context_menu(move |popup, window, cx| menu(popup, window, cx))
     }
+}
+
+/// The detected type in plain grey text, with a dot after it when the classifier was
+/// unsure. An unclassified file shows a plain dash.
+fn type_tag(doc_type: SharedString, dot: Option<Hsla>, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    if doc_type.as_ref() == UNCLASSIFIED {
+        return div()
+            .text_color(theme.muted_foreground)
+            .child(doc_type)
+            .into_any_element();
+    }
+    h_flex()
+        .min_w_0()
+        .gap_1p5()
+        .child(
+            div()
+                .text_sm()
+                .text_color(theme.muted_foreground)
+                .truncate()
+                .child(doc_type),
+        )
+        .children(dot.map(|color| div().size_1p5().flex_shrink_0().rounded_full().bg(color)))
+        .into_any_element()
+}
+
+/// The name, cut with "…" when the line is too narrow; hovering shows it whole.
+fn line_name(ix: usize, name: SharedString) -> impl IntoElement {
+    let full = name.clone();
+    div()
+        .id(("line-name", ix))
+        .ml_2()
+        .min_w_0()
+        .truncate()
+        .tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx))
+        .child(name)
 }
 
 /// A list or header line: full width and one fixed height, cells side by side.

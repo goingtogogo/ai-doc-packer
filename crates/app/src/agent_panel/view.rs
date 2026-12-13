@@ -1,11 +1,14 @@
-//! Drawing the agent panel: pack buttons, status, notices, the reply and the input.
+//! Drawing the agent panel: status, notices, the reply and the input. The pack buttons
+//! are drawn in the top bar, from here.
 
 use std::sync::atomic::Ordering;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::text::TextView;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, IconName, Sizable as _, h_flex, v_flex,
+};
 use gpui_kit::{
     AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Render,
     StatefulInteractiveElement as _, Styled as _, Window, div,
@@ -17,12 +20,16 @@ use crate::pipeline::Message;
 use crate::ui::{hint, notice_box, wrapping_line};
 
 impl AgentPanel {
-    fn render_packs(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut row = h_flex().gap_2().flex_wrap();
+    /// The pack buttons, then Stop or New chat, for the top bar.
+    pub fn render_top_buttons(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut row = h_flex().w_full().gap_1();
         for (ix, pack) in self.packs.iter().enumerate() {
             let message = Message::button(pack);
             row = row.child(
                 Button::new(("pack", ix))
+                    .ghost()
+                    .small()
+                    .icon(pack_icon(&pack.id))
                     .label(pack.name.clone())
                     .disabled(self.is_busy())
                     .on_click(cx.listener(move |_, _, _, cx| {
@@ -30,26 +37,28 @@ impl AgentPanel {
                     })),
             );
         }
-        if self.running {
+        // Set apart from the packs: it clears the chat, it doesn't start a run.
+        let end = if self.running {
             let stop = self.stop.clone();
-            row = row.child(Button::new("stop-run").label("Stop").on_click(cx.listener(
-                move |_, _, _, cx| {
+            Button::new("stop-run")
+                .small()
+                .danger()
+                .label("Stop")
+                .on_click(cx.listener(move |_, _, _, cx| {
                     stop.store(true, Ordering::Relaxed);
                     cx.notify();
-                },
-            )));
-        } else if !self.transcript.text().is_empty() || self.ending.is_some() {
-            row = row.child(
-                Button::new("new-chat")
-                    .label("New chat")
-                    .disabled(self.file_busy)
-                    .on_click(cx.listener(|panel, _, _, cx| panel.clear(cx))),
-            );
-        }
-        if let Some(err) = &self.setup_error {
-            row = row.child(wrapping_line(err.clone(), cx.theme().danger));
-        }
-        row
+                }))
+        } else {
+            let empty = self.transcript.text().is_empty() && self.ending.is_none();
+            Button::new("new-chat")
+                .ghost()
+                .small()
+                .icon(IconName::Plus)
+                .label("New chat")
+                .disabled(empty || self.file_busy)
+                .on_click(cx.listener(|panel, _, _, cx| panel.clear(cx)))
+        };
+        row.child(div().flex_1()).child(end)
     }
 
     /// `● Classifying 3/12` while a message runs.
@@ -116,6 +125,7 @@ impl AgentPanel {
             )
             .child(
                 Button::new("undo-apply")
+                    .ghost()
                     .label("Undo (⌘Z)")
                     .disabled(busy || self.last_operation.is_none())
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(PanelEvent::UndoRequested(None)))),
@@ -194,9 +204,13 @@ impl Render for AgentPanel {
         body = body.children(self.render_file_note(cx));
         v_flex()
             .size_full()
-            .p_4()
+            .p_3()
             .gap_2()
-            .child(self.render_packs(cx))
+            .children(
+                self.setup_error
+                    .as_ref()
+                    .map(|err| wrapping_line(err.clone(), cx.theme().danger)),
+            )
             .children(self.render_notice(cx))
             .child(
                 div()
@@ -209,5 +223,14 @@ impl Render for AgentPanel {
             )
             .children(self.render_status(cx))
             .child(Input::new(&self.input))
+    }
+}
+
+/// A plain hint of what each built-in pack is for; any other pack gets a document.
+fn pack_icon(pack_id: &str) -> IconName {
+    match pack_id {
+        "uk-visa" => IconName::Globe,
+        "rental" => IconName::Building2,
+        _ => IconName::FileText,
     }
 }

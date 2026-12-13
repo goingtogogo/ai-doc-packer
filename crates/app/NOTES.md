@@ -12,12 +12,16 @@ CLI indexed from other folders are dropped on the app's next run.
 
 - `src/main.rs`: the window, the file list (⌘O add folder, `/` filter, ↑/↓), the
   progress line with Cancel, the settings pane (⌘,) and the ⌘K binding.
+- `src/workspace/view.rs`: the top bar (breadcrumbs, search, pack buttons, New chat),
+  lined up with the list and chat columns, and the footer (progress, messages, cost).
+- `src/theme.rs` and `themes/`: the look. Two gpui-kit themes (Apache-2.0, credited in
+  [`themes/README.md`](themes/README.md)), a 13 px base text size and a few colour overrides.
 - `src/indexer.rs`: runs core's re-index on a background thread with progress and stop.
-- `src/rows.rs`: what each row shows (type, key date, confidence dot, folder), filtering
-  and selection.
+- `src/rows.rs`: what each row shows (type, date, size, and a dot for a low-confidence
+  type), filtering and selection.
 - `src/settings.rs`: `app.toml` (folders, owner name and aliases).
-- `src/agent_panel.rs`: pack buttons, step indicators, streamed text, the image notice
-  and the Plan card.
+- `src/agent_panel.rs`: step indicators, streamed text, the image notice and the Plan
+  card. Its pack buttons are drawn in the top bar.
 - `src/pipeline.rs`: index → classify → plan → verify on a background thread, using
   core directly. Only unclassified files are sent to the model. In live mode, the first
   model call waits for the first-run notice (`notice_gate`, a `Provider::with_before_send`
@@ -33,6 +37,8 @@ Environment variables:
   folder's `defaults.toml` is used, else today. Live runs always use today.
 - `AIDM_PACKS_DIR=<dir>`: where pack YAML files are read; default the repo's `packs/`.
 - `AIDM_KEYCHAIN_SERVICE=<name>`: the Keychain item the live key is read from.
+- `AIDM_THEME=<name>`: a built-in theme to use instead of `macOS Classic Light`, e.g.
+  `Hybrid Light`.
 
 Every module but `main.rs` and `agent_panel.rs` holds no GPUI types, so it tests without
 a window.

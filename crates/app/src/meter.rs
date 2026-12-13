@@ -55,28 +55,31 @@ impl SessionMeter {
     }
 }
 
-/// The status bar's text, e.g. `MiniMax-M3 · fallback used · $0.0042 · 830 ms`.
-pub fn status_text(stats: &MeterStats) -> String {
-    let Some(model) = &stats.model else {
-        return "No model calls yet".to_string();
-    };
-    // The org prefix makes the line long and says nothing new.
+/// What the footer shows: the session's cost, and nothing before the first model call.
+pub fn cost_text(stats: &MeterStats) -> Option<String> {
+    stats.model.as_ref()?;
+    Some(if stats.cost_unknown {
+        format!("≥ ${:.4}", stats.cost_usd)
+    } else {
+        format!("${:.4}", stats.cost_usd)
+    })
+}
+
+/// The rest of spec §6's status, on hover over the cost: model, fallback, prices, latency.
+pub fn details_text(stats: &MeterStats) -> Option<String> {
+    let model = stats.model.as_ref()?;
     let short = model.rsplit('/').next().unwrap_or(model);
     let mut parts = vec![short.to_string()];
     if stats.fallback {
         parts.push("fallback used".to_string());
     }
-    // An unknown price is never shown as free.
-    let cost = if stats.cost_unknown {
-        format!("≥ ${:.4} (some prices unknown)", stats.cost_usd)
-    } else {
-        format!("${:.4}", stats.cost_usd)
-    };
-    parts.push(cost);
-    if let Some(ms) = stats.last_latency_ms {
-        parts.push(format!("{ms} ms"));
+    if stats.cost_unknown {
+        parts.push("some prices unknown".to_string());
     }
-    parts.join(" · ")
+    if let Some(ms) = stats.last_latency_ms {
+        parts.push(format!("last call {ms} ms"));
+    }
+    Some(parts.join(" · "))
 }
 
 /// `provider`, recording each reply's model, cost and latency in the meter.
@@ -157,9 +160,10 @@ mod tests {
         // Twice 10 × 0.001 + 5 × 0.002, plus one image at 0.5.
         assert!((stats.cost_usd - 0.54).abs() < 1e-9, "{}", stats.cost_usd);
         assert!(!stats.cost_unknown);
+        assert_eq!(cost_text(&stats).as_deref(), Some("$0.5400"));
         assert_eq!(
-            status_text(&stats),
-            format!("priced · $0.5400 · {latency} ms")
+            details_text(&stats),
+            Some(format!("priced · last call {latency} ms"))
         );
     }
 
@@ -168,10 +172,12 @@ mod tests {
         let meter = SessionMeter::default();
         meter.record_call("org/unknown", None, 300);
         meter.record_fallback();
+        assert_eq!(cost_text(&meter.stats()).as_deref(), Some("≥ $0.0000"));
         assert_eq!(
-            status_text(&meter.stats()),
-            "unknown · fallback used · ≥ $0.0000 (some prices unknown) · 300 ms"
+            details_text(&meter.stats()).as_deref(),
+            Some("unknown · fallback used · some prices unknown · last call 300 ms")
         );
-        assert_eq!(status_text(&MeterStats::default()), "No model calls yet");
+        // Before the first call the footer shows nothing.
+        assert_eq!(cost_text(&MeterStats::default()), None);
     }
 }

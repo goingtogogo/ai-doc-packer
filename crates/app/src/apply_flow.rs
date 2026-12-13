@@ -243,6 +243,7 @@ pub fn keep_reason_text(reason: KeepReason) -> &'static str {
             "kept, its original is gone or changed, so this may be the last copy"
         }
         KeepReason::CouldNotRemove => "kept, deleting it failed; Undo again to retry",
+        KeepReason::MovedByYou => "kept, you moved or renamed it, so it is yours now",
     }
 }
 

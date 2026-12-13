@@ -3,12 +3,19 @@
 
 use aidm_core::verify::ItemStatus;
 use gpui_kit::component::button::Button;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, h_flex, v_flex};
-use gpui_kit::{App, IntoElement, ParentElement as _, RenderOnce, Styled as _, Window, div};
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, StyledExt as _, h_flex,
+    v_flex,
+};
+use gpui_kit::{
+    App, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce,
+    StatefulInteractiveElement as _, Styled as _, Window, div,
+};
 
 use crate::pipeline::FileLink;
 use crate::plan_card::PlanCard;
-use crate::ui::{ClickHandler, hint, notice_box};
+use crate::ui::{ClickHandler, hint, notice_box, wrapping_line};
 
 /// The files an answer cites, each to open or show in Finder.
 #[derive(IntoElement)]
@@ -81,60 +88,63 @@ impl RenderOnce for PlanCardView {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let card = self.card;
         let theme = cx.theme();
+        // A raised white surface, not a box: the one shadow in the panel.
         let mut list = v_flex()
-            .gap_3()
-            .p_3()
-            .border_1()
-            .border_color(theme.border)
-            .rounded_md()
-            .child(div().text_lg().child(format!("Plan: {}", card.pack.name)));
+            .gap_1p5()
+            .p_4()
+            .bg(theme.background)
+            .rounded_lg()
+            .shadow_sm()
+            .child(
+                div()
+                    .font_semibold()
+                    .text_color(theme.foreground)
+                    .child(card.pack.name.clone()),
+            );
         if let Some(warning) = &card.warning {
             list = list.child(
-                div()
-                    .text_sm()
-                    .text_color(theme.warning)
-                    .child(format!("⚠ {warning}")),
-            );
-        }
-        for item in &card.items {
-            let status_color = match item.status {
-                ItemStatus::Ok => theme.success,
-                ItemStatus::Problem => theme.warning,
-                ItemStatus::Missing => theme.danger,
-            };
-            let mut row = v_flex().gap_1().child(
                 h_flex()
                     .gap_2()
-                    .child(
-                        div()
-                            .w_16()
-                            .text_color(status_color)
-                            .child(item.status.as_str()),
-                    )
-                    .child(div().flex_1().child(item.label.clone())),
+                    .items_start()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child(Icon::new(IconName::Info).small().flex_shrink_0().mt_0p5())
+                    .child(div().flex_1().child(warning.clone())),
             );
-            // A missing item is one line: its status and label say it all.
-            if item.status != ItemStatus::Missing {
-                let files = if item.files.is_empty() {
-                    "no file".to_string()
-                } else {
-                    item.files.join(", ")
-                };
-                row = row.child(div().pl_16().text_sm().child(files));
-            }
-            if let Some(rationale) = &item.rationale {
-                row = row.child(hint(rationale.clone(), cx).pl_16());
-            }
-            if let Some(reason) = &item.reason {
-                row = row.child(
+        }
+        for (ix, item) in card.items.iter().enumerate() {
+            let (icon, color) = match item.status {
+                ItemStatus::Ok => (IconName::CircleCheck, theme.success),
+                ItemStatus::Problem => (IconName::TriangleAlert, theme.warning),
+                ItemStatus::Missing => (IconName::CircleX, theme.danger),
+            };
+            let mut line = h_flex()
+                .id(("plan-item", ix))
+                .gap_2()
+                .child(Icon::new(icon).small().text_color(color).flex_shrink_0())
+                .child(div().flex_shrink_0().child(item.label.clone()))
+                .child(
                     div()
-                        .pl_16()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
                         .text_sm()
-                        .text_color(status_color)
-                        .child(format!("⚠ {reason}")),
+                        .text_color(theme.muted_foreground)
+                        .child(item.files.join(", ")),
+                );
+            // The model's reason is on hover: worth having, too long to show for every row.
+            if let Some(rationale) = item.rationale.clone() {
+                line = line
+                    .tooltip(move |window, cx| Tooltip::new(rationale.clone()).build(window, cx));
+            }
+            list = list.child(line);
+            if let Some(reason) = &item.reason {
+                list = list.child(
+                    wrapping_line(reason.clone(), theme.muted_foreground)
+                        .pl_6()
+                        .text_sm(),
                 );
             }
-            list = list.child(row);
         }
         list.child(hint(copy_line(card.file_count()), cx))
     }
@@ -143,9 +153,9 @@ impl RenderOnce for PlanCardView {
 /// Says up front how many files Apply copies, so its report holds no surprise.
 fn copy_line(count: usize) -> String {
     match count {
-        0 => "Apply has no files to copy.".to_string(),
-        1 => "Apply copies this 1 file and a README.txt checklist.".to_string(),
-        n => format!("Apply copies these {n} files and a README.txt checklist."),
+        0 => "Nothing to copy.".to_string(),
+        1 => "Apply copies 1 file + a README checklist.".to_string(),
+        n => format!("Apply copies {n} files + a README checklist."),
     }
 }
 
@@ -155,8 +165,8 @@ mod tests {
 
     #[test]
     fn the_copy_line_counts_the_files() {
-        assert_eq!(copy_line(0), "Apply has no files to copy.");
-        assert!(copy_line(1).contains("this 1 file"));
-        assert!(copy_line(4).contains("these 4 files"));
+        assert_eq!(copy_line(0), "Nothing to copy.");
+        assert!(copy_line(1).contains("copies 1 file +"));
+        assert!(copy_line(4).contains("copies 4 files +"));
     }
 }
