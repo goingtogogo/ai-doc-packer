@@ -350,6 +350,39 @@ pub fn key_left(lines: &[Line], selected: Option<usize>) -> KeyMove {
     }
 }
 
+/// The guide lines drawn before one list line, from its parent folder down to it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Guides {
+    /// One flag per level above the line's own: whether that level's line passes by
+    /// here on its way to a later child.
+    pub through: Vec<bool>,
+    /// The line is its folder's last child, so the guide turns into it and stops.
+    pub last: bool,
+}
+
+/// Guides for every line. Walks back from the end, remembering at each depth whether a
+/// later line of that depth comes before the folder ends.
+pub fn guides(lines: &[Line]) -> Vec<Guides> {
+    let mut later_at_depth: Vec<bool> = Vec::new();
+    let mut out = vec![Guides::default(); lines.len()];
+    for (ix, line) in lines.iter().enumerate().rev() {
+        let depth = line.depth;
+        if later_at_depth.len() <= depth {
+            later_at_depth.resize(depth + 1, false);
+        }
+        if depth > 0 {
+            out[ix] = Guides {
+                through: (1..depth).map(|level| later_at_depth[level]).collect(),
+                last: !later_at_depth[depth],
+            };
+        }
+        later_at_depth[depth] = true;
+        // Deeper lines further down belong to another folder.
+        later_at_depth.truncate(depth + 1);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -637,5 +670,65 @@ mod tests {
         assert_eq!(last_part(Path::new("/"), Some(home)), "/");
         assert_eq!(last_part(home, Some(home)), "~");
         assert_eq!(last_part(Path::new("/home/me/visa"), Some(home)), "visa");
+    }
+
+    fn line(depth: usize) -> Line {
+        Line {
+            depth,
+            kind: LineKind::File(0),
+            parent: None,
+        }
+    }
+
+    #[test]
+    fn guides_run_down_to_the_last_child_and_pass_by_deeper_ones() {
+        // root / a / (a1, a2) / b
+        let lines = [line(0), line(1), line(2), line(2), line(1)];
+        let got = guides(&lines);
+        assert_eq!(got[0], Guides::default());
+        assert_eq!(
+            got[1],
+            Guides {
+                through: vec![],
+                last: false
+            }
+        );
+        assert_eq!(
+            got[2],
+            Guides {
+                through: vec![true],
+                last: false
+            }
+        );
+        assert_eq!(
+            got[3],
+            Guides {
+                through: vec![true],
+                last: true
+            }
+        );
+        assert_eq!(
+            got[4],
+            Guides {
+                through: vec![],
+                last: true
+            }
+        );
+    }
+
+    #[test]
+    fn a_guide_stops_after_the_last_child_even_when_a_later_folder_has_children() {
+        // root / a / a1 ; root2 / b
+        let lines = [line(0), line(1), line(2), line(0), line(1)];
+        let got = guides(&lines);
+        assert!(got[1].last);
+        assert_eq!(
+            got[2],
+            Guides {
+                through: vec![false],
+                last: true
+            }
+        );
+        assert!(got[4].last);
     }
 }

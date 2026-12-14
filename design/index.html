@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>ai-doc-manager design tokens</title>
+<style>
+  /* Colours the tokens don't set come from the app's theme (macOS Classic Light). */
+  :root {
+    --fg: #000000;
+    --muted: #707070;
+    --primary: #0060de;
+    --title-bar: #F7F7F7;
+    --secondary: #E0E0E0;
+  }
+  body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, sans-serif; color: #222; background: #fafafa; }
+  header { padding: 16px 24px; border-bottom: 1px solid #ddd; background: #fff; display: flex; gap: 12px; align-items: center; }
+  header h1 { font-size: 16px; margin: 0 auto 0 0; }
+  main { display: grid; grid-template-columns: 300px 1fr; gap: 24px; padding: 24px; }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .05em; color: #666; margin: 24px 0 8px; }
+  h2:first-child { margin-top: 0; }
+  label.token { display: flex; justify-content: space-between; align-items: center; gap: 8px; font: 12px ui-monospace, Menlo, monospace; padding: 3px 0; }
+  label.token input[type=number] { width: 70px; }
+  label.token input[type=text] { width: 80px; font: inherit; }
+  .note { color: #888; font-size: 12px; }
+  #error { color: #b00; }
+  .card { background: #fff; border: 1px solid #ddd; border-radius: 8px; padding: 16px; margin-bottom: 16px; }
+
+  /* The app samples. Every size and colour below comes from a token. */
+  .app { font-family: var(--font-family); font-size: var(--base); color: var(--fg); background: var(--background); border: 1px solid var(--border); }
+  .topbar { display: flex; height: 2.5em; background: var(--title-bar); border-bottom: 1px solid var(--border); }
+  .topbar .place { flex: 1; display: flex; align-items: center; gap: .5em; padding: 0 1em; min-width: 0; }
+  .topbar .search { width: var(--search-width); flex-shrink: 0; display: flex; align-items: center; margin-right: .75em; }
+  .topbar .search div { width: 100%; border: 1px solid var(--border); border-radius: 4px; padding: .15em .5em; color: var(--muted); background: var(--background); }
+  .topbar .chat-head { width: var(--chat-width); flex-shrink: 0; border-left: 1px solid var(--border); display: flex; align-items: center; padding: 0 .75em; gap: .5em; }
+  .columns { display: flex; align-items: center; height: var(--line-height); padding: 0 1em; gap: .5em; }
+  .columns.head { color: var(--muted); font-size: .875em; border-bottom: 1px solid var(--border); }
+  .columns .name { flex: 1; min-width: 0; display: flex; align-items: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .columns .type { width: var(--type-width); flex-shrink: 0; display: flex; align-items: center; gap: .375em; color: var(--muted); font-size: .875em; }
+  .columns .date { width: var(--date-width); flex-shrink: 0; color: var(--muted); font-size: .875em; }
+  .columns .size { width: var(--size-width); flex-shrink: 0; color: var(--muted); font-size: .875em; text-align: right; }
+  .columns.selected { background: #0060de15; }
+  .icon { width: 1em; height: 1em; flex-shrink: 0; color: var(--muted); }
+  .dot { width: .375em; height: .375em; border-radius: 50%; background: var(--warning); flex-shrink: 0; }
+  .split { display: flex; }
+  .split .list { flex: 1; min-width: 0; padding: .25em 0; }
+  .split .chat { width: var(--chat-width); flex-shrink: 0; border-left: 1px solid var(--border); padding: 1em; display: flex; flex-direction: column; gap: .5em; }
+  .msg { padding: .5em .75em; border-radius: 8px; max-width: 85%; }
+  .msg.user { align-self: flex-end; background: var(--secondary); }
+  .msg.agent { align-self: flex-start; border: 1px solid var(--border); }
+  .btn { display: inline-block; padding: .25em .75em; border-radius: 6px; font-size: var(--base); border: 1px solid var(--border); background: var(--background); }
+  .btn.primary { background: var(--primary); color: #fff; border-color: var(--primary); }
+  .swatch { display: inline-block; width: 1em; height: 1em; border: 1px solid #ccc; vertical-align: middle; border-radius: 3px; }
+  table.scale { border-collapse: collapse; font-size: 12px; }
+  table.scale td { padding: 4px 12px 4px 0; vertical-align: middle; }
+  .bar { height: 10px; background: var(--primary); }
+</style>
+</head>
+<body>
+<header>
+  <h1>ai-doc-manager design tokens</h1>
+  <label class="note">Load a tokens file <input type="file" id="file" accept=".json,application/json"></label>
+  <button id="download">Download design-tokens.json</button>
+</header>
+<main>
+  <aside>
+    <p id="error"></p>
+    <div id="editors"><p class="note">Loading crates/app/design-tokens.json…</p></div>
+  </aside>
+  <section>
+    <div class="card">
+      <h2>Type scale <span class="note">(worked out from font.base; the app's text_xs…text_lg)</span></h2>
+      <table class="scale" id="type-scale"></table>
+    </div>
+    <div class="card">
+      <h2>Colours</h2>
+      <div id="swatches"></div>
+    </div>
+    <div class="card">
+      <h2>Spacing <span class="note">(layout tokens, then the rem steps the app's gap_1, p_2… use)</span></h2>
+      <table class="scale" id="spacing"></table>
+    </div>
+    <div class="card">
+      <h2>Samples</h2>
+      <div class="app">
+        <div class="topbar">
+          <div class="place"><svg class="icon" viewBox="0 0 16 16"><path fill="currentColor" d="M1 3h5l1.5 1.5H15V13H1z"/></svg>Documents › Visa</div>
+          <div class="search"><div>Search files</div></div>
+          <div class="chat-head"><span class="btn">New chat</span></div>
+        </div>
+        <div class="split">
+          <div class="list">
+            <div class="columns head"><div class="name">Name</div><div class="type">Type</div><div class="date">Last modified</div><div class="size">Size</div></div>
+            <div class="columns"><div class="name">▾ <svg class="icon" viewBox="0 0 16 16"><path fill="currentColor" d="M1 3h5l1.5 1.5H15V13H1z"/></svg>&nbsp;Bank</div><div class="type"></div><div class="date"></div><div class="size"></div></div>
+            <div class="columns selected"><div class="name" style="padding-left: var(--indent)"><svg class="icon" viewBox="0 0 16 16"><path fill="currentColor" d="M3 1h7l3 3v11H3z"/></svg>&nbsp;statement-2026-11.pdf</div><div class="type">Bank statement<span class="dot"></span></div><div class="date">12 Nov 2026</div><div class="size">184 KB</div></div>
+            <div class="columns"><div class="name" style="padding-left: var(--indent)"><svg class="icon" viewBox="0 0 16 16"><path fill="currentColor" d="M3 1h7l3 3v11H3z"/></svg>&nbsp;payslip-october.pdf</div><div class="type">Payslip</div><div class="date">31 Oct 2026</div><div class="size">96 KB</div></div>
+          </div>
+          <div class="chat">
+            <div class="msg user">Build my visa pack</div>
+            <div class="msg agent">I found 6 of 7 documents. One bank statement is older than 31 days.</div>
+            <div><span class="btn primary">Apply</span> <span class="btn">Cancel</span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+<script>
+let tokens = null;
+
+// Each token becomes a CSS variable, e.g. layout.chat_width -> --chat-width.
+function cssName(key) { return '--' + key.replace(/_/g, '-'); }
+
+function applyTokens() {
+  const root = document.documentElement.style;
+  root.setProperty('--base', tokens.font.base + 'px');
+  root.setProperty('--font-family', `"${tokens.font.family}", -apple-system, sans-serif`);
+  for (const [key, value] of Object.entries(tokens.colors)) root.setProperty(cssName(key), value);
+  for (const [key, value] of Object.entries(tokens.layout)) root.setProperty(cssName(key), value + 'px');
+  drawScales();
+}
+
+function drawScales() {
+  const base = tokens.font.base;
+  const steps = [['text_xs', 0.75], ['text_sm', 0.875], ['text_base', 1], ['text_lg', 1.125], ['text_xl', 1.25]];
+  document.getElementById('type-scale').innerHTML = steps.map(([name, rem]) =>
+    `<tr><td><code>${name}</code></td><td>${(base * rem).toFixed(2)} px</td>` +
+    `<td style="font-size:${base * rem}px">Bank statement, 12 Nov 2026</td></tr>`).join('');
+
+  document.getElementById('swatches').innerHTML = Object.entries(tokens.colors).map(([name, hex]) =>
+    `<div><span class="swatch" style="background:${hex}"></span> <code>${name}</code> ${hex}</div>`).join('');
+
+  const layout = Object.entries(tokens.layout).map(([name, value]) =>
+    `<tr><td><code>${name}</code></td><td>${value} px</td><td><div class="bar" style="width:${value}px"></div></td></tr>`);
+  const rem = [['gap_1 / p_1', 0.25], ['gap_2 / p_2', 0.5], ['gap_3 / p_3', 0.75], ['p_4 / px_4', 1]].map(([name, r]) =>
+    `<tr><td><code>${name}</code></td><td>${(base * r).toFixed(2)} px</td><td><div class="bar" style="width:${base * r}px"></div></td></tr>`);
+  document.getElementById('spacing').innerHTML = layout.concat(rem).join('');
+}
+
+function field(group, key) {
+  const value = tokens[group][key];
+  const label = document.createElement('label');
+  label.className = 'token';
+  label.textContent = key;
+  const input = document.createElement('input');
+  if (group === 'colors') {
+    const picker = document.createElement('input');
+    picker.type = 'color';
+    picker.value = value;
+    input.type = 'text';
+    input.value = value;
+    picker.oninput = () => { input.value = picker.value.toUpperCase(); input.oninput(); };
+    input.oninput = () => {
+      if (!/^#[0-9A-Fa-f]{6}$/.test(input.value)) return;
+      tokens[group][key] = input.value.toUpperCase();
+      picker.value = input.value;
+      applyTokens();
+    };
+    const pair = document.createElement('span');
+    pair.append(picker, input);
+    label.append(pair);
+  } else if (typeof value === 'string') {
+    input.type = 'text';
+    input.value = value;
+    input.oninput = () => { tokens[group][key] = input.value; applyTokens(); };
+    label.append(input);
+  } else {
+    input.type = 'number';
+    input.min = 0;
+    input.step = 1;
+    input.value = value;
+    input.oninput = () => {
+      const number = Number(input.value);
+      if (input.value === '' || !Number.isFinite(number)) return;
+      tokens[group][key] = number;
+      applyTokens();
+    };
+    label.append(input);
+  }
+  return label;
+}
+
+function drawEditors() {
+  const editors = document.getElementById('editors');
+  editors.innerHTML = '';
+  for (const group of Object.keys(tokens)) {
+    const heading = document.createElement('h2');
+    heading.textContent = group;
+    editors.append(heading);
+    for (const key of Object.keys(tokens[group])) editors.append(field(group, key));
+  }
+}
+
+function useTokens(json) {
+  tokens = json;
+  document.getElementById('error').textContent = '';
+  drawEditors();
+  applyTokens();
+}
+
+document.getElementById('file').onchange = async (event) => {
+  const file = event.target.files[0];
+  if (file) useTokens(JSON.parse(await file.text()));
+};
+
+document.getElementById('download').onclick = () => {
+  if (!tokens) return;
+  const blob = new Blob([JSON.stringify(tokens, null, 2) + '\n'], { type: 'application/json' });
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(blob);
+  link.download = 'design-tokens.json';
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+};
+
+// Works when served (see README); opened as a file, the browser blocks it: use "Load a tokens file".
+fetch('../crates/app/design-tokens.json')
+  .then((response) => response.json())
+  .then(useTokens)
+  .catch(() => {
+    document.getElementById('editors').innerHTML = '';
+    document.getElementById('error').textContent =
+      'Could not read crates/app/design-tokens.json. Serve the repo (see design/README.md) or pick the file with "Load a tokens file".';
+  });
+</script>
+</body>
+</html>

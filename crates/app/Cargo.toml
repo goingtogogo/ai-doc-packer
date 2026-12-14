@@ -30,9 +30,10 @@ objc2 = "0.6.5"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSPasteboard", "NSWorkspace"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSArray", "NSString", "NSURL"] }
 serde.workspace = true
+# Reads design-tokens.json, the one place for the app's sizes and colours.
+serde_json.workspace = true
 # The app's own settings file (folders, owner profile).
 toml = "0.8"
 
 [dev-dependencies]
-serde_json.workspace = true
 tempfile = "3.27.0"
