@@ -27,12 +27,46 @@ const MEDIUM_CONFIDENCE: f64 = 0.5;
 /// The type column's text for a file not classified yet.
 pub const UNCLASSIFIED: &str = "—";
 
+/// What a document is about, for its tag's colour: five calm colours instead of one per
+/// type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TagGroup {
+    Identity,
+    Money,
+    Home,
+    Receipt,
+    Other,
+}
+
+impl TagGroup {
+    pub fn of(doc_type: DocType) -> TagGroup {
+        match doc_type {
+            DocType::Passport
+            | DocType::DrivingLicence
+            | DocType::Evisa
+            | DocType::Brp
+            | DocType::RightToRent => TagGroup::Identity,
+            DocType::P60
+            | DocType::P45
+            | DocType::Payslip
+            | DocType::BankStatement
+            | DocType::EmploymentLetter => TagGroup::Money,
+            DocType::UtilityBill | DocType::CouncilTaxBill | DocType::TenancyAgreement => {
+                TagGroup::Home
+            }
+            DocType::Receipt => TagGroup::Receipt,
+            DocType::Other => TagGroup::Other,
+        }
+    }
+}
+
 /// One line in the file list.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Row {
     pub name: String,
     /// "bank statement", or "—" when the file is not classified yet.
     pub doc_type: String,
+    pub tag_group: TagGroup,
     /// When the file was last changed (its mtime in the index), e.g. "Dec 15, 2025". The
     /// document's own dates are in the Plan card and in answers, not in the list.
     pub modified: String,
@@ -65,12 +99,17 @@ pub fn make_row(
         .map(|parent| short_folder(parent, home))
         .unwrap_or_default();
 
-    let (doc_type, confidence) = match classification {
+    let (doc_type, tag_group, confidence) = match classification {
         Some(c) => (
             type_label(c.fields.doc_type),
+            TagGroup::of(c.fields.doc_type),
             confidence_of(c.fields.confidence),
         ),
-        None => (UNCLASSIFIED.to_string(), Confidence::Unclassified),
+        None => (
+            UNCLASSIFIED.to_string(),
+            TagGroup::Other,
+            Confidence::Unclassified,
+        ),
     };
     let modified = date_label(DateTime::<Local>::from(file.mtime).date_naive());
 
@@ -78,6 +117,7 @@ pub fn make_row(
     Row {
         name,
         doc_type,
+        tag_group,
         modified,
         size: size_label(file.size),
         confidence,
@@ -365,5 +405,14 @@ mod tests {
     fn stale_index_is_pulled_back_into_range() {
         assert_eq!(select_next(Some(10), 3), Some(2));
         assert_eq!(select_prev(Some(10), 3), Some(2));
+    }
+
+    #[test]
+    fn every_type_has_a_tag_group() {
+        assert_eq!(TagGroup::of(DocType::Passport), TagGroup::Identity);
+        assert_eq!(TagGroup::of(DocType::BankStatement), TagGroup::Money);
+        assert_eq!(TagGroup::of(DocType::TenancyAgreement), TagGroup::Home);
+        assert_eq!(TagGroup::of(DocType::Receipt), TagGroup::Receipt);
+        assert_eq!(TagGroup::of(DocType::Other), TagGroup::Other);
     }
 }

@@ -265,7 +265,7 @@ impl AgentPanel {
 
     fn on_input_event(
         &mut self,
-        input: &Entity<InputState>,
+        _input: &Entity<InputState>,
         event: &InputEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -277,11 +277,17 @@ impl AgentPanel {
         if *secondary {
             return cx.emit(PanelEvent::ApplyRequested);
         }
-        let text = input.read(cx).value().trim().to_string();
+        self.send(window, cx);
+    }
+
+    /// Sends what is typed as a new run (Enter or the send button); nothing while one runs.
+    fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.input.read(cx).value().trim().to_string();
         if text.is_empty() || self.running {
             return;
         }
-        input.update(cx, |input, cx| input.set_value("", window, cx));
+        self.input
+            .update(cx, |input, cx| input.set_value("", window, cx));
         cx.emit(PanelEvent::RunRequested(Message::typed(text)));
     }
 }

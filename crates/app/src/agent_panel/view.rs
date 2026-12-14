@@ -7,16 +7,19 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, IconName, Sizable as _, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, h_flex, v_flex,
 };
 use gpui_kit::{
     AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    StatefulInteractiveElement as _, Styled as _, Window, div,
+    StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
+
+use gpui_kit::assets::IconName as AssetIcon;
 
 use crate::agent_panel::components::{FileLinks, PlanCardView, UndoOffer};
 use crate::agent_panel::{AgentPanel, Ending, PROVIDER_NOTICE, PanelEvent};
 use crate::pipeline::Message;
+use crate::theme::tokens;
 use crate::ui::{hint, notice_box, wrapping_line};
 
 impl AgentPanel {
@@ -64,11 +67,17 @@ impl AgentPanel {
     /// `● Classifying 3/12` while a message runs.
     fn render_status(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let status = self.status.as_ref()?;
-        let mut text = format!("● {status}");
+        let mut text = status.to_lowercase();
         if let Some((done, total)) = self.progress {
             text.push_str(&format!(" {done}/{total}"));
         }
-        Some(hint(text, cx))
+        Some(
+            h_flex()
+                .gap_1p5()
+                .text_color(cx.theme().muted_foreground)
+                .child(Icon::new(AssetIcon::Hourglass).size_3().flex_shrink_0())
+                .child(hint(text, cx)),
+        )
     }
 
     /// The first-run notice (spec §11), shown once, before the first live send: from a
@@ -222,7 +231,27 @@ impl Render for AgentPanel {
                     .child(body),
             )
             .children(self.render_status(cx))
-            .child(Input::new(&self.input))
+            .child(self.render_input(cx))
+    }
+}
+
+impl AgentPanel {
+    /// The message box: large height, slightly small text, the same corners as the search box.
+    fn render_input(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let can_send = !self.running;
+        let send = Button::new("send")
+            .icon(IconName::ArrowUp)
+            .primary()
+            .small()
+            .rounded_full()
+            .disabled(!can_send)
+            .on_click(cx.listener(|this, _, window, cx| this.send(window, cx)));
+        Input::new(&self.input)
+            .large()
+            // One px under body text: smaller than the large default, still easy to read.
+            .text_size(px(tokens().font.base - 1.0))
+            .rounded(cx.theme().radius)
+            .suffix(send)
     }
 }
 

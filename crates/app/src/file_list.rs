@@ -16,7 +16,9 @@ use crate::library::{Library, LibraryEvent};
 use crate::quick_look::QuickLook;
 use crate::rows::{Row, filter_rows, select_next, select_prev};
 use crate::selection::Selection;
-use crate::tree::{KeyMove, Line, LineKind, OpenFolders, Tree, breadcrumb, key_left, key_right};
+use crate::tree::{
+    Guides, KeyMove, Line, LineKind, OpenFolders, Tree, breadcrumb, key_left, key_right,
+};
 
 mod edit;
 mod menu;
@@ -36,6 +38,8 @@ pub struct FileList {
     matches: Option<Vec<bool>>,
     /// What the list shows: folders and files, flattened so only on-screen lines are drawn.
     lines: Rc<[Line]>,
+    /// The guide lines drawn before each line, worked out with `lines`.
+    guides: Rc<[Guides]>,
     /// Indices into `lines`.
     selection: Selection,
     scroll: UniformListScrollHandle,
@@ -56,7 +60,7 @@ impl FileList {
         let focus = cx.focus_handle();
         // Focus the list straight away, or ↑/↓ would do nothing until the user clicks it.
         focus.focus(window, cx);
-        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Search files  /"));
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
         let subscriptions = vec![
             cx.subscribe_in(&filter, window, Self::on_filter_event),
             cx.subscribe(&library, |list, _, event, cx| {
@@ -79,6 +83,7 @@ impl FileList {
             open: OpenFolders::default(),
             matches: None,
             lines: Rc::from(Vec::new()),
+            guides: Rc::from(Vec::new()),
             selection: Selection::default(),
             scroll: UniformListScrollHandle::new(),
             focus,
@@ -132,10 +137,9 @@ impl FileList {
     }
 
     fn refresh_lines(&mut self) {
-        self.lines = self
-            .tree
-            .flatten(&self.open, self.matches.as_deref())
-            .into();
+        let lines = self.tree.flatten(&self.open, self.matches.as_deref());
+        self.guides = crate::tree::guides(&lines).into();
+        self.lines = lines.into();
     }
 
     /// Opens or shuts the folder on line `ix`. While filtering, every folder with a match

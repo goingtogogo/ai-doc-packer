@@ -53,7 +53,7 @@ impl Render for DragLabel {
         div()
             .px_2()
             .py_1()
-            .rounded_md()
+            .rounded(cx.theme().radius)
             .bg(cx.theme().secondary)
             .text_sm()
             .child(self.0.clone())

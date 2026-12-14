@@ -9,9 +9,11 @@ use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, TitleBar, h_flex, v_flex,
 };
 use gpui_kit::{
-    App, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render,
-    RenderOnce, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    App, Context, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
+    Render, RenderOnce, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
+
+use gpui_kit::assets::IconName as AssetIcon;
 
 use crate::agent_panel::AgentPanel;
 use crate::file_list::FileList;
@@ -21,12 +23,8 @@ use crate::keymap::{
 };
 use crate::library::Library;
 use crate::meter::{cost_text, details_text};
+use crate::theme::tokens;
 use crate::workspace::{FileOp, Workspace};
-
-/// The chat panel keeps one width, whatever it shows; the file list takes the rest.
-const CHAT_WIDTH: Pixels = px(420.0);
-/// Wide enough for a file name; the rest of the bar is for where you are and the packs.
-const SEARCH_WIDTH: Pixels = px(280.0);
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -83,7 +81,7 @@ impl Render for Workspace {
                     )
                     .child(
                         div()
-                            .w(CHAT_WIDTH)
+                            .w(px(tokens().layout.chat_width))
                             .flex_shrink_0()
                             .border_l_1()
                             .border_color(cx.theme().border)
@@ -104,13 +102,11 @@ impl Workspace {
         let folders = file_list.breadcrumb();
         let filter = file_list.filter();
         let muted = cx.theme().muted_foreground;
+        // "All folders" is a one-item breadcrumb, so it looks like any other place.
         let place = if folders.is_empty() {
-            div()
-                .text_color(muted)
-                .child("All folders")
-                .into_any_element()
+            Breadcrumb::new().child("All folders")
         } else {
-            Breadcrumb::new().children(folders).into_any_element()
+            Breadcrumb::new().children(folders)
         };
         let buttons = self.panel.update(cx, |panel, cx| {
             panel.render_top_buttons(cx).into_any_element()
@@ -118,7 +114,7 @@ impl Workspace {
 
         // Two parts with the same widths as the columns below, so search ends where the
         // list ends and the packs start where the chat starts.
-        TitleBar::new().child(
+        TitleBar::new().h(px(tokens().layout.top_bar_height)).child(
             h_flex()
                 .size_full()
                 .child(
@@ -133,21 +129,29 @@ impl Workspace {
                                 .flex_1()
                                 .min_w_0()
                                 .gap_2()
-                                .child(Icon::new(IconName::Folder).size_4().text_color(muted))
+                                .text_lg()
+                                .font_weight(FontWeight(tokens().font.heading_weight))
+                                .child(Icon::new(IconName::Folder).size_5().text_color(muted))
                                 .child(place),
                         )
                         .child(
-                            div().w(SEARCH_WIDTH).flex_shrink_0().child(
-                                Input::new(&filter)
-                                    .small()
-                                    .cleanable(true)
-                                    .prefix(Icon::new(IconName::Search).small().text_color(muted)),
-                            ),
+                            div()
+                                .w(px(tokens().layout.search_width))
+                                .flex_shrink_0()
+                                .child(
+                                    Input::new(&filter)
+                                        .cleanable(true)
+                                        .rounded(cx.theme().radius)
+                                        .gap_1()
+                                        .prefix(
+                                            Icon::new(IconName::Search).small().text_color(muted),
+                                        ),
+                                ),
                         ),
                 )
                 .child(
                     h_flex()
-                        .w(CHAT_WIDTH)
+                        .w(px(tokens().layout.chat_width))
                         .flex_shrink_0()
                         .h_full()
                         .px_3()
@@ -191,7 +195,7 @@ impl RenderOnce for StatusLine {
                 progress_text(walking, done, total)
             };
             let library = self.library.clone();
-            return line.child(div().flex_1().child(text)).child(
+            return line.child(working_label(text)).child(
                 Button::new("cancel-index")
                     .label("Cancel")
                     .on_click(move |_, _, cx| {
@@ -202,12 +206,7 @@ impl RenderOnce for StatusLine {
 
         let selected = selection_text(self.file_list.read(cx).selected_count());
         line.children(selected.map(|text| div().flex_shrink_0().child(text)))
-            .child(
-                div()
-                    .flex_1()
-                    .truncate()
-                    .child(library.status().to_string()),
-            )
+            .child(status_line(library.status()))
             .child(ModelStatus { panel: self.panel })
     }
 }
@@ -255,11 +254,40 @@ fn selection_text(count: usize) -> Option<String> {
     (count > 1).then(|| format!("{count} selected"))
 }
 
+/// A small hourglass, then the text: what the app is busy with.
+fn working_label(text: String) -> impl IntoElement {
+    h_flex()
+        .flex_1()
+        .min_w_0()
+        .gap_1p5()
+        .child(Icon::new(AssetIcon::Hourglass).size_3().flex_shrink_0())
+        .child(div().truncate().child(text))
+}
+
+/// The footer keeps to a message's first sentence; the rest (fallbacks, files not read)
+/// shows on hover.
+fn status_line(status: &str) -> impl IntoElement {
+    let short = first_sentence(status).to_string();
+    let full = status.to_string();
+    let mut line = div().id("status").flex_1().min_w_0().truncate();
+    if short != full {
+        line = line.tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx));
+    }
+    line.child(short)
+}
+
+fn first_sentence(text: &str) -> &str {
+    match text.find(". ") {
+        Some(end) => &text[..=end],
+        None => text,
+    }
+}
+
 fn progress_text(walking: bool, done: usize, total: usize) -> String {
     if walking || total == 0 {
-        format!("Indexing… looking for documents ({total} found)")
+        format!("indexing, looking for documents ({total} found)")
     } else {
-        format!("Indexing… {done} of {total} files")
+        format!("indexing {done} of {total} files")
     }
 }
 
@@ -267,15 +295,22 @@ fn classify_progress_text(waiting: bool, done: usize, total: usize) -> String {
     if waiting {
         "Waiting for your OK in the chat panel".to_string()
     } else if total == 0 {
-        "Classifying… looking for new documents".to_string()
+        "classifying, looking for new documents".to_string()
     } else {
-        format!("Classifying… {done} of {total} documents")
+        format!("classifying {done} of {total} documents")
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_footer_keeps_the_first_sentence() {
+        let note = "Classified 51 of 241 new documents. 50 answered by a fallback.";
+        assert_eq!(first_sentence(note), "Classified 51 of 241 new documents.");
+        assert_eq!(first_sentence("No documents found"), "No documents found");
+    }
 
     #[test]
     fn the_footer_counts_the_selection_only_past_one_line() {
@@ -288,13 +323,13 @@ mod tests {
     fn progress_says_files_found_until_the_walk_ends() {
         assert_eq!(
             progress_text(true, 0, 7),
-            "Indexing… looking for documents (7 found)"
+            "indexing, looking for documents (7 found)"
         );
         assert_eq!(
             progress_text(false, 0, 0),
-            "Indexing… looking for documents (0 found)"
+            "indexing, looking for documents (0 found)"
         );
-        assert_eq!(progress_text(false, 3, 7), "Indexing… 3 of 7 files");
+        assert_eq!(progress_text(false, 3, 7), "indexing 3 of 7 files");
     }
 
     #[test]
@@ -309,11 +344,11 @@ mod tests {
     fn classify_progress_counts_documents_once_it_knows_how_many() {
         assert_eq!(
             classify_progress_text(false, 0, 0),
-            "Classifying… looking for new documents"
+            "classifying, looking for new documents"
         );
         assert_eq!(
             classify_progress_text(false, 2, 5),
-            "Classifying… 2 of 5 documents"
+            "classifying 2 of 5 documents"
         );
     }
 }

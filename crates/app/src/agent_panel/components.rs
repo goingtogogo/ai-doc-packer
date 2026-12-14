@@ -5,16 +5,16 @@ use aidm_core::verify::ItemStatus;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, StyledExt as _, h_flex,
-    v_flex,
+    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, h_flex, v_flex,
 };
 use gpui_kit::{
-    App, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce,
+    App, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce,
     StatefulInteractiveElement as _, Styled as _, Window, div,
 };
 
 use crate::pipeline::FileLink;
 use crate::plan_card::PlanCard;
+use crate::theme::tokens;
 use crate::ui::{ClickHandler, hint, notice_box, wrapping_line};
 
 /// The files an answer cites, each to open or show in Finder.
@@ -93,11 +93,11 @@ impl RenderOnce for PlanCardView {
             .gap_1p5()
             .p_4()
             .bg(theme.background)
-            .rounded_lg()
+            .rounded(theme.radius_lg)
             .shadow_sm()
             .child(
                 div()
-                    .font_semibold()
+                    .font_weight(FontWeight(tokens().font.heading_weight))
                     .text_color(theme.foreground)
                     .child(card.pack.name.clone()),
             );
