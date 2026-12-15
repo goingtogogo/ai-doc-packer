@@ -12,10 +12,10 @@ impl AgentPanel {
     /// thread. The root has checked that no index run is going.
     pub fn apply(&mut self, db_path: PathBuf, cx: &mut Context<Self>) {
         if self.running || self.file_busy {
-            return self.show_message("Wait for the current step to finish.", cx);
+            return self.show_notice("Please wait for the current step to finish.", cx);
         }
         let Some(card) = self.card() else {
-            return self.show_message("Nothing to apply yet: ask for a pack first.", cx);
+            return self.show_notice("Nothing to apply yet. Please ask for a pack first.", cx);
         };
         let plan_id = card.plan_id;
         let pack = card.pack.clone();
@@ -74,7 +74,7 @@ impl AgentPanel {
     /// `None` for this session's last apply; a confirmed agent proposal passes its id.
     pub fn undo(&mut self, db_path: PathBuf, operation: Option<i64>, cx: &mut Context<Self>) {
         if self.running || self.file_busy {
-            return self.show_message("Wait for the current step to finish.", cx);
+            return self.show_notice("Please wait for the current step to finish.", cx);
         }
         let Some(operation_id) = operation.or(self.last_operation) else {
             self.file_note = Some(FileNote {

@@ -308,12 +308,44 @@ fn default_db_lives_in_app_data_folder() {
         .assert()
         .success();
 
-    let expected = if cfg!(target_os = "macos") {
-        home.join("Library/Application Support/ai-doc-manager/index.sqlite")
-    } else {
-        home.join(".local/share/ai-doc-manager/index.sqlite")
-    };
+    let expected = data_dir_in(&home).join("ai-doc-packer/index.sqlite");
     assert!(expected.is_file(), "no database at {}", expected.display());
+}
+
+#[test]
+fn index_moves_the_old_data_folder_to_the_new_name() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path().join("home");
+    let docs = tmp.path().join("docs");
+    write(&docs.join("passport.pdf"), b"passport");
+    let old = data_dir_in(&home).join("ai-doc-manager");
+    fs::create_dir_all(&old).unwrap();
+    fs::write(old.join("app.toml"), b"owner_name = \"Alex Example\"\n").unwrap();
+
+    aidm()
+        .env("HOME", &home)
+        .env_remove("XDG_DATA_HOME")
+        .arg("index")
+        .arg(&docs)
+        .assert()
+        .success();
+
+    let new = data_dir_in(&home).join("ai-doc-packer");
+    assert!(!old.exists(), "old folder still at {}", old.display());
+    assert_eq!(
+        fs::read(new.join("app.toml")).unwrap(),
+        b"owner_name = \"Alex Example\"\n"
+    );
+    assert!(new.join("index.sqlite").is_file());
+}
+
+/// The platform data folder under a fake `HOME`, as the `dirs` crate finds it.
+fn data_dir_in(home: &Path) -> PathBuf {
+    if cfg!(target_os = "macos") {
+        home.join("Library/Application Support")
+    } else {
+        home.join(".local/share")
+    }
 }
 
 #[test]

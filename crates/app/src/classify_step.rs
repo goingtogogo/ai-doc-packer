@@ -9,8 +9,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use aidm_core::classify::{Classifier, ClassifyError, DEFAULT_RETRY_BACKOFF};
 use aidm_core::db::{DbError, IndexDb, ReindexStep};
-use aidm_core::extract::{CoreGraphicsRenderer, ExtractError, Extractor, Page, SipsConverter};
-use aidm_core::index::IndexedFile;
+use aidm_core::extract::{
+    CoreGraphicsRenderer, ExtractError, Extractor, SipsConverter, joined_text,
+};
+use aidm_core::index::{IndexedFile, file_name};
 use aidm_core::pricing::Pricing;
 use aidm_core::provider::{Provider, ProviderConfig};
 use aidm_core::telemetry::{Step, TraceContext};
@@ -18,10 +20,6 @@ use anyhow::Context as _;
 
 use crate::meter::SessionMeter;
 use crate::pipeline::{Event, RunInput};
-
-/// Joins pages into one text for the model. Must stay the CLI's separator: the text is
-/// part of every cassette key, so a different one would miss every recorded reply.
-const PAGE_SEPARATOR: &str = "\n\n";
 
 /// What classifying needs besides the provider: shared by a chat message and the run that
 /// follows adding a folder.
@@ -227,11 +225,7 @@ pub fn classify_files(
             continue;
         }
         // Only the heuristic reads the file name; it is never sent.
-        let file_name = file
-            .path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default();
+        let file_name = file_name(&file.path);
         let classify_trace = extract_trace.next_step(Step::Classify);
         let mut on_token = |_: &str| {
             if stop.load(Ordering::Relaxed) {
@@ -268,19 +262,6 @@ pub fn classify_files(
     }
     progress(files.len(), files.len());
     Ok(report)
-}
-
-/// The text of every page that has some, in page order: the same text the CLI sends.
-fn joined_text(pages: &[Page]) -> String {
-    let texts: Vec<&str> = pages
-        .iter()
-        .filter_map(|page| match page {
-            Page::Text(text) => Some(text.as_str()),
-            Page::Transcribed { text, .. } => Some(text.as_str()),
-            Page::NoTextLayer => None,
-        })
-        .collect();
-    texts.join(PAGE_SEPARATOR)
 }
 
 #[cfg(test)]

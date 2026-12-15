@@ -42,6 +42,9 @@ pub struct Classification {
     pub model: String,
     /// `classify-v2` for a model answer; `None` at level 3, where no prompt is used.
     pub prompt_version: Option<String>,
+    /// The user set `fields.doc_type` by hand. It wins over every model answer, and the
+    /// other fields are still the model's.
+    pub by_hand: bool,
 }
 
 /// Why a document got no classification. The provider error is the `source`, not the
@@ -81,8 +84,8 @@ enum Hop {
 }
 
 impl Classifier<'_> {
-    /// Classifies one document and stores the result under `hash`. `file_name` is only for
-    /// the heuristic and is never sent to the model.
+    /// Classifies one document and stores the result under `hash`; a hand-set type stays.
+    /// `file_name` is only for the heuristic and is never sent to the model.
     pub fn classify(
         &self,
         db: &IndexDb,
@@ -94,7 +97,7 @@ impl Classifier<'_> {
     ) -> Result<Classification, ClassifyError> {
         let classification = self.run_chain(db, file_name, text, trace, on_token)?;
         db.store_classification(hash, &classification)?;
-        Ok(classification)
+        Ok(db.with_user_type(hash, classification)?)
     }
 
     fn run_chain(
@@ -161,6 +164,7 @@ impl Classifier<'_> {
             fallback_level: 3,
             model: record.model,
             prompt_version: None,
+            by_hand: false,
         })
     }
 
@@ -218,6 +222,7 @@ fn model_answer(fields: DocumentFields, level: u8, role: &RoleConfig) -> Classif
         fallback_level: level,
         model: role.model.clone(),
         prompt_version: Some(CLASSIFY_PROMPT_VERSION.to_string()),
+        by_hand: false,
     }
 }
 

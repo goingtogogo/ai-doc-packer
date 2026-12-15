@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 /// The bundled price list.
-const BUNDLED_PRICING: &str = include_str!("../../../pricing.toml");
+const BUNDLED_PRICING: &str = include_str!("../pricing.toml");
 
 /// Why a price list could not be read.
 #[derive(Debug, thiserror::Error)]
@@ -53,7 +53,7 @@ pub struct Pricing {
 }
 
 impl Pricing {
-    /// The price list built into this binary from the repo's `pricing.toml`.
+    /// The price list built into this binary from `crates/core/pricing.toml`.
     pub fn bundled() -> Result<Pricing, PricingError> {
         Pricing::from_toml(BUNDLED_PRICING)
     }

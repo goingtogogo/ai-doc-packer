@@ -1,5 +1,5 @@
-//! The user's own moves, renames and copies from the file list (ADR 0009): run on a
-//! background thread through core, and put into words for the status line.
+//! The user's own moves, renames, copies (ADR 0009) and hand-set types (#156) from the
+//! file list: run on a background thread through core, and put into words for the status.
 
 use std::path::{Path, PathBuf};
 
@@ -8,6 +8,9 @@ use aidm_core::file_actions::{
     ActionKind, ActionReport, ActionUndoReport, SkipReason, UndoKeep, copy_files, move_files,
     rename_file, undo_action,
 };
+use aidm_core::index::{file_name, hash_file};
+use aidm_core::types::DocType;
+use anyhow::Context as _;
 
 /// What the user asked the list to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,6 +27,8 @@ pub enum FileAction {
     },
     /// Enter, a new name, Enter.
     Rename { file: PathBuf, new_name: String },
+    /// A type picked from the tag's menu. Only the index changes, never the file.
+    SetType { file: PathBuf, doc_type: DocType },
 }
 
 /// What an action did, for the status line and ⌘Z.
@@ -44,6 +49,7 @@ pub fn run_action(
 ) -> anyhow::Result<ActionOutcome> {
     let db = IndexDb::open(db_path)?;
     let (verb, report) = match action {
+        FileAction::SetType { file, doc_type } => return set_type(&db, file, *doc_type),
         FileAction::Move { files, target } => ("Moved", move_files(&db, roots, files, target)?),
         FileAction::Copy { files, target } => ("Copied", copy_files(&db, roots, files, target)?),
         FileAction::Rename { file, new_name } => {
@@ -51,6 +57,37 @@ pub fn run_action(
         }
     };
     Ok(outcome(verb, &report))
+}
+
+/// Saves `doc_type` for `file`'s content, so every copy of it shows the new type. There is
+/// no undo step: picking again from the tag changes it back.
+fn set_type(db: &IndexDb, file: &Path, doc_type: DocType) -> anyhow::Result<ActionOutcome> {
+    let indexed = db
+        .files()?
+        .into_iter()
+        .find(|indexed| indexed.path == file)
+        .ok_or_else(|| anyhow::anyhow!("{} is not in the index", file_name(file)))?;
+    // Types are kept by content: saved under an old hash, the pick would be lost unseen.
+    let now = hash_file(file).with_context(|| format!("cannot read {}", file_name(file)))?;
+    let message = if now.hash != indexed.hash {
+        format!(
+            "{} changed since it was indexed, so its type was not saved; \
+             index again (⌘O), then pick it",
+            file_name(file)
+        )
+    } else {
+        db.set_user_type(&indexed.hash, doc_type)?;
+        format!(
+            "{} is now tagged {}",
+            file_name(file),
+            crate::rows::type_label(doc_type)
+        )
+    };
+    Ok(ActionOutcome {
+        operation_id: None,
+        paths: Vec::new(),
+        message,
+    })
 }
 
 /// What an undo did, for the status line and ⌘Z.
@@ -80,7 +117,7 @@ fn outcome(verb: &str, report: &ActionReport) -> ActionOutcome {
         [] => {}
         [one] => parts.push(format!(
             "{verb} {} to {}",
-            name(&one.from),
+            file_name(&one.from),
             where_to(verb, &one.from, &one.to)
         )),
         many => parts.push(format!(
@@ -90,7 +127,11 @@ fn outcome(verb: &str, report: &ActionReport) -> ActionOutcome {
         )),
     }
     for skip in &report.skipped {
-        parts.push(format!("{}: {}", name(&skip.path), skip_text(&skip.reason)));
+        parts.push(format!(
+            "{}: {}",
+            file_name(&skip.path),
+            skip_text(&skip.reason)
+        ));
     }
     if !report.done.is_empty() {
         parts.push("⌘Z undoes it".to_string());
@@ -110,11 +151,11 @@ fn outcome(verb: &str, report: &ActionReport) -> ActionOutcome {
 /// clash gave it a suffix.
 fn where_to(verb: &str, from: &Path, to: &Path) -> String {
     if verb == "Renamed" {
-        name(to)
-    } else if name(from) == name(to) {
+        file_name(to)
+    } else if file_name(from) == file_name(to) {
         folder_name(to)
     } else {
-        format!("{} as {}", folder_name(to), name(to))
+        format!("{} as {}", folder_name(to), file_name(to))
     }
 }
 
@@ -142,7 +183,7 @@ fn undo_message(report: &ActionUndoReport) -> String {
     for kept in &report.kept {
         parts.push(format!(
             "{}: kept, {}",
-            name(&kept.path),
+            file_name(&kept.path),
             keep_text(&kept.reason)
         ));
     }
@@ -162,7 +203,8 @@ fn keep_text(reason: &UndoKeep) -> String {
     }
 }
 
-fn count_text(count: usize) -> String {
+/// "1 file" or "3 files".
+pub(crate) fn count_text(count: usize) -> String {
     if count == 1 {
         "1 file".to_string()
     } else {
@@ -170,14 +212,8 @@ fn count_text(count: usize) -> String {
     }
 }
 
-fn name(path: &Path) -> String {
-    path.file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default()
-}
-
 fn folder_name(path: &Path) -> String {
-    path.parent().map(name).unwrap_or_default()
+    path.parent().map(file_name).unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -272,6 +308,69 @@ mod tests {
         let moved = run_action(&db, roots, &r#move).unwrap();
         assert_eq!(moved.message, "Moved 2 files to visa · ⌘Z undoes it");
         assert!(root.join("visa/lease.pdf").exists() && !root.join("lease.pdf").exists());
+    }
+
+    #[test]
+    fn a_type_picked_by_hand_is_saved_and_the_row_shows_it() {
+        let (_dir, root, db) = setup();
+        let action = FileAction::SetType {
+            file: root.join("passport.pdf"),
+            doc_type: DocType::BankStatement,
+        };
+        let done = run_action(&db, std::slice::from_ref(&root), &action).unwrap();
+        assert_eq!(done.operation_id, None);
+        assert_eq!(done.message, "passport.pdf is now tagged bank statement");
+
+        // The list shows a type once the file has a model answer; the hand-set one wins.
+        let index = IndexDb::open(&db).unwrap();
+        let hash = index.files().unwrap()[0].hash.clone();
+        index
+            .store_classification(&hash, &passport_answer())
+            .unwrap();
+        let rows = crate::indexer::read_rows(&db, None).unwrap();
+        assert_eq!(rows[0].doc_type, "bank statement");
+        assert_eq!(rows[0].confidence, crate::rows::Confidence::ByHand);
+        assert_eq!(fs::read(root.join("passport.pdf")).unwrap(), b"passport");
+    }
+
+    #[test]
+    fn a_file_changed_since_the_index_keeps_no_type_and_says_so() {
+        let (_dir, root, db) = setup();
+        fs::write(root.join("passport.pdf"), b"edited").unwrap();
+        let action = FileAction::SetType {
+            file: root.join("passport.pdf"),
+            doc_type: DocType::BankStatement,
+        };
+        let done = run_action(&db, std::slice::from_ref(&root), &action).unwrap();
+        assert!(
+            done.message.contains("changed since it was indexed"),
+            "{}",
+            done.message
+        );
+        let index = IndexDb::open(&db).unwrap();
+        for file in index.files().unwrap() {
+            assert_eq!(index.user_type(&file.hash).unwrap(), None);
+        }
+    }
+
+    fn passport_answer() -> aidm_core::classify::Classification {
+        aidm_core::classify::Classification {
+            fields: aidm_core::types::DocumentFields {
+                doc_type: DocType::Passport,
+                confidence: 0.4,
+                person_name: None,
+                issue_date: None,
+                expiry_date: None,
+                period_start: None,
+                period_end: None,
+                issuer: None,
+                evidence: None,
+            },
+            fallback_level: 0,
+            model: "m".into(),
+            prompt_version: None,
+            by_hand: false,
+        }
     }
 
     #[test]

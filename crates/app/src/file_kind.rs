@@ -1,6 +1,9 @@
-//! What kind of file a path is, from its extension, so the list can give it a coloured icon.
+//! What kind of file a path is, from its extension, so the list and the chat can give it
+//! an icon.
 
 use std::path::Path;
+
+use gpui_kit::assets::IconName as AssetIcon;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileKind {
@@ -13,6 +16,16 @@ pub enum FileKind {
 }
 
 impl FileKind {
+    pub fn icon(self) -> AssetIcon {
+        match self {
+            FileKind::Pdf | FileKind::Document => AssetIcon::FileText,
+            FileKind::Image => AssetIcon::FileImage,
+            FileKind::Spreadsheet => AssetIcon::FileSpreadsheet,
+            FileKind::Archive => AssetIcon::FileArchive,
+            FileKind::Other => AssetIcon::File,
+        }
+    }
+
     pub fn of(path: &Path) -> FileKind {
         let ext = path
             .extension()

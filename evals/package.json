@@ -2,7 +2,7 @@
   "name": "aidm-evals",
   "version": "0.1.0",
   "private": true,
-  "description": "Golden set for ai-doc-manager: runs `aidm ... --json` live and scores it by hand-checked expected values.",
+  "description": "Golden set for ai-doc-packer: runs `aidm ... --json` live and scores it by hand-checked expected values.",
   "type": "module",
   "engines": {
     "node": ">=22.13"

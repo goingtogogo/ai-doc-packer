@@ -14,7 +14,7 @@ use aidm_core::agent::{
 };
 use aidm_core::db::IndexDb;
 use aidm_core::packs::{Pack, Packs};
-use aidm_core::picker::{classified_files, pick, preferred_paths, rules_plan};
+use aidm_core::picker::{classified_files, pick, preferred_file_paths, rules_plan};
 use aidm_core::planner::{PlanDoc, load_documents};
 use aidm_core::pricing::Pricing;
 use aidm_core::provider::{ModelRole, Provider};
@@ -65,6 +65,11 @@ impl Message {
             text: format!("Build my {} pack", pack.name),
             pack: Some(pack.clone()),
         }
+    }
+
+    /// Typed in the text box, not a pack button.
+    pub fn is_typed(&self) -> bool {
+        self.pack.is_none()
     }
 
     pub fn request(&self) -> Request {
@@ -301,11 +306,7 @@ fn rules_card(
 /// show. A document whose file is gone has none.
 fn document_files(db: &IndexDb, documents: &[PlanDoc]) -> anyhow::Result<Vec<FileLink>> {
     let files = db.current_files().context("cannot read the index")?;
-    let paths: Vec<(String, String)> = files
-        .iter()
-        .map(|f| (f.path.to_string_lossy().into_owned(), f.hash.clone()))
-        .collect();
-    let path_by_hash = preferred_paths(paths.iter().map(|(p, h)| (p.as_str(), h.as_str())));
+    let path_by_hash = preferred_file_paths(&files);
     let links = documents
         .iter()
         .filter_map(|doc| {

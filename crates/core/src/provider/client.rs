@@ -20,6 +20,7 @@ use super::{
     ApiKey, ChatRequest, ChatResponse, ContentPart, FinishReason, ProviderError, ToolCall, Usage,
     normalise_tool_arguments,
 };
+use crate::telemetry::elapsed_ms;
 
 mod errors;
 use errors::error_detail;
@@ -345,10 +346,6 @@ pub(crate) fn chat_response(
         latency_ms,
         ttft_ms,
     })
-}
-
-fn elapsed_ms(started: Instant) -> u64 {
-    u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
 /// A rough token count for a call the server sent no usage for, marked as estimated.

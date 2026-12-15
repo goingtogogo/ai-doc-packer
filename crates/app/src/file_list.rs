@@ -22,6 +22,7 @@ use crate::tree::{
 
 mod edit;
 mod menu;
+mod type_menu;
 mod view;
 
 pub use edit::FileListEvent;

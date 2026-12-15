@@ -6,7 +6,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 use crate::db::{DbError, IndexDb, LoggedFile, LoggedFileState};
-use crate::index;
+use crate::index::{self, file_name};
 
 /// The documents to copy, in order. The planner (spec §7.4) will build this; until then
 /// callers fill it in by hand.
@@ -313,11 +313,10 @@ fn keep_reason(file: &LoggedFile) -> io::Result<Option<KeepReason>> {
     }
     // A copy may be deleted only while its source still holds the same bytes, so undo
     // never removes the last copy of a document. The README has no source.
-    if let Some(source) = &file.source {
-        let source_ok = matches!(index::hash_file(source), Ok(found) if found.hash == file.hash);
-        if !source_ok {
-            return Ok(Some(KeepReason::SourceGone));
-        }
+    if let Some(source) = &file.source
+        && !source_unchanged(source, &file.hash)
+    {
+        return Ok(Some(KeepReason::SourceGone));
     }
     Ok(None)
 }
@@ -439,10 +438,9 @@ fn extension(source: &Path) -> String {
     }
 }
 
-fn file_name(path: &Path) -> String {
-    path.file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default()
+/// True while `source` still holds the bytes with `hash`, so a copy of it is not the last.
+pub(crate) fn source_unchanged(source: &Path, hash: &str) -> bool {
+    matches!(index::hash_file(source), Ok(found) if found.hash == hash)
 }
 
 /// The checklist written next to the copies.

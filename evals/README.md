@@ -80,4 +80,4 @@ checks ids are unique, `owner` and `as_of` are set, and every file is in the cor
 
 **Try a model change:** copy your `provider.toml`, change `model` under `[plan]` (the agent),
 `[classify]` or `[vision]`, and run `npm run eval:golden -- --live --config <that file>`.
-Then compare. A model missing from `pricing.toml` stops the run, as its cost is unknown.
+Then compare. A model missing from `crates/core/pricing.toml` stops the run, as its cost is unknown.

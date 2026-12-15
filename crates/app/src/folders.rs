@@ -142,14 +142,6 @@ pub fn without(current: &[PathBuf], folder: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// The status after a run that removed a folder. Only the index changes, never the disk.
-pub fn removed_message(folder: &Path) -> String {
-    format!(
-        "Removed {} from the list; its files on disk are untouched.",
-        folder_name(folder)
-    )
-}
-
 /// The folder's last part ("Taxes"), or the whole path for `/`.
 pub fn folder_name(folder: &Path) -> String {
     match folder.file_name() {
@@ -282,6 +274,5 @@ mod tests {
             without(&current, Path::new("/docs")),
             paths(&["/docs/visa", "/rent"])
         );
-        assert!(removed_message(Path::new("/docs")).contains("untouched"));
     }
 }

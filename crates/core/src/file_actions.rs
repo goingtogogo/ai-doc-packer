@@ -8,13 +8,15 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::Connection;
 
-use crate::apply::{MAX_SUFFIX, copy_and_hash, create_new_with_suffix, file_id, suffixed_name};
+use crate::apply::{
+    MAX_SUFFIX, copy_and_hash, create_new_with_suffix, file_id, source_unchanged, suffixed_name,
+};
 pub use crate::db::ActionKind;
 use crate::db::{
     DbError, IndexDb, LoggedAction, follow_move, give_back_to_apply, index_copy, log_action,
     set_undone, unindex,
 };
-use crate::index::{self, IndexedFile};
+use crate::index::{self, IndexedFile, file_name};
 
 /// What a move, rename or copy did.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -122,15 +124,13 @@ pub fn move_files(
     target_dir: &Path,
 ) -> Result<ActionReport, ActionError> {
     let target = check_target(target_dir, roots)?;
-    let operation_id = db.start_action(ActionKind::Move, utf8(&target)?)?;
-    let mut report = empty_report(operation_id);
-    for file in files {
-        match move_one(db, operation_id, roots, file, &target, None) {
-            Ok(done) => report.done.push(done),
-            Err(reason) => report.skipped.push(skipped(file, reason)),
-        }
-    }
-    Ok(report)
+    run_each(
+        db,
+        ActionKind::Move,
+        &target,
+        files,
+        |operation_id, file| move_one(db, operation_id, roots, file, &target, None),
+    )
 }
 
 /// Give `file` the name `new_name` in the same folder, with a suffix if it is taken.
@@ -143,13 +143,14 @@ pub fn rename_file(
     let new_name = check_name(new_name)?;
     let parent = file.parent().unwrap_or(Path::new(""));
     let folder = check_target(parent, roots)?;
-    let operation_id = db.start_action(ActionKind::Rename, utf8(&folder)?)?;
-    let mut report = empty_report(operation_id);
-    match move_one(db, operation_id, roots, file, &folder, Some(new_name)) {
-        Ok(done) => report.done.push(done),
-        Err(reason) => report.skipped.push(skipped(file, reason)),
-    }
-    Ok(report)
+    let files = [file.to_path_buf()];
+    run_each(
+        db,
+        ActionKind::Rename,
+        &folder,
+        &files,
+        |operation_id, file| move_one(db, operation_id, roots, file, &folder, Some(new_name)),
+    )
 }
 
 /// Copy `files` into `target_dir`; a taken name gets a suffix, so copying into the
@@ -161,12 +162,37 @@ pub fn copy_files(
     target_dir: &Path,
 ) -> Result<ActionReport, ActionError> {
     let target = check_target(target_dir, roots)?;
-    let operation_id = db.start_action(ActionKind::Copy, utf8(&target)?)?;
-    let mut report = empty_report(operation_id);
+    run_each(
+        db,
+        ActionKind::Copy,
+        &target,
+        files,
+        |operation_id, file| copy_one(db, operation_id, roots, file, &target),
+    )
+}
+
+/// Logs one operation of `kind` into `folder`, then runs `one` on each file. A file it
+/// refuses is skipped and reported; the others go on.
+fn run_each(
+    db: &IndexDb,
+    kind: ActionKind,
+    folder: &Path,
+    files: &[PathBuf],
+    one: impl Fn(i64, &Path) -> Result<DoneFile, SkipReason>,
+) -> Result<ActionReport, ActionError> {
+    let operation_id = db.start_action(kind, utf8(folder)?)?;
+    let mut report = ActionReport {
+        operation_id,
+        done: Vec::new(),
+        skipped: Vec::new(),
+    };
     for file in files {
-        match copy_one(db, operation_id, roots, file, &target) {
+        match one(operation_id, file) {
             Ok(done) => report.done.push(done),
-            Err(reason) => report.skipped.push(skipped(file, reason)),
+            Err(reason) => report.skipped.push(SkippedFile {
+                path: file.clone(),
+                reason,
+            }),
         }
     }
     Ok(report)
@@ -324,8 +350,7 @@ fn undo_move(db: &IndexDb, operation_id: i64, file: &LoggedAction) -> Result<(),
 fn undo_copy(db: &IndexDb, operation_id: i64, file: &LoggedAction) -> Result<(), UndoKeep> {
     check_same(file)?;
     // Like Apply's undo: never remove what may be the last copy of a document.
-    let source_ok = matches!(index::hash_file(&file.from), Ok(found) if found.hash == file.hash);
-    if !source_ok {
+    if !source_unchanged(&file.from, &file.hash) {
         return Err(UndoKeep::SourceGone);
     }
     let to = file.to.to_str().ok_or(UndoKeep::Unreadable)?;
@@ -529,29 +554,8 @@ fn utf8(path: &Path) -> Result<&str, ActionError> {
     })
 }
 
-fn file_name(path: &Path) -> String {
-    path.file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default()
-}
-
 fn failed<E: ToString>(err: E) -> SkipReason {
     SkipReason::Failed(err.to_string())
-}
-
-fn empty_report(operation_id: i64) -> ActionReport {
-    ActionReport {
-        operation_id,
-        done: Vec::new(),
-        skipped: Vec::new(),
-    }
-}
-
-fn skipped(path: &Path, reason: SkipReason) -> SkippedFile {
-    SkippedFile {
-        path: path.to_path_buf(),
-        reason,
-    }
 }
 
 #[cfg(test)]

@@ -26,7 +26,7 @@ use crate::plan_card::PlanCard;
 mod components;
 mod file_ops;
 mod run;
-mod view;
+pub(crate) mod view;
 
 /// The first-run notice's wording, from spec §11.
 const PROVIDER_NOTICE: &str =
@@ -49,6 +49,9 @@ pub enum PanelEvent {
     /// `Some` is an undo the agent proposed and the user confirmed.
     ApplyRequested,
     UndoRequested(Option<i64>),
+    /// The user typed their name in the chat's prompt: the root saves it. The waiting
+    /// message follows as `RunRequested`.
+    OwnerNamed(String),
 }
 
 /// What the root hands over to start a run.
@@ -68,12 +71,19 @@ enum Ending {
     Replied(Reply),
     Stopped,
     Failed(String),
+    /// Not an error: why a message can't start yet, or what to do first.
+    Notice(String),
 }
 
 pub struct AgentPanel {
     /// The whole conversation as markdown.
     markdown: Entity<TextViewState>,
     input: Entity<InputState>,
+    /// The name field of the prompt shown when no owner name is set.
+    owner_input: Entity<InputState>,
+    /// The message waiting for the owner's name; the prompt shows while it is `Some`.
+    /// Typed text stays in the text box, and Save sends what is there.
+    pending_owner: Option<Message>,
     /// Keeps the newest text in view.
     scroll: ScrollHandle,
     packs: Vec<Pack>,
@@ -126,7 +136,16 @@ impl AgentPanel {
             InputState::new(window, cx)
                 .placeholder("Ask about your documents, or \"build my UK visa pack\" (⌘K)")
         });
-        let subscriptions = vec![cx.subscribe_in(&input, window, Self::on_input_event)];
+        let owner_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Your name as on your documents"));
+        let subscriptions = vec![
+            cx.subscribe_in(&input, window, Self::on_input_event),
+            cx.subscribe(&owner_input, |panel, _, event: &InputEvent, cx| {
+                if let InputEvent::PressEnter { .. } = event {
+                    panel.save_owner(cx);
+                }
+            }),
+        ];
 
         let mut setup_error = None;
         let packs_folder = packs_dir(std::env::var(PACKS_DIR_ENV).ok().as_deref());
@@ -153,6 +172,8 @@ impl AgentPanel {
         Self {
             markdown,
             input,
+            owner_input,
+            pending_owner: None,
             scroll: ScrollHandle::new(),
             packs,
             setup_error,
@@ -219,7 +240,7 @@ impl AgentPanel {
 
     /// "New chat": forgets the conversation. The index, the saved plans and ⌘Z's last
     /// apply are kept.
-    fn clear(&mut self, cx: &mut Context<Self>) {
+    pub fn clear(&mut self, cx: &mut Context<Self>) {
         if self.running || self.file_busy {
             return;
         }
@@ -228,6 +249,31 @@ impl AgentPanel {
         self.history.clear();
         self.ending = None;
         self.file_note = None;
+        self.pending_owner = None;
+        cx.notify();
+    }
+
+    /// No owner name is set: shows the name prompt in the chat and keeps `message` to
+    /// send once the name is saved.
+    pub fn ask_owner(&mut self, message: Message, cx: &mut Context<Self>) {
+        self.pending_owner = Some(message);
+        cx.notify();
+    }
+
+    /// The prompt's Save (or Enter): a blank name does nothing.
+    fn save_owner(&mut self, cx: &mut Context<Self>) {
+        let Some(name) = owner_name(&self.owner_input.read(cx).value()) else {
+            return;
+        };
+        let Some(asked) = self.pending_owner.take() else {
+            return;
+        };
+        cx.emit(PanelEvent::OwnerNamed(name));
+        if asked.is_typed() {
+            self.send(cx);
+        } else {
+            cx.emit(PanelEvent::RunRequested(asked));
+        }
         cx.notify();
     }
 
@@ -254,11 +300,24 @@ impl AgentPanel {
     /// Shows a short message, e.g. why a message cannot be sent yet. A reply on screen
     /// stays: the message is added to the conversation instead.
     pub fn show_message(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.show(Ending::Failed(text.to_string()), cx);
+    }
+
+    /// Like `show_message`, in the quiet grey of a notice: nothing went wrong, the user
+    /// only has to wait or do something first.
+    pub fn show_notice(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.show(Ending::Notice(text.to_string()), cx);
+    }
+
+    fn show(&mut self, ending: Ending, cx: &mut Context<Self>) {
         if matches!(self.ending, Some(Ending::Replied(_))) {
+            let (Ending::Failed(text) | Ending::Notice(text)) = &ending else {
+                return;
+            };
             let note = self.transcript.note(&format!("*{text}*\n\n"));
             self.markdown.update(cx, |md, cx| md.push_str(&note, cx));
         } else {
-            self.ending = Some(Ending::Failed(text.to_string()));
+            self.ending = Some(ending);
         }
         cx.notify();
     }
@@ -267,7 +326,7 @@ impl AgentPanel {
         &mut self,
         _input: &Entity<InputState>,
         event: &InputEvent,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let InputEvent::PressEnter { secondary, .. } = event else {
@@ -277,19 +336,23 @@ impl AgentPanel {
         if *secondary {
             return cx.emit(PanelEvent::ApplyRequested);
         }
-        self.send(window, cx);
+        self.send(cx);
     }
 
     /// Sends what is typed as a new run (Enter or the send button); nothing while one runs.
-    fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn send(&mut self, cx: &mut Context<Self>) {
         let text = self.input.read(cx).value().trim().to_string();
         if text.is_empty() || self.running {
             return;
         }
-        self.input
-            .update(cx, |input, cx| input.set_value("", window, cx));
         cx.emit(PanelEvent::RunRequested(Message::typed(text)));
     }
+}
+
+/// The name typed in the prompt, trimmed; `None` if blank.
+fn owner_name(typed: &str) -> Option<String> {
+    let name = typed.trim();
+    (!name.is_empty()).then(|| name.to_string())
 }
 
 /// `typed` with `names` after it, and a space so the user can type on straight away.
@@ -306,6 +369,12 @@ fn with_file_names(typed: &str, names: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_blank_name_is_not_saved() {
+        assert_eq!(owner_name("   "), None);
+        assert_eq!(owner_name("  Sam Sample "), Some("Sam Sample".to_string()));
+    }
 
     #[test]
     fn added_files_go_after_what_is_typed() {

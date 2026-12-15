@@ -2,7 +2,7 @@
 //! built per frame from plain data and keeps nothing.
 
 use aidm_core::verify::ItemStatus;
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, h_flex, v_flex,
@@ -12,36 +12,65 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Window, div,
 };
 
+use crate::file_kind::FileKind;
 use crate::pipeline::FileLink;
 use crate::plan_card::PlanCard;
-use crate::theme::tokens;
+use crate::theme::{color, tokens};
 use crate::ui::{ClickHandler, hint, notice_box, wrapping_line};
 
-/// The files an answer cites, each to open or show in Finder.
+/// The files an answer cites, each a small white card (like the file list's) to open or
+/// show in Finder.
 #[derive(IntoElement)]
 pub struct FileLinks {
     pub links: Vec<FileLink>,
 }
 
 impl RenderOnce for FileLinks {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let mut column = v_flex().gap_1();
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.theme();
+        let mut column = v_flex().gap_1p5();
         for (ix, link) in self.links.into_iter().enumerate() {
             let open = link.path.clone();
+            let icon = FileKind::of(&link.path).icon();
             let reveal = link.path;
             column = column.child(
                 h_flex()
                     .gap_2()
+                    .pl_3()
+                    .pr_1()
+                    .py_1()
+                    .bg(color(&tokens().colors.background))
+                    .border_1()
+                    .border_color(theme.border)
+                    .rounded(theme.radius_lg)
                     .text_sm()
-                    .child(div().flex_1().truncate().child(link.name))
+                    .child(
+                        Icon::new(icon)
+                            .size_4()
+                            .flex_shrink_0()
+                            .text_color(theme.foreground),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(FontWeight(tokens().font.heading_weight))
+                            .child(link.name),
+                    )
                     .child(
                         Button::new(("open-file", ix))
+                            .ghost()
+                            .small()
                             .label("Open")
                             .on_click(move |_, _, cx| cx.open_with_system(&open)),
                     )
                     .child(
                         Button::new(("reveal-file", ix))
-                            .label("Show in Finder")
+                            .ghost()
+                            .small()
+                            .icon(IconName::FolderOpen)
+                            .tooltip("Show in Finder")
                             .on_click(move |_, _, cx| cx.reveal_path(&reveal)),
                     ),
             );
@@ -109,7 +138,7 @@ impl RenderOnce for PlanCardView {
                     .text_sm()
                     .text_color(theme.muted_foreground)
                     .child(Icon::new(IconName::Info).small().flex_shrink_0().mt_0p5())
-                    .child(div().flex_1().child(warning.clone())),
+                    .child(div().flex_1().min_w_0().child(warning.clone())),
             );
         }
         for (ix, item) in card.items.iter().enumerate() {
@@ -122,7 +151,7 @@ impl RenderOnce for PlanCardView {
                 .id(("plan-item", ix))
                 .gap_2()
                 .child(Icon::new(icon).small().text_color(color).flex_shrink_0())
-                .child(div().flex_shrink_0().child(item.label.clone()))
+                .child(div().min_w_0().child(item.label.clone()))
                 .child(
                     div()
                         .flex_1()

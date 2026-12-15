@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use aidm_core::agent::{Agent, Context as AgentContext};
 use aidm_core::packs::Packs;
-use aidm_core::picker::preferred_paths;
+use aidm_core::picker::preferred_file_paths;
 use aidm_core::pricing::Pricing;
 use aidm_core::provider::ModelRole;
 use aidm_core::rules::OwnerProfile;
@@ -92,11 +92,7 @@ pub fn run(args: AskArgs) -> anyhow::Result<()> {
         .map_err(|error| anyhow::anyhow!("{error}"))?;
 
     let files = db.current_files().context("cannot read the index")?;
-    let paths: Vec<(String, String)> = files
-        .iter()
-        .map(|f| (f.path.to_string_lossy().into_owned(), f.hash.clone()))
-        .collect();
-    let path_by_hash = preferred_paths(paths.iter().map(|(p, h)| (p.as_str(), h.as_str())));
+    let path_by_hash = preferred_file_paths(&files);
     let output = JsonOutput {
         as_of: args.as_of.to_string(),
         answer: answer.text,

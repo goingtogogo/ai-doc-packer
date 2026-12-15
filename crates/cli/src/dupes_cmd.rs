@@ -2,7 +2,7 @@
 //! Output contract: `docs/cli.md`.
 
 use std::collections::{BTreeSet, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use aidm_core::db::IndexDb;
 use aidm_core::dupes::{DuplicateKind, DuplicatePair, candidates_from_index, find_duplicates};
@@ -10,6 +10,7 @@ use anyhow::{Context, bail};
 use serde::Serialize;
 
 use crate::index_cmd::default_db_path;
+use crate::{file_name, path_text};
 
 /// The whole `--json` document. Field names and types are part of the contract.
 #[derive(Serialize)]
@@ -168,18 +169,6 @@ fn print_summary(output: &JsonOutput) {
         "{} groups ({} exact pairs, {} near pairs) among {} files; {} unclassified.",
         stats.groups, stats.exact_pairs, stats.near_pairs, stats.files, stats.unclassified_files
     );
-}
-
-fn file_name(path: &str) -> &str {
-    Path::new(path)
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or(path)
-}
-
-/// Paths in the index are always valid UTF-8 (the database stores them as text).
-fn path_text(path: &Path) -> String {
-    path.to_string_lossy().into_owned()
 }
 
 #[cfg(test)]

@@ -169,6 +169,7 @@ fn sample_classification(level: u8) -> Classification {
         fallback_level: level,
         model: "MiniMaxAI/MiniMax-M3".into(),
         prompt_version: Some("classify-v1".into()),
+        by_hand: false,
     }
 }
 
@@ -184,6 +185,59 @@ fn a_classification_round_trips_and_a_new_one_replaces_it() {
     second.model = "Qwen/Qwen3.8-27B".into();
     db.store_classification("h1", &second).unwrap();
     assert_eq!(db.classification("h1").unwrap(), Some(second));
+}
+
+#[test]
+fn a_type_set_by_hand_is_read_over_the_model_answer_and_outlives_a_new_one() {
+    let db = IndexDb::open_in_memory().unwrap();
+    db.store_classification("h1", &sample_classification(0))
+        .unwrap();
+    db.set_user_type("h1", DocType::BankStatement).unwrap();
+
+    let read = db.classification("h1").unwrap().unwrap();
+    assert_eq!(read.fields.doc_type, DocType::BankStatement);
+    assert!(read.by_hand);
+    assert_eq!(read.fields.confidence, 1.0);
+    // Only the type is the user's: dates and names stay the model's, for the rules.
+    assert_eq!(read.fields.period_end, NaiveDate::from_ymd_opt(2025, 4, 5));
+    assert_eq!(read.model, "MiniMaxAI/MiniMax-M3");
+
+    db.store_classification("h1", &sample_classification(1))
+        .unwrap();
+    let read = db.classification("h1").unwrap().unwrap();
+    assert_eq!(read.fields.doc_type, DocType::BankStatement);
+    assert_eq!(read.fallback_level, 1);
+
+    db.set_user_type("h1", DocType::P60).unwrap();
+    assert_eq!(db.user_type("h1").unwrap(), Some(DocType::P60));
+}
+
+#[test]
+fn a_type_set_by_hand_alone_is_not_a_classification() {
+    let db = IndexDb::open_in_memory().unwrap();
+    db.set_user_type("h1", DocType::Passport).unwrap();
+    // No model answer yet: the file still needs classifying, for its dates.
+    assert_eq!(db.classification("h1").unwrap(), None);
+    assert_eq!(db.user_type("h1").unwrap(), Some(DocType::Passport));
+}
+
+#[test]
+fn an_unknown_hand_set_type_names_the_column_not_the_value() {
+    let db = IndexDb::open_in_memory().unwrap();
+    db.conn
+        .execute(
+            "INSERT INTO user_types (hash, doc_type, set_at) VALUES ('h1', 'library_card', 0)",
+            [],
+        )
+        .unwrap();
+    let err = db.user_type("h1").unwrap_err();
+    assert!(matches!(
+        err,
+        DbError::BadClassification {
+            column: "user_types.doc_type"
+        }
+    ));
+    assert!(!err.to_string().contains("library_card"));
 }
 
 #[test]

@@ -2,7 +2,7 @@
   "name": "aidm-fixtures",
   "version": "0.1.0",
   "private": true,
-  "description": "Synthetic document generator for ai-doc-manager evals. Fake data only.",
+  "description": "Synthetic document generator for ai-doc-packer evals. Fake data only.",
   "type": "module",
   "engines": {
     "node": ">=22"

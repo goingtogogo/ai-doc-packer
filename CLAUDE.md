@@ -1,4 +1,4 @@
-# ai-doc-manager — guide for agents
+# ai-doc-packer — guide for agents
 
 Native macOS desktop agent that finds, checks and assembles personal admin document packs
 (UK visa, rental). **`docs/spec.md` is the source of truth**: read the sections your task
@@ -68,7 +68,7 @@ both). `npm run eval:golden -- --live` (evals/README.md) calls the live model: o
 
 ## How work flows (the "factory")
 
-- Board: GitHub Issues on `goingtogogo/ai-doc-manager`.
+- Board: GitHub Issues on `goingtogogo/ai-doc-packer`.
   Labels `status:ready | in-progress | review | blocked`, `area:<crate>`, `type:spike`;
   milestones `Week 1`–`Week 4`.
 - One issue = one branch `issue-<N>-<slug>` = one git worktree under

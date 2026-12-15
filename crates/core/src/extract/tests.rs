@@ -631,3 +631,17 @@ fn errors_never_name_the_file() {
 
     assert!(!message.contains("Alex"), "{message}");
 }
+
+#[test]
+fn pages_join_without_scanned_pages() {
+    let pages = vec![
+        Page::Text("one".into()),
+        Page::NoTextLayer,
+        Page::Transcribed {
+            text: "two".into(),
+            prompt_version: "transcribe-v1".into(),
+        },
+    ];
+    assert_eq!(joined_text(&pages), "one\n\ntwo");
+    assert_eq!(joined_text(&[Page::NoTextLayer, Page::NoTextLayer]), "");
+}

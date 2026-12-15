@@ -37,6 +37,7 @@ gpui_kit::actions!(
     app,
     [
         AddFolder,
+        NewChat,
         ToggleSettings,
         CloseSettings,
         FocusAgentInput,
@@ -74,6 +75,7 @@ pub fn bind_keys(cx: &mut App) {
         // No context: these work whatever has focus (spec §6).
         KeyBinding::new("cmd-k", FocusAgentInput, None),
         KeyBinding::new("cmd-o", AddFolder, None),
+        KeyBinding::new("cmd-n", NewChat, None),
         KeyBinding::new("cmd-,", ToggleSettings, None),
         // ⌘Z undoes the newest Apply, move, rename or copy. A text box keeps ⌘Z for its
         // own undo and turns ⌘↩ into an event the view turns back into `ApplyPlan`.
@@ -92,12 +94,17 @@ pub fn bind_keys(cx: &mut App) {
 /// without it a full-screen window has no way out.
 pub fn menus() -> Vec<Menu> {
     vec![
-        Menu::new("ai-doc-manager").items([
+        Menu::new(crate::APP_NAME).items([
             MenuItem::action("Settings…", ToggleSettings),
             MenuItem::separator(),
             MenuItem::action("Quit", Quit),
         ]),
-        Menu::new("File").items([MenuItem::action("Add Folder…", AddFolder)]),
+        Menu::new("File").items([
+            MenuItem::action("New Chat", NewChat),
+            MenuItem::action("Add Folder…", AddFolder),
+            MenuItem::separator(),
+            MenuItem::action("Settings…", ToggleSettings),
+        ]),
         Menu::new("Window").items([MenuItem::action("Toggle Full Screen", ToggleFullScreen)]),
     ]
 }
@@ -117,6 +124,11 @@ mod tests {
     }
 
     #[test]
+    fn the_app_menu_carries_the_app_name() {
+        assert_eq!(menus()[0].name, "doc packer");
+    }
+
+    #[test]
     fn the_menus_hold_quit_and_a_way_out_of_full_screen() {
         let names: Vec<String> = menus().iter().flat_map(item_names).collect();
         assert!(names.contains(&"Quit".to_string()), "{names:?}");
@@ -124,5 +136,14 @@ mod tests {
             names.contains(&"Toggle Full Screen".to_string()),
             "{names:?}"
         );
+    }
+
+    #[test]
+    fn the_file_menu_starts_a_chat_adds_a_folder_and_opens_settings() {
+        let file = menus()
+            .into_iter()
+            .find(|menu| menu.name == "File")
+            .unwrap();
+        assert_eq!(item_names(&file), ["New Chat", "Add Folder…", "Settings…"]);
     }
 }

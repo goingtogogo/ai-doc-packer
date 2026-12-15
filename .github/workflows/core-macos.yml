@@ -14,10 +14,9 @@ on:
       # Core tests load the shipped pack YAML.
       - "packs/**"
       # Core tests read fixture files (the render test's sample scan, the corpus), and
-      # core builds in the prompt files and pricing table with include_str!.
+      # core builds in the prompt files with include_str!.
       - "fixtures/**"
       - "prompts/**"
-      - "pricing.toml"
       - "Cargo.toml"
       - "Cargo.lock"
       - "rust-toolchain.toml"
@@ -29,10 +28,9 @@ on:
       # Core tests load the shipped pack YAML.
       - "packs/**"
       # Core tests read fixture files (the render test's sample scan, the corpus), and
-      # core builds in the prompt files and pricing table with include_str!.
+      # core builds in the prompt files with include_str!.
       - "fixtures/**"
       - "prompts/**"
-      - "pricing.toml"
       - "Cargo.toml"
       - "Cargo.lock"
       - "rust-toolchain.toml"

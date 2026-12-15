@@ -10,7 +10,8 @@ use aidm_core::classify::{Classifier, DEFAULT_RETRY_BACKOFF};
 use aidm_core::db::IndexDb;
 use aidm_core::dupes::{candidates_from_index, find_duplicates};
 use aidm_core::extract::{
-    ConvertError, CoreGraphicsRenderer, ExtractError, Extractor, Page, RenderError, SipsConverter,
+    ConvertError, CoreGraphicsRenderer, ExtractError, Extractor, RenderError, SipsConverter,
+    joined_text,
 };
 use aidm_core::packs::load_pack;
 use aidm_core::picker::{REJECT_DUPLICATE, classified_files, pick};
@@ -49,10 +50,6 @@ fn is_expected_skip(error: &ExtractError) -> bool {
     }
 }
 
-/// Must match `PAGE_SEPARATOR` in the CLI's classify: the joined text is in the cassette
-/// key, so drift shows as replay misses.
-const PAGE_SEPARATOR: &str = "\n\n";
-
 fn repo_path(relative: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
@@ -82,18 +79,6 @@ fn expected_pairs() -> BTreeSet<Pair> {
         }
     }
     pairs
-}
-
-fn joined_text(pages: &[Page]) -> String {
-    let texts: Vec<&str> = pages
-        .iter()
-        .filter_map(|page| match page {
-            Page::Text(text) => Some(text.as_str()),
-            Page::Transcribed { text, .. } => Some(text.as_str()),
-            Page::NoTextLayer => None,
-        })
-        .collect();
-    texts.join(PAGE_SEPARATOR)
 }
 
 /// A dataset pair the finder misses on purpose: the vision model reads the photo's name as

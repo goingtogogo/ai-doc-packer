@@ -25,7 +25,7 @@ use crate::provider::{
     CallTag, ChatRequest, ErrorKind, Provider, ProviderError, RoleConfig, Usage, chat_response,
     map_error,
 };
-use crate::telemetry::{TraceContext, call_record, step_span};
+use crate::telemetry::{TraceContext, call_record, elapsed_ms, step_span};
 
 /// The most model turns one user message may take (spec §7.4). Counts turns, not tools.
 pub const MAX_TURNS: usize = 10;
@@ -416,10 +416,6 @@ fn is_cut_off(reply: &CompletionResponse) -> bool {
         reply.finish_reason(),
         Some(rig_core::completion::FinishReason::Length)
     )
-}
-
-fn elapsed_ms(started: Instant) -> u64 {
-    u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
 #[cfg(test)]

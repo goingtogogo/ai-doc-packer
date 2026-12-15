@@ -174,6 +174,13 @@ pub fn walk_until<P: AsRef<Path>>(
     Some(report)
 }
 
+/// The last part of `path` as text ("passport.pdf"), or "" if it has none.
+pub fn file_name(path: &Path) -> String {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
 /// Read one file's metadata and hash its content.
 pub fn hash_file(path: &Path) -> io::Result<IndexedFile> {
     let file = open_no_follow(path)?;

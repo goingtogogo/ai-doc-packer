@@ -25,10 +25,11 @@ dirs = "7.0.0"
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["CFArray", "CFDictionary", "CFNumber", "CFString"] }
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["CGWindow"] }
 # Puts copied files on the macOS pasteboard and shows several files in one Finder window;
-# GPUI's own clipboard drops file entries and reveals one path at a time.
+# GPUI's own clipboard drops file entries and reveals one path at a time. Also sets the
+# Dock icon, which GPUI has no call for.
 objc2 = "0.6.5"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSPasteboard", "NSWorkspace"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSArray", "NSString", "NSURL"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSApplication", "NSImage", "NSPasteboard", "NSResponder", "NSWorkspace"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSArray", "NSData", "NSString", "NSURL"] }
 serde.workspace = true
 # Reads design-tokens.json, the one place for the app's sizes and colours.
 serde_json.workspace = true

@@ -2,9 +2,12 @@
 //! the files Apply will copy, the model's reason and one short reason for a problem.
 
 use std::collections::HashMap;
+use std::path::Path;
 
 use aidm_core::db::IndexDb;
+use aidm_core::index::file_name;
 use aidm_core::packs::Pack;
+use aidm_core::picker::preferred_file_paths;
 use aidm_core::rules::Outcome;
 use aidm_core::verify::{ItemStatus, VerifiedItem, VerifiedPlan, files_to_copy};
 use anyhow::Context as _;
@@ -53,19 +56,13 @@ pub fn saved_card(
     Ok(plan_card(pack, plan, plan_id, &names, warning))
 }
 
-/// Hash → file name (no folder) of the first file in path order with that content.
+/// Hash → file name (no folder) of the copy Apply takes for that content.
 pub fn file_names(db: &IndexDb) -> anyhow::Result<HashMap<String, String>> {
-    let mut files = db.current_files().context("cannot read the index")?;
-    files.sort_by(|a, b| a.path.cmp(&b.path));
-    let mut names = HashMap::new();
-    for file in files {
-        let name = file
-            .path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        names.entry(file.hash).or_insert(name);
-    }
+    let files = db.current_files().context("cannot read the index")?;
+    let names = preferred_file_paths(&files)
+        .into_iter()
+        .map(|(hash, path)| (hash, file_name(Path::new(&path))))
+        .collect();
     Ok(names)
 }
 

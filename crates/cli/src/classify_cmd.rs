@@ -5,10 +5,13 @@ use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use aidm_core::app_dir::APP_DIR_NAME;
 use aidm_core::classify::{Classification, Classifier, ClassifyError, DEFAULT_RETRY_BACKOFF};
 use aidm_core::db::IndexDb;
-use aidm_core::extract::{CoreGraphicsRenderer, ExtractError, Extractor, Page, SipsConverter};
-use aidm_core::index::IndexedFile;
+use aidm_core::extract::{
+    CoreGraphicsRenderer, ExtractError, Extractor, SipsConverter, joined_text,
+};
+use aidm_core::index::{IndexedFile, file_name};
 use aidm_core::pricing::Pricing;
 use aidm_core::provider::{
     KeySource, KeychainKeySource, MockProvider, Provider, ProviderConfig, RecordingProvider,
@@ -19,11 +22,8 @@ use anyhow::{Context, bail};
 use clap::ValueEnum;
 use serde::Serialize;
 
-use crate::index_cmd::{APP_DIR_NAME, default_db_path};
-
-/// Between pages when joined for the model. It is part of every cassette key, so changing
-/// it makes every committed cassette miss.
-const PAGE_SEPARATOR: &str = "\n\n";
+use crate::index_cmd::default_db_path;
+use crate::path_text;
 
 /// Overrides the Keychain service `--provider live` reads its key from (docs/cli.md).
 pub const KEYCHAIN_SERVICE_ENV: &str = "AIDM_KEYCHAIN_SERVICE";
@@ -76,6 +76,8 @@ struct JsonFile {
     period_end: Option<String>,
     issuer: Option<String>,
     evidence: Option<String>,
+    /// `user` when the type was set by hand in the app; `model` otherwise.
+    source: &'static str,
     fallback_level: u8,
     model: String,
     prompt_version: Option<String>,
@@ -239,11 +241,7 @@ fn classify_one(
     }
 
     // Only the file name is passed, and only the heuristic reads it; it is never sent.
-    let file_name = file
-        .path
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
+    let file_name = file_name(&file.path);
     let classify_trace = extract_trace.next_step(Step::Classify);
     let classified = classifier.classify(
         db,
@@ -277,19 +275,6 @@ fn provider_label(provider: Option<ProviderChoice>, replay: bool) -> &'static st
 /// document text (CLAUDE.md "Privacy").
 fn start_line(file_count: usize, provider_label: &str) -> String {
     format!("classify: {file_count} files, provider {provider_label}, this may take a few minutes")
-}
-
-/// The text of every page that has some, in page order.
-fn joined_text(pages: &[Page]) -> String {
-    let texts: Vec<&str> = pages
-        .iter()
-        .filter_map(|page| match page {
-            Page::Text(text) => Some(text.as_str()),
-            Page::Transcribed { text, .. } => Some(text.as_str()),
-            Page::NoTextLayer => None,
-        })
-        .collect();
-    texts.join(PAGE_SEPARATOR)
 }
 
 /// Builds the provider from the flags. clap has already refused the combinations that
@@ -407,21 +392,21 @@ fn json_file(file: &IndexedFile, classification: &Classification) -> JsonFile {
         period_end: fields.period_end.map(|d| d.to_string()),
         issuer: fields.issuer.clone(),
         evidence: fields.evidence.clone(),
+        source: if classification.by_hand {
+            "user"
+        } else {
+            "model"
+        },
         fallback_level: classification.fallback_level,
         model: classification.model.clone(),
         prompt_version: classification.prompt_version.clone(),
     }
 }
 
-/// Paths in the index are always valid UTF-8 (the database stores them as text).
-fn path_text(path: &Path) -> String {
-    path.to_string_lossy().into_owned()
-}
-
 /// The platform data folder for the app, where `provider.toml` lives.
 pub(crate) fn app_data_dir() -> anyhow::Result<PathBuf> {
     let data_dir = dirs::data_dir().context("cannot find the app data folder; pass --config")?;
-    Ok(data_dir.join(APP_DIR_NAME))
+    Ok(aidm_core::app_dir::resolve(&data_dir)?)
 }
 
 /// The app's own cache folder (converted HEIC images and rendered PDF pages go here, and
@@ -436,19 +421,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pages_join_without_scanned_pages() {
-        let pages = vec![
-            Page::Text("one".into()),
-            Page::NoTextLayer,
-            Page::Transcribed {
-                text: "two".into(),
-                prompt_version: "transcribe-v1".into(),
-            },
-        ];
-        assert_eq!(joined_text(&pages), "one\n\ntwo");
-    }
-
-    #[test]
     fn start_line_holds_counts_and_provider_only() {
         assert_eq!(
             start_line(52, "live"),
@@ -461,10 +433,5 @@ mod tests {
         assert_eq!(provider_label(None, true), "replay");
         assert_eq!(provider_label(Some(ProviderChoice::Live), false), "live");
         assert_eq!(provider_label(Some(ProviderChoice::Mock), false), "mock");
-    }
-
-    #[test]
-    fn only_scanned_pages_give_empty_text() {
-        assert_eq!(joined_text(&[Page::NoTextLayer, Page::NoTextLayer]), "");
     }
 }

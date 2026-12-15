@@ -8,13 +8,14 @@ use chrono::NaiveDate;
 
 use crate::db::{DbError, IndexDb};
 use crate::dupes::near_duplicate;
-use crate::extract::{Page, extraction_version};
+use crate::extract::{Page, extraction_version, joined_text};
+use crate::index::IndexedFile;
 use crate::packs::{Pack, Requirement, Rule};
 use crate::rules::set::{
     Candidate, check_requirement, last_months_window, latest_complete_tax_year,
 };
 use crate::rules::{Check, Outcome, OwnerProfile, RuleResult};
-use crate::verify::{ItemStatus, VerifiedItem, VerifiedPlan, Warning};
+use crate::verify::{ItemStatus, VerifiedItem, VerifiedPlan, push_warning};
 
 /// A file that may fill a slot. Each copy of one hash gets one, so later copies can be
 /// listed as duplicates.
@@ -92,27 +93,13 @@ pub fn classified_files(db: &IndexDb) -> Result<(Vec<Offered>, usize), DbError> 
                 hash: file.hash,
                 fields: classification.fields,
             },
-            text: page_text(&pages),
+            text: joined_text(&pages),
             transcribed: pages
                 .iter()
                 .any(|page| matches!(page, Page::Transcribed { .. })),
         });
     }
     Ok((offered, unclassified))
-}
-
-/// The text of every page that has some. Only its words matter to the near-duplicate
-/// check, so the separator does not.
-fn page_text(pages: &[Page]) -> String {
-    let texts: Vec<&str> = pages
-        .iter()
-        .filter_map(|page| match page {
-            Page::Text(text) => Some(text.as_str()),
-            Page::Transcribed { text, .. } => Some(text.as_str()),
-            Page::NoTextLayer => None,
-        })
-        .collect();
-    texts.join("\n\n")
 }
 
 /// The copy to use per hash: the first without a ` (n)` suffix (a browser adds ` (1)` on
@@ -135,6 +122,15 @@ pub fn preferred_paths<'a>(
         }
     }
     chosen
+}
+
+/// [`preferred_paths`] for files from the index: hash to the path of the copy to use.
+pub fn preferred_file_paths(files: &[IndexedFile]) -> HashMap<String, String> {
+    let paths: Vec<(String, String)> = files
+        .iter()
+        .map(|f| (f.path.to_string_lossy().into_owned(), f.hash.clone()))
+        .collect();
+    preferred_paths(paths.iter().map(|(p, h)| (p.as_str(), h.as_str())))
 }
 
 /// Rules-only picking: offer one copy per document, drop files failing their own checks
@@ -346,19 +342,6 @@ pub fn rules_plan(pack: &Pack, picks: &[Picked], as_of: NaiveDate) -> VerifiedPl
         as_of,
         items,
     }
-}
-
-/// Adds `result` to `warnings` unless it passed, as verify does.
-fn push_warning(warnings: &mut Vec<Warning>, result: &RuleResult, file: Option<usize>) {
-    if result.outcome == Outcome::Pass {
-        return;
-    }
-    warnings.push(Warning {
-        check: result.check.name().to_string(),
-        outcome: result.outcome,
-        reason: result.reason.clone(),
-        file,
-    });
 }
 
 /// True for a name like `payslip (1).pdf` or `scan (12)`: the ` (n)` a browser or Finder

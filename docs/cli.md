@@ -26,9 +26,9 @@ is new or changed since the last run, and updates the index database.
 
 **Default database:** `index.sqlite` in the platform data folder, created if needed:
 
-- macOS: `~/Library/Application Support/ai-doc-manager/index.sqlite`
-- Linux: `$XDG_DATA_HOME/ai-doc-manager/index.sqlite`
-  (default `~/.local/share/ai-doc-manager/index.sqlite`)
+- macOS: `~/Library/Application Support/ai-doc-packer/index.sqlite`
+- Linux: `$XDG_DATA_HOME/ai-doc-packer/index.sqlite`
+  (default `~/.local/share/ai-doc-packer/index.sqlite`)
 
 **The index mirrors exactly the folders of the last run.** Running `aidm index A` and then
 `aidm index B` on the same database removes A's files from it. Pass every folder each time.
@@ -148,6 +148,7 @@ partial result. With any other exit `1`, stdout is empty.
       "period_end": "2026-04-05",
       "issuer": "Example Ltd",
       "evidence": "Title 'P60 End of Year Certificate'",
+      "source": "model",
       "fallback_level": 0,
       "model": "MiniMaxAI/MiniMax-M3",
       "prompt_version": "classify-v1"
@@ -174,6 +175,7 @@ partial result. With any other exit `1`, stdout is empty.
 | `confidence` | number | 0 to 1. At `fallback_level` 3, the heuristic's own scale (at most 0.9). |
 | `person_name`, `issuer`, `evidence` | string or null | `null` when not found. |
 | `issue_date`, `expiry_date`, `period_start`, `period_end` | string or null | `YYYY-MM-DD`, or `null`. |
+| `source` | string | `model`, or `user` when the user set `doc_type` by hand in the app. Then `doc_type` is the user's and `confidence` is 1; `fallback_level`, `model`, `prompt_version` and the other fields describe the model's answer, not the type. |
 | `fallback_level` | integer | 0 primary model, 1 retry, 2 secondary model, 3 heuristic. |
 | `model` | string | The model that answered, or `heuristic`. |
 | `prompt_version` | string or null | `classify-v1` for a model answer; `null` at level 3. |

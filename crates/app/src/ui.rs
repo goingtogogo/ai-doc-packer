@@ -1,12 +1,28 @@
 //! Small styling helpers used by more than one view, so each look is written once.
 
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, v_flex};
 use gpui_kit::{
-    App, ClickEvent, Div, Hsla, ParentElement as _, SharedString, Styled as _, Window, div,
+    App, ClickEvent, Div, ElementId, Hsla, ParentElement as _, SharedString, Styled as _, Window,
+    div,
 };
+
+use crate::theme::{color, tokens};
 
 /// A click callback a component keeps until it is drawn, as gpui-component's `Button` does.
 pub type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+/// A solid black button with white text: the send button and the main action of a screen.
+pub fn dark_button(id: impl Into<ElementId>, cx: &App) -> Button {
+    let text = color(&tokens().colors.text);
+    let dark = ButtonCustomVariant::new(cx)
+        .color(text)
+        .foreground(cx.theme().background)
+        .hover(text.opacity(0.85))
+        .active(text.opacity(0.7));
+    // The custom style fills with a 20% tint; the bg makes it solid black.
+    Button::new(id).custom(dark).bg(text)
+}
 
 /// A small grey line: hints, counts, side notes.
 pub fn hint(text: impl Into<SharedString>, cx: &App) -> Div {
