@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="128" height="128">
+  <defs>
+    <clipPath id="tile"><rect x="100" y="100" width="824" height="824" rx="185"/></clipPath>
+    <filter id="mesh" x="0" y="0" width="1024" height="1024" filterUnits="userSpaceOnUse">
+      <feGaussianBlur stdDeviation="110"/>
+    </filter>
+    <filter id="grain" x="0" y="0" width="1024" height="1024" filterUnits="userSpaceOnUse">
+      <feTurbulence type="fractalNoise" baseFrequency="0.9" numOctaves="3" seed="7" stitchTiles="stitch"/>
+      <feColorMatrix type="matrix" values="0 0 0 0 0.08  0 0 0 0 0.08  0 0 0 0 0.12  1.1 0 0 0 -0.4"/>
+    </filter>
+    <filter id="soft" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="0.9"/>
+    </filter>
+    <filter id="soft2" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="0.35"/>
+    </filter>
+    <linearGradient id="back" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fff" stop-opacity="0.62"/>
+      <stop offset="1" stop-color="#fff" stop-opacity="0.28"/>
+    </linearGradient>
+    <linearGradient id="front" x1="0.2" y1="0" x2="0.5" y2="1">
+      <stop offset="0" stop-color="#fff" stop-opacity="0.95"/>
+      <stop offset="1" stop-color="#fff" stop-opacity="0.66"/>
+    </linearGradient>
+    <linearGradient id="edge" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fff" stop-opacity="1"/>
+      <stop offset="1" stop-color="#fff" stop-opacity="0.35"/>
+    </linearGradient>
+    <linearGradient id="ink" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2A2A2E"/>
+      <stop offset="1" stop-color="#151515"/>
+    </linearGradient>
+    <path id="backP" d="M2 5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2Z"/>
+    <path id="frontP" d="M3.2 20L7.5 11.1A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5Z"/>
+    <path id="bubble" d="M18.25 -3H20.25A2.75 2.75 0 0 1 20.25 2.5H18.6L16.1 4.1L16.875 2.13A2.75 2.75 0 0 1 18.25 -3Z"/>
+  <linearGradient id="peachG" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#FFD9C4"/><stop offset="1" stop-color="#FFB48E"/></linearGradient><linearGradient id="emberG" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#E29672"/><stop offset="1" stop-color="#C26E47"/></linearGradient><linearGradient id="nightG" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3B3768"/><stop offset="1" stop-color="#221F3B"/></linearGradient><linearGradient id="duskG" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#9EA7DB"/><stop offset="1" stop-color="#FFB48E"/></linearGradient><pattern id="tileP" patternUnits="userSpaceOnUse" width="68" height="68"><g fill="none" stroke="#FFFFFF" stroke-width="1.6" stroke-opacity="0.35"><circle cx="0" cy="0" r="34"/><circle cx="68" cy="0" r="34"/><circle cx="0" cy="68" r="34"/><circle cx="68" cy="68" r="34"/><circle cx="34" cy="34" r="34"/><circle cx="34" cy="-34" r="34"/><circle cx="-34" cy="34" r="34"/><circle cx="102" cy="34" r="34"/><circle cx="34" cy="102" r="34"/></g></pattern></defs>
+
+  <g clip-path="url(#tile)">
+    <rect x="100" y="100" width="824" height="824" fill="#D7D9EE"/>
+    <g filter="url(#mesh)">
+      <circle cx="230" cy="240" r="300" fill="#B9C0E6"/>
+      <circle cx="820" cy="200" r="260" fill="#D3CDF0"/>
+      <circle cx="800" cy="820" r="320" fill="#FFD3BA"/>
+      <circle cx="200" cy="860" r="260" fill="#AEB9D2"/>
+      <circle cx="520" cy="520" r="180" fill="#E4E1F6"/>
+    </g>
+    <rect x="100" y="100" width="824" height="824" fill="url(#tileP)"/>
+    <rect x="100" y="100" width="824" height="824" filter="url(#grain)" opacity="0.55"/>
+    <rect x="100" y="100" width="824" height="824" rx="185" fill="none" stroke="#fff" stroke-opacity="0.7" stroke-width="5"/>
+  </g>
+
+  <g transform="translate(162.0 283.0) scale(28)">
+    <!-- shadows -->
+    <use href="#backP" transform="translate(0 0.7)" fill="#4B5A80" opacity="0.22" filter="url(#soft)"/>
+    <use href="#frontP" transform="translate(0 0.5)" fill="#4B5A80" opacity="0.25" filter="url(#soft)"/>
+    <!-- back panel -->
+    <use href="#backP" fill="url(#back)" stroke="#fff" stroke-opacity="0.75" stroke-width="0.12" stroke-linejoin="round"/>
+    <!-- shade where the flap sits on the back panel -->
+    <use href="#frontP" transform="translate(0 -0.35)" fill="#5D6A92" opacity="0.18" filter="url(#soft2)"/>
+    <!-- front flap -->
+    <use href="#frontP" fill="url(#front)" stroke="url(#edge)" stroke-width="0.14" stroke-linejoin="round"/>
+    <path d="M8.2 10.75A1.3 1.3 0 0 1 9.3 10.3H19.8" fill="none" stroke="#fff" stroke-width="0.18" stroke-linecap="round"/>
+    <!-- bubble -->
+    <use href="#bubble" transform="translate(0 0.6)" fill="#1C2340" opacity="0.28" filter="url(#soft)"/>
+    <use href="#bubble" fill="url(#nightG)"  stroke="#221F3B" stroke-width="0.35" stroke-linejoin="round"/>
+    <circle cx="18.05" cy="-0.25" r="0.46" fill="#EDEBFA"/>
+    <circle cx="19.25" cy="-0.25" r="0.46" fill="#EDEBFA"/>
+    <circle cx="20.45" cy="-0.25" r="0.46" fill="#EDEBFA"/>
+  </g>
+</svg>

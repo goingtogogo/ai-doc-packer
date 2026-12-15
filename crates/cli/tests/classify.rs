@@ -154,6 +154,33 @@ fn bad_replies_fall_back_to_the_heuristic() {
     assert_eq!(out["stats"]["fallback_levels"], json!([1, 0, 0, 1]));
 }
 
+#[test]
+fn a_type_set_by_hand_is_reported_with_source_user() {
+    let setup = Setup::new();
+    let db = aidm_core::db::IndexDb::open(&setup.db).unwrap();
+    let mut files = db.files().unwrap();
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    // The p60 marked a bank statement by hand, as the app's type menu does.
+    db.set_user_type(&files[0].hash, aidm_core::types::DocType::BankStatement)
+        .unwrap();
+    drop(db);
+    let script = setup.script(&json!([reply("p60", 0.93), reply("passport", 0.97)]));
+
+    let output = setup.classify(&[
+        "--provider",
+        "mock",
+        "--mock-script",
+        script.to_str().unwrap(),
+    ]);
+
+    assert!(output.status.success(), "aidm failed: {}", stderr(&output));
+    let out = parse(&output);
+    assert_eq!(out["files"][0]["doc_type"], "bank_statement");
+    assert_eq!(out["files"][0]["source"], "user");
+    assert_eq!(out["files"][1]["doc_type"], "passport");
+    assert_eq!(out["files"][1]["source"], "model");
+}
+
 /// For the owner's live probe: `AIDM_SHOW_PROVIDER_ERRORS=1` prints what the server said
 /// on stderr. Without it, the server's text is never shown.
 #[test]

@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use chrono::NaiveDate;
 
 use crate::db::{DbError, IndexDb};
-use crate::extract::{Page, extraction_version};
+use crate::extract::{extraction_version, joined_text};
 use crate::types::{DocType, DocumentFields};
 
 /// The smallest word overlap (see `text_overlap`) for a near duplicate. On v1 the true
@@ -229,7 +229,7 @@ pub fn candidates_from_index(db: &IndexDb) -> Result<Vec<DupeCandidate>, DbError
         }
         let fields = db.classification(&file.hash)?.map(|c| c.fields);
         let text = match db.extraction(&file.hash, &version)? {
-            Some(pages) => pages_text(&pages),
+            Some(pages) => joined_text(&pages),
             None => String::new(),
         };
         candidates.push(DupeCandidate {
@@ -240,25 +240,6 @@ pub fn candidates_from_index(db: &IndexDb) -> Result<Vec<DupeCandidate>, DbError
         });
     }
     Ok(candidates)
-}
-
-/// All pages' text in one string. Only words are compared, so the separator does not
-/// matter.
-fn pages_text(pages: &[Page]) -> String {
-    let mut text = String::new();
-    for page in pages {
-        match page {
-            Page::Text(page_text)
-            | Page::Transcribed {
-                text: page_text, ..
-            } => {
-                text.push_str(page_text);
-                text.push('\n');
-            }
-            Page::NoTextLayer => {}
-        }
-    }
-    text
 }
 
 #[cfg(test)]
@@ -482,19 +463,6 @@ mod tests {
         assert_eq!(pairs[0].first, Path::new("payslip-10.jpg"));
         assert_eq!(pairs[0].second, Path::new("payslip-10.pdf"));
         assert_eq!(pairs[0].overlap, Some(1.0));
-    }
-
-    #[test]
-    fn pages_text_skips_pages_with_no_text_layer() {
-        let pages = [
-            Page::Text("first".into()),
-            Page::NoTextLayer,
-            Page::Transcribed {
-                text: "second".into(),
-                prompt_version: "transcribe-v1".into(),
-            },
-        ];
-        assert_eq!(pages_text(&pages), "first\nsecond\n");
     }
 
     #[test]

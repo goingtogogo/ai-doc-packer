@@ -35,6 +35,13 @@ fn apply_copies_the_plan_and_never_overwrites() {
             .unwrap()
             .ends_with("a-passport-new.pdf")
     );
+    // `c-p60 (1).pdf` sorts first, but the original name is copied.
+    assert!(
+        out["files"][2]["source"]
+            .as_str()
+            .unwrap()
+            .ends_with("/c-p60.pdf")
+    );
     assert_eq!(out["files"][3]["source"], Value::Null);
     let readme = fs::read_to_string(target.join("README.txt")).unwrap();
     assert!(readme.contains("UK visa application"), "{readme}");

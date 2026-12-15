@@ -1,4 +1,5 @@
-//! The `classifications` table: one model answer per file hash.
+//! The `classifications` table: one model answer per file hash. Next to it, `user_types`:
+//! the type a user set by hand, which every read puts over the model's.
 use super::DbError;
 use super::IndexDb;
 use super::date_from_db;
@@ -46,7 +47,53 @@ impl IndexDb {
         Ok(())
     }
 
-    /// The stored classification of the file with `hash`, or `None` if it has none.
+    /// Saves the type the user picked for the file with `hash`, replacing an earlier pick.
+    /// The model's answer stays stored; reads put this type over it.
+    pub fn set_user_type(&self, hash: &str, doc_type: DocType) -> Result<(), DbError> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO user_types (hash, doc_type, set_at) VALUES (?1, ?2, ?3)",
+            params![hash, doc_type.as_str(), unix_seconds(SystemTime::now())],
+        )?;
+        Ok(())
+    }
+
+    /// The type the user set by hand for `hash`, if any.
+    pub fn user_type(&self, hash: &str) -> Result<Option<DocType>, DbError> {
+        let name: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT doc_type FROM user_types WHERE hash = ?1",
+                params![hash],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match name {
+            None => Ok(None),
+            Some(name) => DocType::from_name(&name)
+                .map(Some)
+                .ok_or(DbError::BadClassification {
+                    column: "user_types.doc_type",
+                }),
+        }
+    }
+
+    /// `classification` with the user's hand-set type for `hash` put over it, if there is
+    /// one. The user's answer counts as certain, so its confidence is 1.
+    pub(crate) fn with_user_type(
+        &self,
+        hash: &str,
+        mut classification: Classification,
+    ) -> Result<Classification, DbError> {
+        if let Some(doc_type) = self.user_type(hash)? {
+            classification.fields.doc_type = doc_type;
+            classification.fields.confidence = 1.0;
+            classification.by_hand = true;
+        }
+        Ok(classification)
+    }
+
+    /// The stored classification of the file with `hash`, with a hand-set type over the
+    /// model's, or `None` if the file has no model answer yet.
     pub fn classification(&self, hash: &str) -> Result<Option<Classification>, DbError> {
         let row = self
             .conn
@@ -84,7 +131,7 @@ impl IndexDb {
         let doc_type = DocType::from_name(&doc_type)
             .ok_or(DbError::BadClassification { column: "doc_type" })?;
         let [issue_date, expiry_date, period_start, period_end] = dates;
-        Ok(Some(Classification {
+        let stored = Classification {
             fields: DocumentFields {
                 doc_type,
                 confidence,
@@ -99,6 +146,8 @@ impl IndexDb {
             fallback_level: level,
             model,
             prompt_version: pv,
-        }))
+            by_hand: false,
+        };
+        Ok(Some(self.with_user_type(hash, stored)?))
     }
 }

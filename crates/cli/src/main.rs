@@ -8,7 +8,7 @@ mod dupes_cmd;
 mod index_cmd;
 mod pack_cmd;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use chrono::NaiveDate;
 use clap::{Parser, Subcommand};
@@ -316,4 +316,17 @@ fn main() -> anyhow::Result<()> {
         } => apply_cmd::run_undo(operation_id, db, json),
         Command::Dupes { db, json } => dupes_cmd::run(db, json),
     }
+}
+
+/// Paths in the index and the operations log are always valid UTF-8 (stored as text).
+pub(crate) fn path_text(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+
+/// The last part of a path from the index, or the whole text if it has none.
+pub(crate) fn file_name(path: &str) -> &str {
+    Path::new(path)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(path)
 }

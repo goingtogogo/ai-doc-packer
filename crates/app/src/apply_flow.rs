@@ -1,15 +1,17 @@
 //! Apply and Undo for the Plan card. The safety rules live in core's `apply` (ADR 0004);
 //! no GPUI types here, so it unit-tests without a window. Both calls block.
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use aidm_core::apply::{ApplyError, ApplyPlan, KeepReason, PlanItem, UndoReport, apply, undo};
 use aidm_core::db::IndexDb;
 use aidm_core::index::hash_file;
 use aidm_core::packs::Pack;
+use aidm_core::picker::preferred_file_paths;
 use aidm_core::verify::{ItemStatus, files_to_copy};
 use anyhow::{Context as _, bail};
+
+use crate::user_actions::count_text;
 
 /// What an apply did, for the panel.
 #[derive(Debug, Clone, PartialEq)]
@@ -88,7 +90,9 @@ pub fn build_apply_plan(
     else {
         bail!("the plan is no longer saved; run the pack again");
     };
-    let sources = source_paths(db)?;
+    // The same copy as `aidm apply` and the Plan card: the original over a ` (1)` copy.
+    let files = db.current_files().context("cannot read the index")?;
+    let sources = preferred_file_paths(&files);
 
     let mut items = Vec::new();
     let mut not_ok = 0;
@@ -106,11 +110,11 @@ pub fn build_apply_plan(
         // a file of the wrong type, is never copied.
         let hashes = files_to_copy(item);
         for (n, hash) in hashes.iter().enumerate() {
-            let Some(source) = sources.get(hash) else {
+            let Some(source) = sources.get(hash).map(PathBuf::from) else {
                 bail!("a file of the plan is no longer indexed; run the pack again");
             };
             let now =
-                hash_file(source).with_context(|| format!("cannot read {}", source.display()))?;
+                hash_file(&source).with_context(|| format!("cannot read {}", source.display()))?;
             if &now.hash != hash {
                 bail!(
                     "{} changed since it was checked; run the pack again",
@@ -124,7 +128,7 @@ pub fn build_apply_plan(
                 format!("{}-{}", item.requirement_id, n + 1)
             };
             items.push(PlanItem {
-                source: source.clone(),
+                source,
                 name,
                 label: label.clone(),
             });
@@ -138,17 +142,6 @@ pub fn build_apply_plan(
         items,
     };
     Ok((plan, not_ok))
-}
-
-/// Hash → the file to copy: the first in path order, the same one the Plan card names.
-fn source_paths(db: &IndexDb) -> anyhow::Result<HashMap<String, PathBuf>> {
-    let mut files = db.current_files().context("cannot read the index")?;
-    files.sort_by(|a, b| a.path.cmp(&b.path));
-    let mut sources = HashMap::new();
-    for file in files {
-        sources.entry(file.hash).or_insert(file.path);
-    }
-    Ok(sources)
 }
 
 /// What an undo did, for the panel.
@@ -220,11 +213,7 @@ pub fn undo_outcome(report: &UndoReport, readme: Option<&Path>) -> UndoOutcome {
 /// "2 files and README.txt", or "2 files" with no README. Apply and Undo both say it this
 /// way, so their counts match.
 fn files_and_readme(copies: usize, readme: Option<&Path>) -> String {
-    let files = if copies == 1 {
-        "1 file".to_string()
-    } else {
-        format!("{copies} files")
-    };
+    let files = count_text(copies);
     match readme.and_then(Path::file_name) {
         Some(name) => format!("{files} and {}", name.to_string_lossy()),
         None => files,
@@ -496,6 +485,23 @@ requirements:
             applied.lines
         );
         assert_eq!(files_in(&target).len(), 3, "two copies and README.txt");
+    }
+
+    #[test]
+    fn apply_and_the_card_take_the_original_over_a_numbered_copy() {
+        let setup = setup(ItemStatus::Ok);
+        // Same content; ` (1)` sorts first (space before dot), as a re-download names it.
+        let docs = setup.docs.path();
+        fs::copy(docs.join("p60.pdf"), docs.join("p60 (1).pdf")).unwrap();
+        let mut db = IndexDb::open(&setup.db_path).unwrap();
+        db.reindex(&[docs]).unwrap();
+        let plan = db.saved_plan(setup.plan_id).unwrap().unwrap();
+
+        let (apply_plan, _) = build_apply_plan(&db, setup.plan_id, &setup.pack).unwrap();
+        assert!(apply_plan.items[1].source.ends_with("p60.pdf"));
+        let names = crate::plan_card::file_names(&db).unwrap();
+        let card = crate::plan_card::plan_card(&setup.pack, &plan, setup.plan_id, &names, None);
+        assert_eq!(card.items[1].files, vec!["p60.pdf".to_string()]);
     }
 
     #[test]

@@ -310,7 +310,7 @@ fn newer_left_out(
 }
 
 /// Adds `result` to `warnings` unless it passed.
-fn push_warning(warnings: &mut Vec<Warning>, result: &RuleResult, file: Option<usize>) {
+pub(crate) fn push_warning(warnings: &mut Vec<Warning>, result: &RuleResult, file: Option<usize>) {
     if result.outcome == Outcome::Pass {
         return;
     }

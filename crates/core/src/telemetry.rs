@@ -206,6 +206,11 @@ pub fn log_filter() -> tracing_subscriber::filter::Targets {
         .with_target("rig_core", tracing::Level::ERROR)
 }
 
+/// Milliseconds since `started`, for a call's latency.
+pub(crate) fn elapsed_ms(started: std::time::Instant) -> u64 {
+    u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
 /// True for the 36-character hyphenated UUID core writes; `Uuid::parse_str` also takes
 /// other forms, so the length is checked too.
 pub(crate) fn is_uuid(id: &str) -> bool {

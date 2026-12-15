@@ -16,7 +16,9 @@ use crate::file_list::FileList;
 use crate::finder;
 use crate::rows::Row;
 use crate::tree::{Line, LineKind, Tree};
-use crate::user_actions::FileAction;
+use aidm_core::index::file_name;
+
+use crate::user_actions::{FileAction, count_text};
 
 pub enum FileListEvent {
     /// A move, copy or rename the user asked for.
@@ -64,7 +66,7 @@ impl DraggedFiles {
     pub fn label(&self) -> DragLabel {
         DragLabel(match self.files.as_slice() {
             [one] => file_name(one).into(),
-            many => format!("{} files", many.len()).into(),
+            many => count_text(many.len()).into(),
         })
     }
 }
@@ -227,20 +229,6 @@ fn folder_of(tree: &Tree, lines: &[Line], rows: &[Row], ix: Option<usize>) -> Op
     match lines.get(ix?)?.kind {
         LineKind::Folder { folder, .. } => Some(tree.folder_path(folder).to_path_buf()),
         LineKind::File(row) => rows.get(row)?.path.parent().map(Path::to_path_buf),
-    }
-}
-
-fn file_name(path: &Path) -> String {
-    path.file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default()
-}
-
-fn count_text(count: usize) -> String {
-    if count == 1 {
-        "1 file".to_string()
-    } else {
-        format!("{count} files")
     }
 }
 

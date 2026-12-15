@@ -16,6 +16,7 @@ expression: "stdout.replace(tmp.to_str().unwrap(), \"[TMP]\")"
       "period_end": "2026-04-05",
       "issuer": "Example Ltd",
       "evidence": "synthetic",
+      "source": "model",
       "fallback_level": 0,
       "model": "MiniMaxAI/MiniMax-M3",
       "prompt_version": "classify-v2"
@@ -32,6 +33,7 @@ expression: "stdout.replace(tmp.to_str().unwrap(), \"[TMP]\")"
       "period_end": "2026-04-05",
       "issuer": "Example Ltd",
       "evidence": "synthetic",
+      "source": "model",
       "fallback_level": 0,
       "model": "MiniMaxAI/MiniMax-M3",
       "prompt_version": "classify-v2"

@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use std::sync::LazyLock;
 
 use gpui_kit::component::{Theme, ThemeMode, ThemeRegistry};
-use gpui_kit::{App, Hsla, px, rgb};
+use gpui_kit::{App, Global, Hsla, px, rgb};
 use serde::Deserialize;
 
 /// Copied from gpui-kit (Apache-2.0; see `themes/README.md`), so the binary needs no theme folder.
@@ -56,41 +56,32 @@ pub struct Font {
 #[serde(deny_unknown_fields)]
 pub struct Colors {
     pub background: String,
+    /// The page behind the file list's card.
+    pub canvas: String,
     pub border: String,
     pub text: String,
     pub text_muted: String,
+    /// The logo's deep lavender (its chat cloud), for the few words that greet you.
+    pub accent: String,
     /// List lines under the pointer, and the selected ones.
     pub hover: String,
     pub selected: String,
-    /// Chevrons, folder icons and plain file icons in the list.
+    /// Folder and file icons in the list.
     pub icon: String,
-    /// Type tags, by what the document is about (see `rows::TagGroup`): a pastel fill, a
-    /// slightly deeper border and dark text of the same hue.
-    pub tag_identity_fill: String,
-    pub tag_identity_border: String,
-    pub tag_identity_text: String,
-    pub tag_money_fill: String,
-    pub tag_money_border: String,
-    pub tag_money_text: String,
-    pub tag_home_fill: String,
-    pub tag_home_border: String,
-    pub tag_home_text: String,
-    pub tag_receipt_fill: String,
-    pub tag_receipt_border: String,
-    pub tag_receipt_text: String,
-    pub tag_other_fill: String,
-    pub tag_other_border: String,
-    pub tag_other_text: String,
+    /// Type tags: one neutral pill for all, with a tiny icon in its group's colour
+    /// (see `rows::TagGroup`).
+    pub tag_fill: String,
+    pub tag_border: String,
+    pub tag_text: String,
+    pub tag_icon_identity: String,
+    pub tag_icon_money: String,
+    pub tag_icon_home: String,
+    pub tag_icon_receipt: String,
+    pub tag_icon_other: String,
     /// The tree's guide lines.
     pub tree_line: String,
     /// "Needs a look". Only small icons and dots use it, never text, so it can be bright.
     pub warning: String,
-    /// File-type icons in the list; any other file keeps the muted grey.
-    pub icon_pdf: String,
-    pub icon_image: String,
-    pub icon_spreadsheet: String,
-    pub icon_document: String,
-    pub icon_archive: String,
 }
 
 /// Sizes in pixels.
@@ -99,21 +90,48 @@ pub struct Colors {
 pub struct Layout {
     /// The chat panel keeps one width, whatever it shows; the file list takes the rest.
     pub chat_width: f32,
+    /// The window's size when the app opens, shrunk to fit a smaller screen.
+    pub window_width: f32,
+    pub window_height: f32,
+    /// Space at the chat's left and right.
+    pub chat_padding_x: f32,
+    /// The app icon in an empty chat.
+    pub empty_chat_icon: f32,
+    /// Space between the two cards (files, chat) and around them.
+    pub panel_gap: f32,
     /// Wide enough for a file name; the rest of the bar is for where you are and the packs.
     pub search_width: f32,
     /// File-list column widths, shared by the header and every line.
     pub type_width: f32,
     pub date_width: f32,
     pub size_width: f32,
+    /// Space between the file-list columns.
+    pub column_gap: f32,
     /// One fixed height for every file-list line, so a long name can never make it taller.
     pub line_height: f32,
+    /// A file-list row: the line plus its top and bottom padding.
+    pub row_height: f32,
+    /// Space inside the file list's card, around the rows.
+    pub card_padding_x: f32,
+    pub card_padding_y: f32,
     /// How far each folder level moves its lines right.
     pub indent: f32,
+    /// Guide lines: how far into the parent's icon the line runs, how far before the
+    /// child's icon its turn stops, and the turn's corner radius.
+    pub tree_line_x: f32,
+    pub tree_turn_gap: f32,
+    pub tree_turn_radius: f32,
+    /// The group icon inside a type tag.
+    pub tag_icon_size: f32,
     /// The bar with the traffic lights, breadcrumbs, search and packs.
     pub top_bar_height: f32,
     /// Corner radius of list lines, inputs and buttons; `radius_lg` is for cards.
     pub radius: f32,
     pub radius_lg: f32,
+    /// The background image's strength, 0 (plain canvas) to 1 (full colour), and its film
+    /// grain, 0 (none) to 1. Settings can change both while the app runs.
+    pub background_colour: f32,
+    pub background_grain: f32,
 }
 
 pub fn tokens() -> &'static Tokens {
@@ -131,6 +149,33 @@ fn parse_hex(hex: &str) -> Option<u32> {
         return None;
     }
     u32::from_str_radix(digits, 16).ok()
+}
+
+/// The background's colour and grain as they are now, 0 to 1: the tokens' values unless
+/// the user moved the sliders in Settings (saved in percent).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Appearance {
+    pub colour: f32,
+    pub grain: f32,
+}
+
+impl Global for Appearance {}
+
+impl Appearance {
+    pub fn with_saved(self, colour: Option<u8>, grain: Option<u8>) -> Self {
+        Appearance {
+            colour: colour.map_or(self.colour, from_percent),
+            grain: grain.map_or(self.grain, from_percent),
+        }
+    }
+}
+
+pub fn to_percent(value: f32) -> u8 {
+    (value * 100.0).round().clamp(0.0, 100.0) as u8
+}
+
+fn from_percent(percent: u8) -> f32 {
+    f32::from(percent.min(100)) / 100.0
 }
 
 /// Must run after `gpui_kit::init`, which sets up the registry and the default theme.
@@ -168,7 +213,10 @@ pub fn apply(cx: &mut App) {
             theme.font_family = tokens.font.family.clone().into();
         }
         theme.font_size = px(tokens.font.base);
-        theme.background = color(&tokens.colors.background);
+        // The window root paints `background`; the workspace draws its image over it.
+        theme.background = color(&tokens.colors.canvas);
+        // Inputs draw their own border colour; ours keeps them in step with the cards.
+        theme.input = color(&tokens.colors.border);
         theme.border = color(&tokens.colors.border);
         theme.foreground = color(&tokens.colors.text);
         theme.muted_foreground = color(&tokens.colors.text_muted);
@@ -178,6 +226,10 @@ pub fn apply(cx: &mut App) {
         theme.radius = px(tokens.layout.radius);
         theme.radius_lg = px(tokens.layout.radius_lg);
         theme.warning = color(&tokens.colors.warning);
+    });
+    cx.set_global(Appearance {
+        colour: tokens.layout.background_colour,
+        grain: tokens.layout.background_grain,
     });
 }
 
@@ -208,37 +260,41 @@ mod tests {
         let tokens: Tokens = serde_json::from_str(TOKENS_FILE).expect("valid tokens");
         for hex in [
             &tokens.colors.background,
+            &tokens.colors.canvas,
             &tokens.colors.border,
             &tokens.colors.warning,
             &tokens.colors.text,
             &tokens.colors.text_muted,
+            &tokens.colors.accent,
             &tokens.colors.hover,
             &tokens.colors.selected,
             &tokens.colors.icon,
-            &tokens.colors.tag_identity_fill,
-            &tokens.colors.tag_identity_border,
-            &tokens.colors.tag_identity_text,
-            &tokens.colors.tag_money_fill,
-            &tokens.colors.tag_money_border,
-            &tokens.colors.tag_money_text,
-            &tokens.colors.tag_home_fill,
-            &tokens.colors.tag_home_border,
-            &tokens.colors.tag_home_text,
-            &tokens.colors.tag_receipt_fill,
-            &tokens.colors.tag_receipt_border,
-            &tokens.colors.tag_receipt_text,
-            &tokens.colors.tag_other_fill,
-            &tokens.colors.tag_other_border,
-            &tokens.colors.tag_other_text,
+            &tokens.colors.tag_fill,
+            &tokens.colors.tag_border,
+            &tokens.colors.tag_text,
+            &tokens.colors.tag_icon_identity,
+            &tokens.colors.tag_icon_money,
+            &tokens.colors.tag_icon_home,
+            &tokens.colors.tag_icon_receipt,
+            &tokens.colors.tag_icon_other,
             &tokens.colors.tree_line,
-            &tokens.colors.icon_pdf,
-            &tokens.colors.icon_image,
-            &tokens.colors.icon_spreadsheet,
-            &tokens.colors.icon_document,
-            &tokens.colors.icon_archive,
         ] {
             assert!(parse_hex(hex).is_some(), "{hex} is not #RRGGBB");
         }
+    }
+
+    #[test]
+    fn saved_slider_values_replace_the_tokens_values() {
+        let tokens = Appearance {
+            colour: 0.62,
+            grain: 0.17,
+        };
+        assert_eq!(tokens.with_saved(None, None), tokens);
+        let saved = tokens.with_saved(Some(40), Some(0));
+        assert_eq!(saved.colour, 0.4);
+        assert_eq!(saved.grain, 0.0);
+        assert_eq!(to_percent(0.617), 62);
+        assert_eq!(to_percent(1.5), 100);
     }
 
     #[test]

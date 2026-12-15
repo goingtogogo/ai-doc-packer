@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use aidm_core::classify::Classification;
-use aidm_core::index::IndexedFile;
+use aidm_core::index::{IndexedFile, file_name};
 use aidm_core::types::DocType;
 use chrono::{DateTime, Local, NaiveDate};
 
@@ -15,6 +15,8 @@ pub enum Confidence {
     High,
     Medium,
     Low,
+    /// The user picked the type by hand: no dot, since there is nothing to check.
+    ByHand,
     /// No classification stored for this file yet.
     Unclassified,
 }
@@ -67,6 +69,8 @@ pub struct Row {
     /// "bank statement", or "—" when the file is not classified yet.
     pub doc_type: String,
     pub tag_group: TagGroup,
+    /// The type behind `doc_type`, so the tag's menu can tick it; `None` when unclassified.
+    pub type_id: Option<DocType>,
     /// When the file was last changed (its mtime in the index), e.g. "Dec 15, 2025". The
     /// document's own dates are in the Plan card and in answers, not in the list.
     pub modified: String,
@@ -88,11 +92,7 @@ pub fn make_row(
     classification: Option<&Classification>,
     home: Option<&Path>,
 ) -> Row {
-    let name = file
-        .path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
+    let name = file_name(&file.path);
     let folder = file
         .path
         .parent()
@@ -100,6 +100,11 @@ pub fn make_row(
         .unwrap_or_default();
 
     let (doc_type, tag_group, confidence) = match classification {
+        Some(c) if c.by_hand => (
+            type_label(c.fields.doc_type),
+            TagGroup::of(c.fields.doc_type),
+            Confidence::ByHand,
+        ),
         Some(c) => (
             type_label(c.fields.doc_type),
             TagGroup::of(c.fields.doc_type),
@@ -118,6 +123,7 @@ pub fn make_row(
         name,
         doc_type,
         tag_group,
+        type_id: classification.map(|c| c.fields.doc_type),
         modified,
         size: size_label(file.size),
         confidence,
@@ -128,7 +134,7 @@ pub fn make_row(
 }
 
 /// "bank_statement" -> "bank statement": readable without a separate label table.
-fn type_label(doc_type: DocType) -> String {
+pub fn type_label(doc_type: DocType) -> String {
     doc_type.as_str().replace('_', " ")
 }
 
@@ -273,6 +279,7 @@ mod tests {
             fallback_level: 3,
             model: "heuristic".into(),
             prompt_version: None,
+            by_hand: false,
         }
     }
 
@@ -293,6 +300,16 @@ mod tests {
         let row = make_row(&file("/d/statement.pdf"), Some(&classified(f)), None);
         assert_eq!(row.doc_type, "bank statement");
         assert_eq!(row.confidence, Confidence::High);
+    }
+
+    #[test]
+    fn a_type_set_by_hand_shows_with_no_confidence_dot() {
+        let mut c = classified(fields(DocType::BankStatement, 0.3));
+        c.by_hand = true;
+        let row = make_row(&file("/d/statement.pdf"), Some(&c), None);
+        assert_eq!(row.doc_type, "bank statement");
+        assert_eq!(row.type_id, Some(DocType::BankStatement));
+        assert_eq!(row.confidence, Confidence::ByHand);
     }
 
     #[test]

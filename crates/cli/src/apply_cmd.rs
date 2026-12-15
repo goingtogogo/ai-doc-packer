@@ -10,10 +10,11 @@ use anyhow::{Context, bail};
 use serde::Serialize;
 
 use aidm_core::packs::{CUSTOM_PACK_ID, Packs};
-use aidm_core::picker::preferred_paths;
+use aidm_core::picker::preferred_file_paths;
 use aidm_core::types::DocType;
 
 use crate::pack_cmd::{find_pack, open_index};
+use crate::path_text;
 
 /// Everything `aidm apply` was given on the command line.
 pub struct ApplyArgs {
@@ -85,11 +86,7 @@ pub fn run_apply(args: ApplyArgs) -> anyhow::Result<()> {
     };
 
     let files = db.current_files().context("cannot read the index")?;
-    let paths: Vec<(String, String)> = files
-        .iter()
-        .map(|f| (f.path.to_string_lossy().into_owned(), f.hash.clone()))
-        .collect();
-    let source_by_hash = preferred_paths(paths.iter().map(|(p, h)| (p.as_str(), h.as_str())));
+    let source_by_hash = preferred_file_paths(&files);
 
     let mut items = Vec::new();
     let mut not_ok = Vec::new();
@@ -237,9 +234,4 @@ fn keep_reason(reason: KeepReason) -> &'static str {
         KeepReason::CouldNotRemove => "could_not_remove",
         KeepReason::MovedByYou => "moved_by_you",
     }
-}
-
-/// Paths in the index and the operations log are always valid UTF-8 (stored as text).
-fn path_text(path: &Path) -> String {
-    path.to_string_lossy().into_owned()
 }

@@ -9,7 +9,7 @@ use std::time::Duration;
 use gpui_kit::{AppContext as _, Context, EventEmitter, PathPromptOptions, Task};
 
 use crate::agent_panel::RunSettings;
-use crate::folders::{AddedFolder, added_message, plan_add, removed_message, without};
+use crate::folders::{AddedFolder, added_message, plan_add, without};
 use crate::indexer::{
     ClassifyOutcome, ClassifyRun, IndexJob, IndexOutcome, canonical_folders, read_rows,
     run_classify, run_index,
@@ -17,6 +17,25 @@ use crate::indexer::{
 use crate::rows::{ListGeneration, Row};
 use crate::settings::{self, Settings};
 use crate::user_actions::{FileAction, run_action, undo};
+
+/// Why a chat message can't start: something to wait for or do first, or a real fault.
+#[derive(Debug, Clone, PartialEq)]
+pub enum NotReady {
+    Wait(String),
+    Broken(String),
+    /// No owner name yet: the chat asks for it in place.
+    NeedsOwner,
+}
+
+#[cfg(test)]
+impl NotReady {
+    fn text(&self) -> &str {
+        match self {
+            NotReady::Wait(text) | NotReady::Broken(text) => text,
+            NotReady::NeedsOwner => "",
+        }
+    }
+}
 
 /// How often the progress line redraws while indexing.
 const PROGRESS_TICK: Duration = Duration::from_millis(100);
@@ -37,7 +56,7 @@ enum Change {
         added: Vec<AddedFolder>,
         skipped: Vec<String>,
     },
-    Removed(PathBuf),
+    Removed,
 }
 
 pub enum LibraryEvent {
@@ -319,7 +338,7 @@ impl Library {
             return;
         }
         let folders = without(&self.settings.folders, &folder);
-        self.start_index(folders, Change::Removed(folder), cx);
+        self.start_index(folders, Change::Removed, cx);
     }
 
     /// Re-indexes `folders` (the whole new list) on a background thread. The list is saved
@@ -377,7 +396,8 @@ impl Library {
                         messages.extend(skipped);
                         messages
                     }
-                    Change::Removed(folder) => vec![removed_message(&folder)],
+                    // The folder leaving the list says enough; no status line for it.
+                    Change::Removed => Vec::new(),
                 };
                 if unreadable > 0 {
                     messages.push(format!("{unreadable} paths could not be read"));
@@ -464,18 +484,30 @@ impl Library {
         }
     }
 
-    pub fn save_owner(&mut self, name: String, aliases: Vec<String>, cx: &mut Context<Self>) {
+    /// Used by Settings and by the name prompt in the chat, so both change one setting.
+    pub fn save_owner(&mut self, name: String, cx: &mut Context<Self>) {
+        self.set_owner(name);
+        cx.notify();
+    }
+
+    fn set_owner(&mut self, name: String) {
         self.settings.owner_name = name;
-        self.settings.owner_aliases = aliases;
         if self.save_settings() {
             self.status = "Settings saved.".to_string();
         }
-        cx.notify();
     }
 
     /// Stored so the first-run notice is shown once per install (spec §11).
     pub fn acknowledge_notice(&mut self, cx: &mut Context<Self>) {
         self.settings.provider_notice_acknowledged = true;
+        self.save_settings();
+        cx.notify();
+    }
+
+    /// Keeps the background sliders' values, in percent, for the next start.
+    pub fn save_background(&mut self, colour: u8, grain: u8, cx: &mut Context<Self>) {
+        self.settings.background_colour = Some(colour);
+        self.settings.background_grain = Some(grain);
         self.save_settings();
         cx.notify();
     }
@@ -495,42 +527,41 @@ impl Library {
     }
 
     /// What a chat message needs, or why it cannot start yet.
-    pub fn run_settings(&self) -> Result<RunSettings, String> {
+    pub fn run_settings(&self) -> Result<RunSettings, NotReady> {
         let Some(paths) = &self.paths else {
-            return Err("The app data folder is not available; see the status line.".into());
+            return Err(NotReady::Broken(
+                "The app data folder is not available; see the status line.".into(),
+            ));
         };
         // One writer at a time: the run re-indexes the same database.
         if let Some(job) = &self.job {
             let step = if job.classifying {
-                "classifying"
+                "tagging your files"
             } else {
-                "indexing"
+                "reading your folders"
             };
-            return Err(format!(
-                "Wait for {step} to finish (see the line under the files), then send the \
-                 message again."
-            ));
+            return Err(NotReady::Wait(format!(
+                "Still {step}. Please send it again in a moment."
+            )));
         }
         if self.acting {
-            return Err("Wait for the move or copy to finish, then send the message again.".into());
+            return Err(NotReady::Wait(
+                "A move or copy is still running. Please send it again in a moment.".into(),
+            ));
         }
         if self.settings.folders.is_empty() {
-            return Err("Add a folder first (⌘O).".into());
+            return Err(NotReady::Wait("Please add a folder first (⌘O).".into()));
         }
         // Every pack checks the name on each document against the owner (spec §7.5).
         if self.settings.owner_name.trim().is_empty() {
-            return Err(
-                "Set your name in Settings (⌘,) first: every document's name is \
-                        checked against it."
-                    .into(),
-            );
+            return Err(NotReady::NeedsOwner);
         }
         Ok(RunSettings {
             db_path: paths.db.clone(),
             folders: self.settings.folders.clone(),
             owner: aidm_core::rules::OwnerProfile {
                 name: self.settings.owner_name.clone(),
-                aliases: self.settings.owner_aliases.clone(),
+                aliases: Vec::new(),
             },
             app_dir: paths.dir.clone(),
             notice_acknowledged: self.settings.provider_notice_acknowledged,
@@ -619,23 +650,31 @@ mod tests {
             no_folder
                 .run_settings()
                 .unwrap_err()
-                .contains("Add a folder")
+                .text()
+                .contains("add a folder")
         );
 
         let no_owner = library(Settings {
             owner_name: "  ".into(),
             ..ready_settings()
         });
-        assert!(
-            no_owner
-                .run_settings()
-                .unwrap_err()
-                .contains("Set your name")
-        );
+        assert_eq!(no_owner.run_settings().unwrap_err(), NotReady::NeedsOwner);
 
         let ready = library(ready_settings()).run_settings().unwrap();
         assert_eq!(ready.db_path, PathBuf::from("/data/index.sqlite"));
         assert_eq!(ready.owner.name, "Alex Example");
+    }
+
+    #[test]
+    fn a_name_saved_from_the_chat_lets_the_run_start() {
+        let mut library = library(Settings {
+            owner_name: String::new(),
+            ..ready_settings()
+        });
+        assert_eq!(library.run_settings().unwrap_err(), NotReady::NeedsOwner);
+
+        library.set_owner("Sam Sample".into());
+        assert_eq!(library.run_settings().unwrap().owner.name, "Sam Sample");
     }
 
     #[test]
@@ -646,7 +685,8 @@ mod tests {
             indexing
                 .run_settings()
                 .unwrap_err()
-                .contains("Wait for indexing")
+                .text()
+                .contains("Still reading your folders")
         );
 
         let mut classifying = library(ready_settings());
@@ -655,11 +695,15 @@ mod tests {
             classifying
                 .run_settings()
                 .unwrap_err()
-                .contains("Wait for classifying")
+                .text()
+                .contains("Still tagging your files")
         );
 
         let mut no_paths = library(ready_settings());
         no_paths.paths = None;
-        assert!(no_paths.run_settings().unwrap_err().contains("data folder"));
+        assert!(matches!(
+            no_paths.run_settings(),
+            Err(NotReady::Broken(text)) if text.contains("data folder")
+        ));
     }
 }

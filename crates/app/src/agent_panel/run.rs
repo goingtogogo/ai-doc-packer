@@ -7,7 +7,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::mpsc;
 
 use aidm_core::provider::ProviderConfig;
-use gpui_kit::{AppContext as _, Context};
+use gpui_kit::{AppContext as _, Context, Window};
 
 use crate::agent_panel::{AgentPanel, EVENT_TICK, Ending, PanelEvent, RunSettings};
 use crate::backend::{
@@ -21,13 +21,23 @@ use crate::pipeline::{Event, Message, RunEnd, RunInput, run_message};
 impl AgentPanel {
     /// Sends `message` to the agent. The root has checked that there are folders and an
     /// owner.
-    pub fn start(&mut self, message: Message, settings: RunSettings, cx: &mut Context<Self>) {
+    pub fn start(
+        &mut self,
+        message: Message,
+        settings: RunSettings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.running {
             return;
         }
+        self.pending_owner = None;
         // One writer at a time: Apply and Undo use the same database as the run.
         if self.file_busy {
-            return self.show_message("Wait for Apply or Undo to finish.", cx);
+            return self.show_notice(
+                "Apply or Undo is still running. Please send it again in a moment.",
+                cx,
+            );
         }
         if let Some(err) = &self.setup_error {
             let err = err.clone();
@@ -37,6 +47,11 @@ impl AgentPanel {
             Ok(classify) => classify,
             Err(err) => return self.show_message(&err, cx),
         };
+        // Typed text leaves the box only now, so a message that can't start yet is kept.
+        if message.is_typed() {
+            self.input
+                .update(cx, |input, cx| input.set_value("", window, cx));
+        }
         // The one place a run reads the clock; rules only ever get this date.
         let today = chrono::Local::now().date_naive();
         let as_of = run_as_of(
@@ -129,7 +144,7 @@ impl AgentPanel {
         let config = ProviderConfig::load(&ProviderConfig::path_in(app_dir))
             .map_err(|err| format!("{err:#}"))?;
         let cache_dir = dirs::cache_dir()
-            .map(|dir| dir.join(crate::settings::APP_DIR_NAME))
+            .map(|dir| dir.join(aidm_core::app_dir::APP_DIR_NAME))
             .ok_or("Cannot find the app cache folder.")?;
         Ok(ClassifySetup {
             cache_dir,

@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use crate::db::{DbError, IndexDb};
-use crate::extract::{Page, extraction_version};
+use crate::extract::{Page, extraction_version, joined_text};
 use crate::types::DocumentFields;
 
 /// One classified document the planner may offer, under a short id.
@@ -64,26 +64,13 @@ pub fn load_documents(db: &IndexDb) -> Result<Vec<PlanDoc>, DbError> {
             id: format!("d{}", documents.len() + 1),
             hash: file.hash,
             fields: classification.fields,
-            text: page_text(&pages),
+            text: joined_text(&pages),
             transcribed: pages
                 .iter()
                 .any(|page| matches!(page, Page::Transcribed { .. })),
         });
     }
     Ok(documents)
-}
-
-/// The text of every page that has some, in page order, with a blank line between.
-fn page_text(pages: &[Page]) -> String {
-    let texts: Vec<&str> = pages
-        .iter()
-        .filter_map(|page| match page {
-            Page::Text(text) => Some(text.as_str()),
-            Page::Transcribed { text, .. } => Some(text.as_str()),
-            Page::NoTextLayer => None,
-        })
-        .collect();
-    texts.join("\n\n")
 }
 
 /// Documents, a pack and scripted turns shared by the agent and verify tests.
@@ -222,6 +209,7 @@ mod tests {
             fallback_level: 0,
             model: "test-model".into(),
             prompt_version: Some("classify-v1".into()),
+            by_hand: false,
         }
     }
 
@@ -266,5 +254,21 @@ mod tests {
         assert_eq!(documents[1].id, "d2");
         assert_eq!(documents[1].hash, b);
         assert_eq!(documents[1].text, "");
+    }
+
+    #[test]
+    fn documents_carry_the_type_set_by_hand() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.pdf"), "statement bytes").unwrap();
+        let mut db = IndexDb::open_in_memory().unwrap();
+        db.reindex(&[dir.path()]).unwrap();
+        let hash = db.current_files().unwrap()[0].hash.clone();
+        db.store_classification(&hash, &classification(DocType::Passport))
+            .unwrap();
+        db.set_user_type(&hash, DocType::BankStatement).unwrap();
+
+        let documents = load_documents(&db).unwrap();
+
+        assert_eq!(documents[0].fields.doc_type, DocType::BankStatement);
     }
 }

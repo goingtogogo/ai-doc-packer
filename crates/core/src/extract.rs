@@ -47,6 +47,20 @@ pub enum Page {
     NoTextLayer,
 }
 
+/// The text of every page that has some, in page order, with a blank line between. It is
+/// what classify sends, so it is in the cassette keys: changing it breaks replay.
+pub fn joined_text(pages: &[Page]) -> String {
+    let texts: Vec<&str> = pages
+        .iter()
+        .filter_map(|page| match page {
+            Page::Text(text) => Some(text.as_str()),
+            Page::Transcribed { text, .. } => Some(text.as_str()),
+            Page::NoTextLayer => None,
+        })
+        .collect();
+    texts.join("\n\n")
+}
+
 /// One file's extraction.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Extraction {

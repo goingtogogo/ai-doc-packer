@@ -76,7 +76,7 @@ async function main(): Promise<number> {
   const finished: GoldenRun[] = [];
   const spent = () => [...corpora.values()].reduce((sum, corpus) => sum + cost(corpus.ws.db), 0);
 
-  // A live call's cost comes from pricing.toml; without it the cap cannot be kept.
+  // A live call's cost comes from crates/core/pricing.toml; without it the cap cannot be kept.
   const mayRun = (): boolean => {
     if (result.stopped !== null) return false;
     const unpriced = [...corpora.values()].some((corpus) => unpricedCalls(corpus.ws.db) > 0);

@@ -6,7 +6,7 @@ use rusqlite_migration::Migrations;
 
 /// Schema changes, applied in order. The database's `user_version` counts how many have
 /// run, so opening an older database brings it up to date. Only ever append to this list.
-pub(super) const MIGRATIONS: [&str; 8] = [
+pub(super) const MIGRATIONS: [&str; 9] = [
     // 1. mtime_ns: nanoseconds since the Unix epoch, so an unchanged file compares equal
     // exactly. indexed_at: seconds since the Unix epoch.
     "CREATE TABLE files (
@@ -131,6 +131,13 @@ pub(super) const MIGRATIONS: [&str; 8] = [
         PRIMARY KEY (operation_id, to_path)
     );
     CREATE INDEX file_actions_by_from ON file_actions (from_path);",
+    // 9. A type the user set by hand in the file list (#156). Its own table, so storing a new
+    // model answer in `classifications` (INSERT OR REPLACE) can never drop it.
+    "CREATE TABLE user_types (
+        hash     TEXT PRIMARY KEY NOT NULL,
+        doc_type TEXT NOT NULL,
+        set_at   INTEGER NOT NULL
+    );",
 ];
 
 /// Run every migration the database has not seen yet, in one transaction.

@@ -1,4 +1,4 @@
-# ai-doc-manager — MVP spec
+# ai-doc-packer — MVP spec
 
 > Working name. Status: **draft v0.2** (2026-12-10: agent-first, ADR 0007). Source of truth for agents and humans.
 > Anything marked **[DEFAULT]** was decided without explicit input and can be changed; see §15.
@@ -150,10 +150,13 @@ Principles: minimal chrome, keyboard-first, instant. No branding work in MVP bey
 - **Moving files (ADR 0009):** in the list, drag a file onto a folder to move it, `⌘C`/`⌘X`
   then `⌘V` to copy or move it, `Enter` to rename it (Enter saves, Esc cancels). Only inside
   added folders; a clash gets a suffix; the index follows the file.
+- **Type tag:** click a file's type to pick the right one from the list of types. The pick
+  is kept by content hash; classify never replaces it, and packs and rules use it. A file
+  changed since the last index is refused until it is indexed again.
 - **Right-click menu:** on a line or the selection: Add to Chat (paths inside their added
   folder go into the agent input), Quick Look, Reveal in Finder `⌥⌘R`, Copy/Cut/Paste,
   Copy Path `⌥⌘C`, Rename. ⌘C also puts the files on the macOS pasteboard.
-- **Settings:** owner profile (name + aliases), provider base URL, API key (stored in macOS
+- **Settings:** owner name, provider base URL, API key (stored in macOS
   Keychain), model per role, telemetry upload on/off (off by default), and a note that zero
   data retention must be on for the user's own key (§11).
 
@@ -251,8 +254,8 @@ change: documents are labelled up front, so search and answers are fast.
      Apply; the file with a text layer is kept, whichever the model listed first.
    - **As-of date:** every rule is evaluated against an explicit `as_of` date (app: today;
      CLI: `--as-of YYYY-MM-DD`, default today). Eval cases pin it so results never drift.
-   - **Owner:** `name_matches_owner` compares against an **owner profile** (name + aliases)
-     set in Settings; CLI takes `--owner "Name"`; eval cases specify it.
+   - **Owner:** `name_matches_owner` compares against an **owner profile** (name + aliases);
+     the app sets the name in Settings, CLI takes `--owner "Name"`; eval cases specify it.
 6. **Present** — Plan card + short rationale per item.
 7. **Apply / undo** — copy into target, write `README.txt` checklist, append to operations log.
    Never overwrite; on name clash add suffix. Undo deletes only files the apply created (copies and
@@ -319,7 +322,8 @@ docs/       # spec, decisions (ADRs), shaping notes
 ```
 
 - **Local storage:** SQLite (via `rusqlite` or `sqlx`) in the app data dir: `files`,
-  `extractions`, `classifications`, `plans`, `plan_items`, `operations`, `file_actions`, `traces`.
+  `extractions`, `classifications`, `user_types` (a type set by hand, read over the model's),
+  `plans`, `plan_items`, `operations`, `file_actions`, `traces`.
 - **Decision records:** `docs/decisions/NNNN-title.md` for: GPUI over Tauri, TS eval harness
   over Rust, hosted models over local, copy-not-move, agent-first on rig, golden set on
   Braintrust with no server, the user's moves in the list.
@@ -348,7 +352,7 @@ All ids are random (UUID v4) and made by core, never by the caller, so they carr
 names or paths and stay unique after upload. A run and each of its steps get their own id;
 a model call's `parent_id` is its step's id, which is in the same id space as `call_id`.
 
-`pricing.toml` is built from the provider's model catalogue (`GET /models?verbose=true`),
+`crates/core/pricing.toml` is built from the provider's model catalogue (`GET /models?verbose=true`),
 whose prices are $ per token. Nebius bills images as prompt tokens (`pricing.image` is 0 on
 every image model today); `pricing.toml` keeps an `image` field anyway, in case that changes.
 
@@ -432,7 +436,7 @@ direct image classify; small vs large model for classify).
   `rust-toolchain.toml` or the workflow itself change, or by hand. A second light macOS job
   (`core-macos.yml`, no GPUI build) lints and tests `core`, whose macOS-only code (hidden
   flags, Keychain, sips, CoreGraphics) Ubuntu never compiles; it runs only when `crates/core/**`,
-  `packs/**`, `fixtures/**`, `prompts/**`, `pricing.toml`, the same root files or its workflow change, or by hand. Neither is a required check,
+  `packs/**`, `fixtures/**`, `prompts/**`, the same root files or its workflow change, or by hand. Neither is a required check,
   because a required check skipped by its path filter blocks the merge.
 - Release workflow: tag → build macOS app bundle → GitHub Release artifact.
 
@@ -489,7 +493,7 @@ second pack.
 | 5 | Rust experience level? | Assume beginner–intermediate; keep `core` simple, no async in rules |
 | 6 | Monthly budget? | ≤ £20 for API + hosting |
 | 7 | Weekly hours? | ~12 h |
-| 8 | Name? | ai-doc-manager (working); CLI binary `aidm` |
+| 8 | Name? | doc packer (repo `ai-doc-packer`); CLI binary `aidm` |
 | 9 | Nebius: tool calling, structured output, vision on chosen models; pricing; retention; EU region | **decided:** GO, `MiniMaxAI/MiniMax-M3` for all roles (M3.1-Flash was removed by Nebius, 2026-12-10); ZDR to be enabled by the owner before real documents (§11); no EU pinning (`docs/spikes/provider.md`) |
 | 10 | Dashboard hosting (Fly/Railway + Neon?) | **dropped:** no server or dashboard of our own; evals use Braintrust's (ADR 0008) |
 | 11 | Rust LLM client crate vs hand-rolled `reqwest` | **decided:** an OpenAI client crate (e.g. `async-openai`), owner decision; #35 confirms it works with Nebius |

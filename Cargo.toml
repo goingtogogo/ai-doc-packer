@@ -9,7 +9,7 @@ default-members = ["crates/core", "crates/cli"]
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
-repository = "https://github.com/goingtogogo/ai-doc-manager"
+repository = "https://github.com/goingtogogo/ai-doc-packer"
 
 [workspace.dependencies]
 anyhow = "1"

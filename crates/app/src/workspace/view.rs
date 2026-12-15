@@ -9,21 +9,24 @@ use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, TitleBar, h_flex, v_flex,
 };
 use gpui_kit::{
-    App, Context, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, RenderOnce, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    App, Context, Entity, FontWeight, InteractiveElement as _, IntoElement, ObjectFit,
+    ParentElement as _, Render, RenderOnce, StatefulInteractiveElement as _, Styled as _,
+    StyledImage as _, Window, div, img, px,
 };
 
 use gpui_kit::assets::IconName as AssetIcon;
 
 use crate::agent_panel::AgentPanel;
+use crate::agent_panel::view::BUTTON_PADDING;
+use crate::assets::{BACKGROUND, GRAIN};
 use crate::file_list::FileList;
 use crate::keymap::{
-    AddFolder, ApplyPlan, CloseSettings, FocusAgentInput, ToggleFullScreen, ToggleSettings,
-    UndoApply,
+    AddFolder, ApplyPlan, CloseSettings, FocusAgentInput, NewChat, ToggleFullScreen,
+    ToggleSettings, UndoApply,
 };
 use crate::library::Library;
 use crate::meter::{cost_text, details_text};
-use crate::theme::tokens;
+use crate::theme::{Appearance, color, tokens};
 use crate::workspace::{FileOp, Workspace};
 
 impl Render for Workspace {
@@ -41,13 +44,20 @@ impl Render for Workspace {
             self.panel.clone().into_any_element()
         };
 
+        let gap = tokens().layout.panel_gap;
         v_flex()
             .size_full()
+            .relative()
+            // The soft background first, so everything else draws over it.
+            .children(background(window, cx))
             // On the root, so these work whether the list or a text box has focus.
             .on_action(cx.listener(|this, _: &FocusAgentInput, window, cx| {
                 this.focus_agent_input(window, cx)
             }))
             .on_action(cx.listener(|this, _: &AddFolder, _, cx| this.add_folder(cx)))
+            .on_action(cx.listener(|this, _: &NewChat, _, cx| {
+                this.panel.update(cx, |panel, cx| panel.clear(cx))
+            }))
             .on_action(|_: &ToggleFullScreen, window, _| window.toggle_fullscreen())
             .on_action(
                 cx.listener(|this, _: &ToggleSettings, window, cx| {
@@ -62,35 +72,47 @@ impl Render for Workspace {
             )
             .on_action(cx.listener(|this, _: &UndoApply, _, cx| this.undo(cx)))
             .child(self.render_top_bar(cx))
+            // The file list is a white card; the chat sits on the base itself and ends
+            // where the card does. The footer runs under the card only.
             .child(
                 h_flex()
                     .flex_1()
                     .w_full()
                     .min_h_0()
+                    .pl(px(gap))
+                    .gap(px(gap))
                     .child(
                         v_flex()
                             .flex_1()
                             .min_w_0()
                             .h_full()
-                            .child(self.file_list.clone())
-                            .child(StatusLine {
-                                library: self.library.clone(),
-                                file_list: self.file_list.clone(),
-                                panel: self.panel.clone(),
-                            }),
+                            .bg(color(&tokens().colors.background))
+                            .border_1()
+                            .border_color(cx.theme().border)
+                            .rounded(cx.theme().radius_lg)
+                            .overflow_hidden()
+                            .child(self.file_list.clone()),
                     )
                     .child(
                         div()
                             .w(px(tokens().layout.chat_width))
                             .flex_shrink_0()
-                            .border_l_1()
-                            .border_color(cx.theme().border)
-                            // The chrome's tone, so the Plan card's white surface lifts off it.
-                            .bg(cx.theme().title_bar)
                             .h_full()
-                            .overflow_hidden()
+                            // Not clipped: the message box's focus ring reaches past the bottom.
                             .child(right),
                     ),
+            )
+            .child(
+                h_flex()
+                    .w_full()
+                    .pl(px(gap))
+                    .gap(px(gap))
+                    .child(div().flex_1().min_w_0().child(StatusLine {
+                        library: self.library.clone(),
+                        file_list: self.file_list.clone(),
+                        panel: self.panel.clone(),
+                    }))
+                    .child(div().w(px(tokens().layout.chat_width)).flex_shrink_0()),
             )
     }
 }
@@ -114,53 +136,107 @@ impl Workspace {
 
         // Two parts with the same widths as the columns below, so search ends where the
         // list ends and the packs start where the chat starts.
-        TitleBar::new().h(px(tokens().layout.top_bar_height)).child(
-            h_flex()
-                .size_full()
-                .child(
-                    h_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .pr_3()
-                        .gap_3()
-                        .child(
-                            h_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .gap_2()
-                                .text_lg()
-                                .font_weight(FontWeight(tokens().font.heading_weight))
-                                .child(Icon::new(IconName::Folder).size_5().text_color(muted))
-                                .child(place),
-                        )
-                        .child(
-                            div()
-                                .w(px(tokens().layout.search_width))
-                                .flex_shrink_0()
-                                .child(
-                                    Input::new(&filter)
-                                        .cleanable(true)
-                                        .rounded(cx.theme().radius)
-                                        .gap_1()
-                                        .prefix(
-                                            Icon::new(IconName::Search).small().text_color(muted),
-                                        ),
-                                ),
-                        ),
-                )
-                .child(
-                    h_flex()
-                        .w(px(tokens().layout.chat_width))
-                        .flex_shrink_0()
-                        .h_full()
-                        .px_3()
-                        .border_l_1()
-                        .border_color(cx.theme().border)
-                        .child(buttons),
-                ),
-        )
+        // No fill or line of its own: the bar sits on the background.
+        TitleBar::new()
+            .h(px(tokens().layout.top_bar_height))
+            .bg(gpui_kit::transparent_black())
+            .border_b_0()
+            .child(
+                h_flex()
+                    .size_full()
+                    .gap(px(tokens().layout.panel_gap))
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .gap_3()
+                            .child(
+                                h_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap_2()
+                                    .text_lg()
+                                    .font_weight(FontWeight(tokens().font.heading_weight))
+                                    .child(Icon::new(IconName::Folder).size_5().text_color(muted))
+                                    .child(place),
+                            )
+                            .child(
+                                div()
+                                    .w(px(tokens().layout.search_width))
+                                    .flex_shrink_0()
+                                    .child(
+                                        Input::new(&filter)
+                                            .cleanable(true)
+                                            .rounded(cx.theme().radius)
+                                            .bg(color(&tokens().colors.background))
+                                            .gap_1()
+                                            .prefix(
+                                                Icon::new(IconName::Search)
+                                                    .small()
+                                                    .text_color(muted),
+                                            ),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .w(px(tokens().layout.chat_width))
+                            .flex_shrink_0()
+                            .h_full()
+                            // The chat's padding less the button's own, so the label ends
+                            // where the message box does.
+                            .pl(px(tokens().layout.chat_padding_x))
+                            .pr(px(tokens().layout.chat_padding_x - BUTTON_PADDING))
+                            .child(buttons),
+                    ),
+            )
     }
+}
+
+/// The grain tile's size on screen; the image is twice that, for Retina screens.
+const GRAIN_TILE: f32 = 128.0;
+
+/// The pastel image, the canvas over it (less colour, more canvas) and the grain tiles.
+fn background(window: &Window, cx: &App) -> Vec<gpui_kit::AnyElement> {
+    let appearance = *cx.global::<Appearance>();
+    let mut layers = vec![
+        img(BACKGROUND)
+            .absolute()
+            .inset_0()
+            .size_full()
+            .object_fit(ObjectFit::Cover)
+            .into_any_element(),
+        div()
+            .absolute()
+            .inset_0()
+            .bg(color(&tokens().colors.canvas).opacity(1.0 - appearance.colour))
+            .into_any_element(),
+    ];
+    if appearance.grain > 0.0 {
+        let size = window.viewport_size();
+        let columns = tiles_to_cover(f32::from(size.width), GRAIN_TILE);
+        let rows = tiles_to_cover(f32::from(size.height), GRAIN_TILE);
+        for row in 0..rows {
+            for column in 0..columns {
+                layers.push(
+                    img(GRAIN)
+                        .absolute()
+                        .left(px(column as f32 * GRAIN_TILE))
+                        .top(px(row as f32 * GRAIN_TILE))
+                        .size(px(GRAIN_TILE))
+                        .opacity(appearance.grain)
+                        .into_any_element(),
+                );
+            }
+        }
+    }
+    layers
+}
+
+/// How many tiles of `tile` it takes to cover `length`.
+fn tiles_to_cover(length: f32, tile: f32) -> usize {
+    (length / tile).ceil().max(0.0) as usize
 }
 
 /// The line under the list: progress and Cancel while indexing or classifying, otherwise
@@ -176,8 +252,9 @@ struct StatusLine {
 impl RenderOnce for StatusLine {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let line = h_flex()
+            .w_full()
             .gap_2()
-            .px_4()
+            .px_1()
             .py_1p5()
             .text_sm()
             .text_color(cx.theme().muted_foreground);
@@ -213,7 +290,7 @@ impl RenderOnce for StatusLine {
 
 /// The footer's right side: the session's cost, nothing before the first model call. The
 /// rest of spec §6 (model, fallback, latency) is on hover; a dot says a fallback answered.
-/// Offline (mock or replay) it says "Offline" instead, as nothing is spent.
+/// Offline (mock or replay) it says "offline" instead, as nothing is spent.
 #[derive(IntoElement)]
 struct ModelStatus {
     panel: Entity<AgentPanel>,
@@ -224,10 +301,12 @@ impl RenderOnce for ModelStatus {
         let panel = self.panel.read(cx);
         // Recordings and the mock script cost nothing; a grey word says so instead.
         if let Some(note) = panel.offline_note() {
-            return div()
+            return h_flex()
                 .id("offline")
+                .gap_1()
                 .tooltip(move |window, cx| Tooltip::new(note).build(window, cx))
-                .child("Offline")
+                .child(Icon::new(AssetIcon::CloudOff).size_3p5())
+                .child("offline")
                 .into_any_element();
         }
         let stats = panel.meter_stats();
@@ -310,6 +389,13 @@ mod tests {
         let note = "Classified 51 of 241 new documents. 50 answered by a fallback.";
         assert_eq!(first_sentence(note), "Classified 51 of 241 new documents.");
         assert_eq!(first_sentence("No documents found"), "No documents found");
+    }
+
+    #[test]
+    fn grain_tiles_cover_the_window_with_no_gap() {
+        assert_eq!(tiles_to_cover(0.0, 128.0), 0);
+        assert_eq!(tiles_to_cover(128.0, 128.0), 1);
+        assert_eq!(tiles_to_cover(129.0, 128.0), 2);
     }
 
     #[test]

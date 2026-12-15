@@ -64,8 +64,11 @@ impl Transcript {
                 return None;
             }
             Event::Note(note) => self.release() + note,
-            // A line of its own, so the steps read as a list between the agent's words.
-            Event::Tool(name) => self.release() + &format!("\n\n› *{}*\n\n", tool_label(name)),
+            // A step block of its own (see `tool_step`), drawn apart from the agent's words.
+            Event::Tool(name) => {
+                let (kind, label) = tool_step(name);
+                self.release() + &format!("\n\n> [!{kind}]\n> {label}\n\n")
+            }
             Event::Status(_) | Event::Progress { .. } => return None,
         };
         self.text.push_str(&added);
@@ -111,18 +114,23 @@ fn ready_len(text: &str) -> usize {
         .len()
 }
 
-/// What a tool call reads as in the chat.
-pub fn tool_label(name: &str) -> String {
-    let label = match name {
-        SEARCH_DOCUMENTS => "Searching your documents",
-        READ_DOCUMENT => "Reading a document",
-        CLASSIFY_DOCUMENT => "Classifying a document again",
-        CHECK_PACK => "Checking the pack's rules",
-        PROPOSE_PACK => "Proposing a plan",
-        UNDO_LAST_APPLY => "Proposing an undo",
-        other => return format!("Using `{other}`"),
+/// The kinds of step, each drawn with its own icon (`agent_panel::view::chat_markdown`).
+pub const STEP_KINDS: [&str; 7] = [
+    "search", "read", "classify", "check", "plan", "undo", "tool",
+];
+
+/// A tool call as the chat shows it: its kind of step and what it reads as.
+pub fn tool_step(name: &str) -> (&'static str, String) {
+    let (kind, label) = match name {
+        SEARCH_DOCUMENTS => ("search", "Searching your documents"),
+        READ_DOCUMENT => ("read", "Reading a document"),
+        CLASSIFY_DOCUMENT => ("classify", "Classifying a document again"),
+        CHECK_PACK => ("check", "Checking the pack's rules"),
+        PROPOSE_PACK => ("plan", "Proposing a plan"),
+        UNDO_LAST_APPLY => ("undo", "Proposing an undo"),
+        other => return ("tool", format!("Using `{other}`")),
     };
-    label.to_string()
+    (kind, label.to_string())
 }
 
 /// The exchange as the next question's history. A Plan card is named by its pack, so a
@@ -169,10 +177,23 @@ mod tests {
         transcript.end_reply();
         assert_eq!(
             transcript.text(),
-            "**You:** When does my passport expire?\n\n\n\n› *Searching your documents*\n\n\
+            "**You:** When does my passport expire?\n\n\n\n> [!search]\n> Searching your documents\n\n\
              It expires on Jan 1, 2030.\n\n"
         );
-        assert_eq!(tool_label("delete_all"), "Using `delete_all`");
+        assert_eq!(
+            tool_step("delete_all"),
+            ("tool", "Using `delete_all`".to_string())
+        );
+        for name in [
+            SEARCH_DOCUMENTS,
+            READ_DOCUMENT,
+            CLASSIFY_DOCUMENT,
+            CHECK_PACK,
+            PROPOSE_PACK,
+            UNDO_LAST_APPLY,
+        ] {
+            assert!(STEP_KINDS.contains(&tool_step(name).0), "{name}");
+        }
     }
 
     #[test]

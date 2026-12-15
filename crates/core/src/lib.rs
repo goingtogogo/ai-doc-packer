@@ -1,7 +1,8 @@
-//! All logic for ai-doc-manager lives here: index, extract, classify, packs, rules,
+//! All logic for ai-doc-packer lives here: index, extract, classify, packs, rules,
 //! planner, apply/undo, providers, telemetry. No UI dependencies.
 
 pub mod agent;
+pub mod app_dir;
 pub mod apply;
 pub mod classify;
 pub mod db;

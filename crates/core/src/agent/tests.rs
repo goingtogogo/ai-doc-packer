@@ -773,6 +773,7 @@ fn index_one_passport(db: &IndexDb) -> tempfile::TempDir {
                 fallback_level: 0,
                 model: "m".into(),
                 prompt_version: None,
+                by_hand: false,
             },
         )
         .unwrap();

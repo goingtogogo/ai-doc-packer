@@ -8,8 +8,10 @@ use gpui_kit::{AppContext as _, Context, Entity, Subscription, Window};
 
 use crate::agent_panel::{AgentPanel, PanelEvent};
 use crate::file_list::{FileList, FileListEvent};
-use crate::library::{Library, LibraryEvent};
+use crate::library::{Library, LibraryEvent, NotReady};
+use crate::pipeline::Message;
 use crate::settings_view::{SettingsEvent, SettingsView};
+use crate::theme::Appearance;
 
 mod view;
 
@@ -34,11 +36,16 @@ pub struct Workspace {
 impl Workspace {
     pub fn new(started: Instant, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let library = cx.new(Library::new);
+        let saved = library.read(cx).settings();
+        let appearance = cx
+            .global::<Appearance>()
+            .with_saved(saved.background_colour, saved.background_grain);
+        cx.set_global(appearance);
         let file_list = cx.new(|cx| FileList::new(library.clone(), window, cx));
         let panel = cx.new(|cx| AgentPanel::new(window, cx));
         let settings = cx.new(|cx| SettingsView::new(library.clone(), window, cx));
         let subscriptions = vec![
-            cx.subscribe(&panel, Self::on_panel_event),
+            cx.subscribe_in(&panel, window, Self::on_panel_event),
             cx.subscribe(&library, Self::on_library_event),
             cx.subscribe_in(&file_list, window, Self::on_file_list_event),
             cx.subscribe_in(&settings, window, Self::on_settings_event),
@@ -57,6 +64,8 @@ impl Workspace {
             cx.observe(&file_list, |_, _, cx| cx.notify()),
             cx.observe(&panel, |_, _, cx| cx.notify()),
         ];
+        // With nothing focused the menu bar finds no handler and greys every item out.
+        file_list.update(cx, |list, cx| list.focus(window, cx));
         Self {
             library,
             file_list,
@@ -70,18 +79,20 @@ impl Workspace {
 
     fn on_panel_event(
         &mut self,
-        panel: Entity<AgentPanel>,
+        panel: &Entity<AgentPanel>,
         event: &PanelEvent,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match event {
-            PanelEvent::RunRequested(message) => match self.library.read(cx).run_settings() {
-                Ok(settings) => {
-                    let message = message.clone();
-                    panel.update(cx, |panel, cx| panel.start(message, settings, cx));
-                }
-                Err(message) => panel.update(cx, |panel, cx| panel.show_message(&message, cx)),
-            },
+            PanelEvent::RunRequested(message) => {
+                self.request_run(panel, message.clone(), window, cx)
+            }
+            PanelEvent::OwnerNamed(name) => {
+                let name = name.clone();
+                self.library
+                    .update(cx, |library, cx| library.save_owner(name, cx));
+            }
             // The run classified files: show their types in the list.
             PanelEvent::RunFinished => self.library.update(cx, |library, cx| library.load_rows(cx)),
             PanelEvent::NoticeAcknowledged => self
@@ -95,6 +106,26 @@ impl Workspace {
             PanelEvent::UndoRequested(operation) => {
                 self.request_file_op(FileOp::Undo(*operation), cx)
             }
+        }
+    }
+
+    /// Starts `message` if the settings allow it; otherwise the chat says what is missing.
+    fn request_run(
+        &mut self,
+        panel: &Entity<AgentPanel>,
+        message: Message,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.library.read(cx).run_settings() {
+            Ok(settings) => {
+                panel.update(cx, |panel, cx| panel.start(message, settings, window, cx))
+            }
+            Err(NotReady::Wait(text)) => panel.update(cx, |panel, cx| panel.show_notice(&text, cx)),
+            Err(NotReady::Broken(text)) => {
+                panel.update(cx, |panel, cx| panel.show_message(&text, cx))
+            }
+            Err(NotReady::NeedsOwner) => panel.update(cx, |panel, cx| panel.ask_owner(message, cx)),
         }
     }
 
@@ -232,6 +263,9 @@ impl Workspace {
             self.close_settings(window, cx);
         } else {
             self.settings_open = true;
+            // The name may have been saved from the chat since Settings was made.
+            self.settings
+                .update(cx, |settings, cx| settings.reload_owner(window, cx));
             cx.notify();
         }
     }

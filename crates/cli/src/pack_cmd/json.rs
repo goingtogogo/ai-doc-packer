@@ -1,7 +1,7 @@
 //! The `aidm pack` JSON and text output. Field names are spelled out here, not taken from
 //! core, so a rename in core can't silently change the contract.
 
-use std::path::Path;
+use crate::file_name;
 
 use aidm_core::packs::Requirement;
 use aidm_core::picker::{Offered, Picked, Rejected, check_name};
@@ -171,11 +171,4 @@ pub(super) fn print_summary(output: &JsonOutput) {
         "{} ok, {} problem, {} missing.",
         output.stats.ok, output.stats.problem, output.stats.missing
     );
-}
-
-pub(super) fn file_name(path: &str) -> &str {
-    Path::new(path)
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or(path)
 }

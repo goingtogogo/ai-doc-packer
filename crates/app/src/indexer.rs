@@ -294,6 +294,7 @@ mod tests {
             fallback_level: 3,
             model: "heuristic".into(),
             prompt_version: None,
+            by_hand: false,
         };
         db.store_classification(&hash, &classification).unwrap();
 

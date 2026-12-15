@@ -1,8 +1,13 @@
 //! Drawing the file list: the column header and one [`FileLine`] per line.
 
+use std::path::Path;
+use std::rc::Rc;
+
+use aidm_core::types::DocType;
+
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::list::ListItem;
-use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu};
+use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
@@ -13,18 +18,22 @@ use gpui_kit::{
 
 use crate::file_kind::FileKind;
 use crate::file_list::FileList;
+use crate::file_list::FileListEvent;
 use crate::file_list::edit::DraggedFiles;
+use crate::file_list::type_menu::{TagPick, TagTrigger, type_menu};
 use crate::keymap::{
-    AddToChat, CancelRename, CloseFolder, ClosePreview, CloseSettings, CopyFiles, CopyPath,
-    CutFiles, FocusFilter, GrowDown, GrowUp, LIST_CONTEXT, OpenFolder, PasteFiles, Preview,
-    RENAMING_CONTEXT, RenameFile, RevealInFinder, SelectAll, SelectNext, SelectPrev, ShowPreview,
+    AddFolder, AddToChat, CancelRename, CloseFolder, ClosePreview, CloseSettings, CopyFiles,
+    CopyPath, CutFiles, FocusFilter, GrowDown, GrowUp, LIST_CONTEXT, OpenFolder, PasteFiles,
+    Preview, RENAMING_CONTEXT, RenameFile, RevealInFinder, SelectAll, SelectNext, SelectPrev,
+    ShowPreview,
 };
 use crate::quick_look::{RowClick, on_row_click};
 use crate::rows::{Confidence, TagGroup, UNCLASSIFIED};
 use crate::theme::color;
 use crate::theme::tokens;
 use crate::tree::{Guides, LineKind};
-use crate::ui::ClickHandler;
+use crate::ui::{ClickHandler, dark_button, hint};
+use crate::user_actions::FileAction;
 use gpui_kit::assets::IconName as AssetIcon;
 
 /// What a line does when files are dropped on it.
@@ -36,12 +45,12 @@ impl Render for FileList {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let empty = self.rows.is_empty() && !self.library.read(cx).is_indexing();
         let body = if empty {
-            div()
-                .flex_1()
-                .p_4()
-                .text_color(cx.theme().muted_foreground)
-                .child("No documents yet. Press ⌘O to add a folder.")
-                .into_any_element()
+            let folders = self.library.read(cx).settings().folders.len();
+            if folders == 0 {
+                first_run(cx).into_any_element()
+            } else {
+                empty_card(&NOTHING_FOUND, cx).into_any_element()
+            }
         } else {
             self.render_list(cx).into_any_element()
         };
@@ -104,8 +113,9 @@ impl FileList {
         .track_scroll(&self.scroll)
         .flex_1()
         .w_full()
-        // A small inset, so the rounded highlight of a selected line doesn't touch the edges.
-        .px_1()
+        // An inset, so the rounded highlight of a selected line keeps clear of the card's edges.
+        .px(px(tokens().layout.card_padding_x))
+        .py(px(tokens().layout.card_padding_y))
     }
 
     fn render_line(&self, ix: usize, cx: &mut Context<Self>) -> FileLine {
@@ -123,6 +133,20 @@ impl FileList {
                     .as_ref()
                     .filter(|renaming| renaming.path == row.path)
                     .map(|renaming| renaming.input.clone());
+                let pick = row.type_id.map(|current| {
+                    let file = row.path.clone();
+                    let on_pick = cx.listener(move |_, doc_type: &DocType, _, cx| {
+                        cx.emit(FileListEvent::Act(FileAction::SetType {
+                            file: file.clone(),
+                            doc_type: *doc_type,
+                        }));
+                    });
+                    TagPick {
+                        file: row.path.clone(),
+                        current,
+                        on_pick: Rc::new(on_pick),
+                    }
+                });
                 LineContent::File {
                     name: row.name.clone().into(),
                     editor,
@@ -132,6 +156,7 @@ impl FileList {
                     modified: row.modified.clone().into(),
                     size: row.size.clone().into(),
                     dot: dot_color(row.confidence, cx),
+                    pick,
                 }
             }
         };
@@ -184,29 +209,277 @@ impl FileList {
 fn dot_color(confidence: Confidence, cx: &App) -> Option<Hsla> {
     match confidence {
         Confidence::Low => Some(cx.theme().warning),
-        Confidence::High | Confidence::Medium | Confidence::Unclassified => None,
+        Confidence::High | Confidence::Medium | Confidence::ByHand | Confidence::Unclassified => {
+            None
+        }
     }
 }
 
-/// The icon and its colour for a kind of file, like Finder's: red PDFs, green
-/// spreadsheets. Anything else keeps the plain grey file.
-fn file_icon(kind: FileKind, grey: Hsla) -> (AssetIcon, Hsla) {
-    let colors = &tokens().colors;
-    match kind {
-        FileKind::Pdf => (AssetIcon::FileText, color(&colors.icon_pdf)),
-        FileKind::Image => (AssetIcon::FileImage, color(&colors.icon_image)),
-        FileKind::Spreadsheet => (AssetIcon::FileSpreadsheet, color(&colors.icon_spreadsheet)),
-        FileKind::Document => (AssetIcon::FileText, color(&colors.icon_document)),
-        FileKind::Archive => (AssetIcon::FileArchive, color(&colors.icon_archive)),
-        FileKind::Other => (AssetIcon::File, grey),
-    }
+/// What the empty file card says, in its middle, over an Add folder button.
+struct EmptyText {
+    title: &'static str,
+    text: &'static str,
 }
 
-/// Column headers over the list. The side padding is `ListItem`'s plus the list's inset,
+/// No folder yet: what the app does, and one button to start.
+const FIRST_RUN: EmptyText = EmptyText {
+    title: "Start with a folder",
+    text: "Choose the folder where you keep your documents. We'll recognise and tag each \
+           file, so you can ask about them or put together the pack you need.",
+};
+
+/// Folders are added but hold nothing the app reads.
+const NOTHING_FOUND: EmptyText = EmptyText {
+    title: "No documents found",
+    text: "Your folders have no PDFs or photos yet. Add another folder, or put your \
+           documents into one you've added.",
+};
+
+fn empty_card(words: &EmptyText, cx: &App) -> impl IntoElement {
+    v_flex()
+        .flex_1()
+        .items_center()
+        .justify_center()
+        .p_8()
+        .child(empty_message(words, cx))
+}
+
+/// The icon, the words and the Add folder button, stacked and centred.
+fn empty_message(words: &EmptyText, cx: &App) -> Div {
+    v_flex()
+        .items_center()
+        .gap_3()
+        .child(
+            Icon::new(AssetIcon::FolderSearch)
+                .size_10()
+                .text_color(color(&tokens().colors.accent)),
+        )
+        // Title and text close together, as one block, set a little apart from the icon.
+        .child(
+            v_flex()
+                .mt_2()
+                .items_center()
+                .gap_1()
+                .child(
+                    div()
+                        .text_lg()
+                        .font_weight(FontWeight(tokens().font.heading_weight))
+                        .child(words.title),
+                )
+                .child(
+                    div()
+                        .max_w_96()
+                        .text_center()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(words.text),
+                ),
+        )
+        // The button and its shortcut together: they are the same action.
+        .child(
+            v_flex()
+                .mt_2()
+                .items_center()
+                .gap_1()
+                .child(
+                    dark_button("add-folder", cx)
+                        .icon(AssetIcon::FolderPlus)
+                        .label("Add folder")
+                        .on_click(|_, window, cx| window.dispatch_action(Box::new(AddFolder), cx)),
+                )
+                .child(hint("or press ⌘O", cx)),
+        )
+}
+
+/// No folder yet: a faded preview of what the list will look like, with a white card on
+/// top that says what the app does and holds the Add folder button.
+fn first_run(cx: &App) -> impl IntoElement {
+    let layout = &tokens().layout;
+    let mut ghost = v_flex()
+        .absolute()
+        .inset_0()
+        .overflow_hidden()
+        .px(px(layout.card_padding_x))
+        .py(px(layout.card_padding_y))
+        .opacity(0.45)
+        .child(div().px_3().child(ghost_folder()));
+    let last = GHOST_FILES.len() - 1;
+    for (ix, file) in GHOST_FILES.iter().enumerate() {
+        ghost = ghost.child(div().px_3().child(ghost_file(file, ix == last, cx)));
+    }
+    let card = empty_message(&FIRST_RUN, cx)
+        .max_w(px(480.0))
+        .p_12()
+        .bg(color(&tokens().colors.background))
+        .border_1()
+        .border_color(cx.theme().border)
+        .rounded(px(16.0))
+        .shadow_lg();
+    div().flex_1().relative().child(ghost).child(
+        v_flex()
+            .absolute()
+            .inset_0()
+            .items_center()
+            .justify_center()
+            .p_8()
+            .child(card),
+    )
+}
+
+/// A made-up file for the first-run preview: name, type, group, date, size.
+type GhostFile = (
+    &'static str,
+    &'static str,
+    TagGroup,
+    &'static str,
+    &'static str,
+);
+
+const GHOST_FILES: [GhostFile; 12] = [
+    (
+        "passport.pdf",
+        "passport",
+        TagGroup::Identity,
+        "Mar 4, 2026",
+        "1.2 MB",
+    ),
+    (
+        "driving-licence.jpg",
+        "driving licence",
+        TagGroup::Identity,
+        "Jan 18, 2026",
+        "840 KB",
+    ),
+    (
+        "payslip-2026-09.pdf",
+        "payslip",
+        TagGroup::Money,
+        "Sep 30, 2026",
+        "96 KB",
+    ),
+    (
+        "payslip-2026-10.pdf",
+        "payslip",
+        TagGroup::Money,
+        "Oct 31, 2026",
+        "97 KB",
+    ),
+    (
+        "payslip-2026-11.pdf",
+        "payslip",
+        TagGroup::Money,
+        "Nov 30, 2026",
+        "95 KB",
+    ),
+    (
+        "bank-statement-nov.pdf",
+        "bank statement",
+        TagGroup::Money,
+        "Dec 2, 2026",
+        "310 KB",
+    ),
+    (
+        "p60-2025-26.pdf",
+        "p60",
+        TagGroup::Money,
+        "May 20, 2026",
+        "64 KB",
+    ),
+    (
+        "employment-letter.pdf",
+        "employment letter",
+        TagGroup::Money,
+        "Aug 12, 2026",
+        "120 KB",
+    ),
+    (
+        "tenancy-agreement.pdf",
+        "tenancy agreement",
+        TagGroup::Home,
+        "Jun 1, 2026",
+        "2.4 MB",
+    ),
+    (
+        "council-tax-2026.pdf",
+        "council tax bill",
+        TagGroup::Home,
+        "Apr 3, 2026",
+        "180 KB",
+    ),
+    (
+        "utility-bill-photo.jpg",
+        "utility bill",
+        TagGroup::Home,
+        "Nov 14, 2026",
+        "1.9 MB",
+    ),
+    (
+        "receipt-laptop.jpg",
+        "receipt",
+        TagGroup::Receipt,
+        "Feb 9, 2026",
+        "650 KB",
+    ),
+];
+
+fn ghost_folder() -> Div {
+    row_line().child(
+        name_cell(px(0.0))
+            .child(
+                Icon::new(IconName::FolderOpen)
+                    .size_4()
+                    .flex_shrink_0()
+                    .text_color(color(&tokens().colors.icon)),
+            )
+            .child(div().ml_2().child("Documents")),
+    )
+}
+
+fn ghost_file(file: &GhostFile, last: bool, cx: &App) -> Div {
+    let (name, doc_type, group, modified, size) = *file;
+    let layout = &tokens().layout;
+    let muted = cx.theme().muted_foreground;
+    let guides = Guides {
+        through: Vec::new(),
+        last,
+    };
+    row_line()
+        .child(
+            name_cell(px(layout.indent))
+                .children(guide_lines(&guides, 1))
+                .child(
+                    Icon::new(FileKind::of(Path::new(name)).icon())
+                        .size_4()
+                        .flex_shrink_0()
+                        .text_color(color(&tokens().colors.icon)),
+                )
+                .child(div().ml_2().min_w_0().truncate().child(name)),
+        )
+        .child(
+            h_flex()
+                .w(px(layout.type_width))
+                .flex_shrink_0()
+                .child(type_tag(doc_type.into(), group, None, None, cx)),
+        )
+        .child(
+            column(px(layout.date_width))
+                .text_sm()
+                .text_color(muted)
+                .child(modified),
+        )
+        .child(
+            column(px(layout.size_width))
+                .text_right()
+                .text_sm()
+                .text_color(muted)
+                .child(size),
+        )
+}
+
+/// Column headers over the list. The side padding is `ListItem`'s (12 px) plus the card's,
 /// so the columns line up with each [`FileLine`].
 fn header(cx: &App) -> impl IntoElement {
     div()
-        .px_4()
+        .px(px(12.0 + tokens().layout.card_padding_x))
         .py_2()
         .border_b_1()
         .border_color(cx.theme().border)
@@ -241,10 +514,12 @@ enum LineContent {
         modified: SharedString,
         size: SharedString,
         dot: Option<Hsla>,
+        /// Opens the type menu from the tag; `None` while the file has no type yet.
+        pick: Option<TagPick>,
     },
 }
 
-/// One line of the list: a folder with its chevron, or a file with its columns.
+/// One line of the list: a folder, or a file with its columns.
 #[derive(IntoElement)]
 struct FileLine {
     ix: usize,
@@ -263,24 +538,13 @@ impl RenderOnce for FileLine {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
         let icon_grey = color(&tokens().colors.icon);
-        let is_file = matches!(self.content, LineContent::File { .. });
         let name_cell = name_cell(px(tokens().layout.indent) * self.depth as f32)
-            .children(guide_lines(&self.guides, self.depth, is_file, cx));
+            .children(guide_lines(&self.guides, self.depth));
         let cells = match self.content {
             LineContent::Folder { name, open } => {
-                let chevron = if open {
-                    IconName::ChevronDown
-                } else {
-                    IconName::ChevronRight
-                };
-                columns_line().child(
+                // No chevron: the open or closed folder says which it is.
+                row_line().child(
                     name_cell
-                        .child(
-                            Icon::new(chevron)
-                                .size_4()
-                                .flex_shrink_0()
-                                .text_color(icon_grey),
-                        )
                         .child(
                             Icon::new(if open {
                                 IconName::FolderOpen
@@ -289,7 +553,6 @@ impl RenderOnce for FileLine {
                             })
                             .size_4()
                             .flex_shrink_0()
-                            .ml_1()
                             .text_color(icon_grey),
                         )
                         .child(line_name(self.ix, name)),
@@ -304,19 +567,16 @@ impl RenderOnce for FileLine {
                 modified,
                 size,
                 dot,
-            } => columns_line()
+                pick,
+            } => row_line()
                 .child(
                     name_cell
-                        // A chevron's width of space, so file icons sit under folder icons.
-                        .child(div().size_4().flex_shrink_0())
-                        .child({
-                            let (icon, color) = file_icon(kind, icon_grey);
-                            Icon::new(icon)
+                        .child(
+                            Icon::new(kind.icon())
                                 .size_4()
                                 .flex_shrink_0()
-                                .ml_1()
-                                .text_color(color)
-                        })
+                                .text_color(icon_grey),
+                        )
                         .child(match editor {
                             // The list's text size and full line height, so the name keeps its size
                             // on Enter. `ml_1` plus the box's padding lines the text up with names.
@@ -342,7 +602,7 @@ impl RenderOnce for FileLine {
                     h_flex()
                         .w(px(tokens().layout.type_width))
                         .flex_shrink_0()
-                        .child(type_tag(doc_type, dot, tag_colors(tag_group), cx)),
+                        .child(type_tag(doc_type, tag_group, dot, pick, cx)),
                 )
                 .child(
                     column(px(tokens().layout.date_width))
@@ -360,8 +620,10 @@ impl RenderOnce for FileLine {
         };
         // A ListItem only takes its content's width unless told otherwise; rows must span the header.
         let on_drop = self.on_drop;
+        // The row's padding is in `row_line`, so guide lines can run its full height.
         let mut item = ListItem::new(self.ix)
             .w_full()
+            .py_0()
             .rounded(cx.theme().radius)
             .selected(self.selected)
             .on_click(self.on_click)
@@ -376,40 +638,31 @@ impl RenderOnce for FileLine {
     }
 }
 
-/// A tag's fill, border and text colours.
-struct TagColors {
-    fill: Hsla,
-    border: Hsla,
-    text: Hsla,
-}
-
-fn tag_colors(group: TagGroup) -> TagColors {
+/// The tiny icon that says which group a tag is in, in that group's colour.
+fn group_icon(group: TagGroup) -> Icon {
     let c = &tokens().colors;
-    let (fill, border, text) = match group {
-        TagGroup::Identity => (
-            &c.tag_identity_fill,
-            &c.tag_identity_border,
-            &c.tag_identity_text,
-        ),
-        TagGroup::Money => (&c.tag_money_fill, &c.tag_money_border, &c.tag_money_text),
-        TagGroup::Home => (&c.tag_home_fill, &c.tag_home_border, &c.tag_home_text),
-        TagGroup::Receipt => (
-            &c.tag_receipt_fill,
-            &c.tag_receipt_border,
-            &c.tag_receipt_text,
-        ),
-        TagGroup::Other => (&c.tag_other_fill, &c.tag_other_border, &c.tag_other_text),
+    let (icon, hex) = match group {
+        TagGroup::Identity => (AssetIcon::IdCard, &c.tag_icon_identity),
+        TagGroup::Money => (AssetIcon::Banknote, &c.tag_icon_money),
+        TagGroup::Home => (AssetIcon::House, &c.tag_icon_home),
+        TagGroup::Receipt => (AssetIcon::Receipt, &c.tag_icon_receipt),
+        TagGroup::Other => (AssetIcon::Tag, &c.tag_icon_other),
     };
-    TagColors {
-        fill: color(fill),
-        border: color(border),
-        text: color(text),
-    }
+    Icon::new(icon)
+        .size(px(tokens().layout.tag_icon_size))
+        .flex_shrink_0()
+        .text_color(color(hex))
 }
 
-/// The detected type as a small coloured label (its group's colours), with a dot after it
-/// when the classifier was unsure. An unclassified file shows a plain dash.
-fn type_tag(doc_type: SharedString, dot: Option<Hsla>, colors: TagColors, cx: &App) -> AnyElement {
+/// The type as a quiet grey pill (group icon, name, a dot when unsure), or a dash when
+/// unclassified. With `pick`, a click lists the types to choose from.
+fn type_tag(
+    doc_type: SharedString,
+    group: TagGroup,
+    unsure: Option<Hsla>,
+    pick: Option<TagPick>,
+    cx: &App,
+) -> AnyElement {
     let theme = cx.theme();
     if doc_type.as_ref() == UNCLASSIFIED {
         return div()
@@ -417,33 +670,38 @@ fn type_tag(doc_type: SharedString, dot: Option<Hsla>, colors: TagColors, cx: &A
             .child(doc_type)
             .into_any_element();
     }
-    h_flex()
+    let c = &tokens().colors;
+    let dot = |color: Hsla| div().size_1p5().flex_shrink_0().rounded_full().bg(color);
+    let pill = h_flex()
         .min_w_0()
         .gap_1p5()
         .px_2()
         .rounded(theme.radius)
         .border_1()
-        .border_color(colors.border)
-        .bg(colors.fill)
+        .border_color(color(&c.tag_border))
+        .bg(color(&c.tag_fill))
         .text_sm()
-        .font_weight(FontWeight(tokens().font.heading_weight))
-        .text_color(colors.text)
+        .text_color(color(&c.tag_text))
+        .child(group_icon(group))
         .child(div().min_w_0().truncate().child(doc_type))
-        .children(dot.map(|color| div().size_1p5().flex_shrink_0().rounded_full().bg(color)))
-        .into_any_element()
+        .children(unsure.map(dot));
+    match pick {
+        Some(pick) => TagTrigger::new(pill.id(pick.element_id()))
+            .dropdown_menu(move |menu, _, _| type_menu(menu, &pick))
+            .into_any_element(),
+        None => pill.into_any_element(),
+    }
 }
 
-/// Thin lines from a folder down to its children, turning into each child with a rounded
-/// corner. They sit under the parent's chevron and stop where the child's icon starts.
-fn guide_lines(guides: &Guides, depth: usize, is_file: bool, cx: &App) -> Vec<Div> {
+/// Thin lines from a folder down to its children, as in the owner's reference: each runs
+/// down from the folder's icon and turns into a child with a rounded corner.
+fn guide_lines(guides: &Guides, depth: usize) -> Vec<Div> {
     if depth == 0 {
         return Vec::new();
     }
     let layout = &tokens().layout;
     let line = color(&tokens().colors.tree_line);
-    // The chevron is one rem wide; a level's line runs down its middle.
-    let chevron = tokens().font.base;
-    let column_x = |level: usize| layout.indent * level as f32 + chevron / 2.0;
+    let column_x = |level: usize| layout.indent * level as f32 + layout.tree_line_x;
     let vertical = |x: f32| {
         div()
             .absolute()
@@ -464,19 +722,18 @@ fn guide_lines(guides: &Guides, depth: usize, is_file: bool, cx: &App) -> Vec<Di
     if !guides.last {
         out.push(vertical(own));
     }
-    // A file has an empty chevron-wide space before its icon; the turn crosses it.
-    let child_x = layout.indent * depth as f32 + if is_file { chevron } else { 0.0 };
+    let child_icon = layout.indent * depth as f32;
     out.push(
         div()
             .absolute()
             .top_0()
             .left(px(own))
-            .h(px(layout.line_height / 2.0 + 0.5))
-            .w(px((child_x - own - 2.0).max(4.0)))
+            .h(px(layout.row_height / 2.0 + 0.5))
+            .w(px(child_icon - layout.tree_turn_gap - own))
             .border_l_1()
             .border_b_1()
             .border_color(line)
-            .rounded_bl(cx.theme().radius),
+            .rounded_bl(px(layout.tree_turn_radius)),
     );
     out
 }
@@ -495,7 +752,15 @@ fn line_name(ix: usize, name: SharedString) -> impl IntoElement {
 
 /// A list or header line: full width and one fixed height, cells side by side.
 fn columns_line() -> Div {
-    h_flex().w_full().h(px(tokens().layout.line_height)).gap_2()
+    h_flex()
+        .w_full()
+        .h(px(tokens().layout.line_height))
+        .gap(px(tokens().layout.column_gap))
+}
+
+/// A file-list row's line: as tall as the whole row.
+fn row_line() -> Div {
+    columns_line().h(px(tokens().layout.row_height))
 }
 
 /// The name cell takes the width the columns leave. The indent never shrinks, so a long
@@ -513,4 +778,16 @@ fn name_cell(indent: Pixels) -> Div {
 /// A fixed-width column cell: one line, cut with an ellipsis when it doesn't fit.
 fn column(width: Pixels) -> Div {
     div().w(width).flex_shrink_0().truncate()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_preview_file_gets_a_real_file_icon() {
+        for (name, ..) in GHOST_FILES {
+            assert_ne!(FileKind::of(Path::new(name)), FileKind::Other, "{name}");
+        }
+    }
 }

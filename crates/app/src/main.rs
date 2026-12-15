@@ -11,6 +11,7 @@ mod backend;
 mod chat;
 mod classify_step;
 mod consent;
+mod dock_icon;
 mod file_kind;
 mod file_list;
 mod finder;
@@ -39,6 +40,9 @@ use gpui_kit::{App, AppContext as _, TaskExt as _};
 
 use workspace::Workspace;
 
+/// The name the menu bar and Settings show. The data folder is `aidm_core::app_dir::APP_DIR_NAME`.
+pub const APP_NAME: &str = "doc packer";
+
 fn main() {
     let started = Instant::now();
 
@@ -48,6 +52,7 @@ fn main() {
             // Must run before any gpui-component element is used.
             gpui_kit::init(cx);
             theme::apply(cx);
+            dock_icon::set();
             keymap::bind_keys(cx);
             cx.on_action(|_: &keymap::Quit, cx| cx.quit());
             cx.set_menus(keymap::menus());
@@ -56,16 +61,25 @@ fn main() {
             cx.on_window_closed(|cx, _| cx.quit()).detach();
 
             // The app draws its own title bar, so search and packs share a row with the traffic lights.
-            gpui_kit::open_window(window_options(), cx, move |window, cx| {
+            gpui_kit::open_window(window_options(cx), cx, move |window, cx| {
                 cx.new(|cx| Workspace::new(started, window, cx))
             })
             .detach_and_log_err(cx);
         });
 }
 
-/// gpui-kit's title bar options, with the traffic lights centred in our taller top bar.
-fn window_options() -> gpui_kit::WindowOptions {
+/// gpui-kit's title bar options, with the traffic lights centred in our taller top bar,
+/// and the window opening centred at the tokens' size.
+fn window_options(cx: &App) -> gpui_kit::WindowOptions {
     let mut options = TitleBar::window_options();
+    let layout = &theme::tokens().layout;
+    let size = gpui_kit::size(
+        gpui_kit::px(layout.window_width),
+        gpui_kit::px(layout.window_height),
+    );
+    options.window_bounds = Some(gpui_kit::WindowBounds::Windowed(
+        gpui_kit::Bounds::centered(None, size, cx),
+    ));
     if let Some(titlebar) = options.titlebar.as_mut() {
         // macOS's traffic lights are about 16 px tall.
         let top = (theme::tokens().layout.top_bar_height - 16.0) / 2.0;

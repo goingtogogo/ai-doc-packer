@@ -147,3 +147,28 @@ fn migrating_a_version_6_database_keeps_the_operations_log_and_adds_plans() {
     assert_eq!(db.operation_files(1).unwrap(), Some(Vec::new()));
     assert_eq!(db.saved_plan(1).unwrap(), None);
 }
+
+#[test]
+fn migrating_a_version_8_database_keeps_classifications_and_adds_user_types() {
+    let (_db_dir, db_path) = temp_db();
+    let conn = Connection::open(&db_path).unwrap();
+    for sql in &MIGRATIONS[..8] {
+        conn.execute_batch(sql).unwrap();
+    }
+    conn.pragma_update(None, "user_version", 8).unwrap();
+    conn.execute(
+        "INSERT INTO classifications (hash, doc_type, confidence, fallback_level, model,
+                created_at) VALUES ('h', 'passport', 0.9, 0, 'm', 0)",
+        [],
+    )
+    .unwrap();
+    drop(conn);
+
+    let db = IndexDb::open(&db_path).unwrap();
+
+    assert_eq!(user_version(&db), MIGRATIONS.len() as i64);
+    let read = db.classification("h").unwrap().unwrap();
+    assert_eq!(read.fields.doc_type, DocType::Passport);
+    assert!(!read.by_hand);
+    assert_eq!(db.user_type("h").unwrap(), None);
+}

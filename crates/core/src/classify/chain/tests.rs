@@ -116,6 +116,22 @@ fn expected_good() -> DocumentFields {
 }
 
 #[test]
+fn a_type_set_by_hand_wins_over_a_new_model_answer() {
+    let setup = Setup::new();
+    setup.db.set_user_type("h1", DocType::Payslip).unwrap();
+    let provider = MockProvider::new(vec![ok(GOOD)]);
+
+    let result = setup.run(&provider).unwrap();
+
+    // The model still said p60 and was asked: only the type is the user's.
+    assert_eq!(provider.requests().len(), 1);
+    assert_eq!(result.fields.doc_type, DocType::Payslip);
+    assert!(result.by_hand);
+    assert_eq!(result.fields.issuer.as_deref(), Some("Example Ltd"));
+    assert_eq!(setup.db.classification("h1").unwrap(), Some(result));
+}
+
+#[test]
 fn level_0_the_primary_answers_with_the_prompt_file_and_schema() {
     let setup = Setup::new();
     let provider = MockProvider::new(vec![ok(GOOD)]);

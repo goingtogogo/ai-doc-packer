@@ -1,6 +1,6 @@
 ---
 name: pr-description
-description: Write a short, plain pull request body (about 120 words) for ai-doc-manager. Use when opening a PR, rewriting a PR body, or replying to review with a fix.
+description: Write a short, plain pull request body (about 120 words) for ai-doc-packer. Use when opening a PR, rewriting a PR body, or replying to review with a fix.
 ---
 
 # PR description
