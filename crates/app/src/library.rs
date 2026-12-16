@@ -9,6 +9,7 @@ use std::time::Duration;
 use gpui_kit::{AppContext as _, Context, EventEmitter, PathPromptOptions, Task};
 
 use crate::agent_panel::RunSettings;
+use crate::backend::key_problem_text;
 use crate::folders::{AddedFolder, added_message, plan_add, without};
 use crate::indexer::{
     ClassifyOutcome, ClassifyRun, IndexJob, IndexOutcome, canonical_folders, read_rows,
@@ -77,6 +78,8 @@ pub struct Library {
     job: Option<Arc<IndexJob>>,
     /// The last thing worth telling the user (an error, "cancelled", how many files).
     status: String,
+    /// The hover text when `status` is a short form, such as the Keychain's full error.
+    status_detail: Option<String>,
     /// Tags each list read, so a slow start-up read cannot replace a newer list.
     generation: ListGeneration,
     /// The user's moves, renames and copies this session, newest last, for ⌘Z.
@@ -120,6 +123,7 @@ impl Library {
             rows: Rc::from(Vec::new()),
             job: None,
             status,
+            status_detail: None,
             generation: ListGeneration::default(),
             actions: Vec::new(),
             acting: false,
@@ -146,6 +150,10 @@ impl Library {
 
     pub fn status(&self) -> &str {
         &self.status
+    }
+
+    pub fn status_detail(&self) -> Option<&str> {
+        self.status_detail.as_deref()
     }
 
     pub fn job(&self) -> Option<&IndexJob> {
@@ -255,8 +263,14 @@ impl Library {
     }
 
     pub fn set_status(&mut self, text: &str, cx: &mut Context<Self>) {
-        self.status = text.to_string();
+        self.replace_status(text.to_string());
         cx.notify();
+    }
+
+    /// A new status drops the old one's hover text.
+    fn replace_status(&mut self, text: String) {
+        self.status = text;
+        self.status_detail = None;
     }
 
     /// Reads the list from the index database on a background thread, so start-up does
@@ -402,7 +416,7 @@ impl Library {
                 if unreadable > 0 {
                     messages.push(format!("{unreadable} paths could not be read"));
                 }
-                self.status = messages.join(" · ");
+                self.replace_status(messages.join(" · "));
                 // Before `set_rows`: the file list builds its tree from these folders.
                 self.settings.folders = folders;
                 // ⌘Z must never reach into a folder that was just taken off the list.
@@ -414,9 +428,9 @@ impl Library {
                 cx.emit(LibraryEvent::Indexed);
             }
             Ok(IndexOutcome::Cancelled) => {
-                self.status = "Indexing cancelled; nothing changed.".to_string();
+                self.replace_status("Indexing cancelled; nothing changed.".to_string());
             }
-            Err(err) => self.status = format!("{err:#}"),
+            Err(err) => self.replace_status(format!("{err:#}")),
         }
         cx.notify();
     }
@@ -457,7 +471,11 @@ impl Library {
             Ok(ClassifyOutcome::Finished { rows, note }) => (rows, note),
             Ok(ClassifyOutcome::Stopped { rows, left }) => (rows, Some(stopped_message(left))),
             Err(err) => {
-                self.add_status(&format!("Not classified: {err:#}"), cx);
+                let (text, detail) = classify_error_status(&err);
+                self.add_status(&text, cx);
+                if detail.is_some() {
+                    self.status_detail = detail;
+                }
                 return;
             }
         };
@@ -493,7 +511,7 @@ impl Library {
     fn set_owner(&mut self, name: String) {
         self.settings.owner_name = name;
         if self.save_settings() {
-            self.status = "Settings saved.".to_string();
+            self.replace_status("Settings saved.".to_string());
         }
     }
 
@@ -520,7 +538,7 @@ impl Library {
         match self.settings.save(&paths.settings) {
             Ok(()) => true,
             Err(err) => {
-                self.status = format!("{err:#}");
+                self.replace_status(format!("{err:#}"));
                 false
             }
         }
@@ -591,9 +609,20 @@ fn stopped_message(left: usize) -> String {
     )
 }
 
+/// The footer text for a failed classify run, and its hover text. A key problem gets a
+/// short plain line; the Keychain's raw error only shows on hover.
+fn classify_error_status(err: &anyhow::Error) -> (String, Option<String>) {
+    let full = format!("Not classified: {err:#}");
+    match key_problem_text(err) {
+        Some(short) => (short.to_string(), Some(full)),
+        None => (full, None),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aidm_core::provider::KeyError;
 
     fn library(settings: Settings) -> Library {
         Library {
@@ -607,6 +636,7 @@ mod tests {
             rows: Rc::from(Vec::new()),
             job: None,
             status: String::new(),
+            status_detail: None,
             generation: ListGeneration::default(),
             actions: Vec::new(),
             acting: false,
@@ -638,6 +668,41 @@ mod tests {
         keep_steps_inside(&mut steps, &[PathBuf::from("/docs")]);
         let left: Vec<i64> = steps.iter().map(|step| step.operation_id).collect();
         assert_eq!(left, vec![2]);
+    }
+
+    #[test]
+    fn key_problems_show_plain_words_not_the_raw_error() {
+        let err = anyhow::Error::new(KeyError::Keychain {
+            code: -25293,
+            message: "The user name or passphrase you entered is not correct.".into(),
+        })
+        .context("reading the API key");
+        let (text, detail) = classify_error_status(&err);
+        assert_eq!(text, "Couldn't read the API key; check it in Settings");
+        assert!(detail.unwrap().contains("-25293"));
+
+        let denied = anyhow::Error::new(KeyError::AccessDenied).context("reading the API key");
+        let (text, _) = classify_error_status(&denied);
+        assert!(
+            text.starts_with("macOS didn't allow access to the key"),
+            "{text}"
+        );
+        assert!(!text.contains(". "), "the footer would cut it: {text}");
+    }
+
+    #[test]
+    fn other_classify_errors_show_whole() {
+        let (text, detail) = classify_error_status(&anyhow::anyhow!("disk full"));
+        assert_eq!(text, "Not classified: disk full");
+        assert_eq!(detail, None);
+    }
+
+    #[test]
+    fn a_new_status_drops_the_old_hover_text() {
+        let mut library = library(ready_settings());
+        library.status_detail = Some("Keychain error".into());
+        library.replace_status("Settings saved.".into());
+        assert_eq!(library.status_detail(), None);
     }
 
     #[test]

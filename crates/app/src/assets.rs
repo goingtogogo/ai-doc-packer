@@ -28,7 +28,8 @@ gpui_kit::assets::icon_assets!(
         Undo2,
         Wrench,
         FolderSearch,
-        FolderPlus
+        FolderPlus,
+        KeyRound
     ]
 );
 
@@ -93,6 +94,7 @@ mod tests {
             IconName::CloudOff,
             IconName::User,
             IconName::Palette,
+            IconName::KeyRound,
         ] {
             assert!(AppAssets.load(&name.path()).unwrap().is_some(), "{name:?}");
         }

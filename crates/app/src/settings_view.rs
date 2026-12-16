@@ -1,4 +1,4 @@
-//! The Settings view (⌘,): owner name, the added folders, and the background.
+//! The Settings view (⌘,): owner name, the API key, the added folders, and the background.
 
 use std::path::PathBuf;
 
@@ -9,10 +9,13 @@ use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::{Disableable as _, Icon, h_flex, v_flex};
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EventEmitter, FontWeight, IntoElement,
-    ParentElement as _, Render, Styled as _, Subscription, Window, div, img, px,
+    ParentElement as _, Render, Styled as _, Subscription, Task, Window, div, img, px,
 };
 
+use aidm_core::provider::{ApiKey, KeyError, KeychainKeySource};
+
 use crate::assets::APP_ICON;
+use crate::backend::{KEYCHAIN_SERVICE_ENV, key_source};
 use crate::library::Library;
 use crate::rows::short_folder;
 use crate::theme::{Appearance, color, to_percent, tokens};
@@ -23,6 +26,8 @@ pub enum SettingsEvent {
     RemoveFolder(PathBuf),
     /// Done: the root hands the keyboard back to the list.
     Close,
+    /// A new key is in Keychain: the root classifies the files still unlabelled.
+    KeySaved,
 }
 
 pub struct SettingsView {
@@ -30,6 +35,12 @@ pub struct SettingsView {
     owner_input: Entity<InputState>,
     colour_slider: Entity<SliderState>,
     grain_slider: Entity<SliderState>,
+    key_input: Entity<InputState>,
+    /// What the API key row says: whether a key is stored, or how a save went. Never the key.
+    key_state: String,
+    /// A Keychain call is running; Save and Remove wait for it.
+    key_busy: bool,
+    _key_task: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -43,6 +54,11 @@ impl SettingsView {
             InputState::new(window, cx)
                 .placeholder("Your name as on your documents")
                 .default_value(owner_name)
+        });
+        let key_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .masked(true)
+                .placeholder("Paste a new API key")
         });
         let appearance = *cx.global::<Appearance>();
         let colour_slider = cx.new(|_| percent_slider(appearance.colour));
@@ -70,13 +86,84 @@ impl SettingsView {
                 },
             ),
         ];
-        Self {
+        let mut view = Self {
             library,
             owner_input,
             colour_slider,
             grain_slider,
+            key_input,
+            key_state: String::new(),
+            key_busy: false,
+            _key_task: Task::ready(()),
             _subscriptions: subscriptions,
+        };
+        view.check_key(cx);
+        view
+    }
+
+    /// Asks Keychain whether a key is stored. It does not read the key, so it shows no
+    /// prompt; it still runs off the UI thread, as every Keychain call here does.
+    pub fn check_key(&mut self, cx: &mut Context<Self>) {
+        self.run_key_task(cx, |source| source.has_key().map(stored_text));
+    }
+
+    fn save_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let pasted = self.key_input.read(cx).value().to_string();
+        let key = match ApiKey::new(pasted) {
+            Ok(key) => key,
+            Err(err) => {
+                self.key_state = paste_problem(&err).to_string();
+                cx.notify();
+                return;
+            }
+        };
+        // Cleared at once, so the key is never on screen after Save.
+        self.key_input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.run_key_task(cx, move |source| {
+            source.store(&key)?;
+            Ok(saved_text(&key))
+        });
+    }
+
+    fn remove_key(&mut self, cx: &mut Context<Self>) {
+        self.run_key_task(cx, |source| {
+            source.remove()?;
+            Ok("Removed. No key is stored.".to_string())
+        });
+    }
+
+    /// Runs one Keychain call in the background, then shows its result in the row. A
+    /// successful save tells the root, which classifies what is still unlabelled.
+    fn run_key_task(
+        &mut self,
+        cx: &mut Context<Self>,
+        work: impl FnOnce(&KeychainKeySource) -> Result<String, KeyError> + Send + 'static,
+    ) {
+        if self.key_busy {
+            return;
         }
+        self.key_busy = true;
+        let source = key_source(std::env::var(KEYCHAIN_SERVICE_ENV).ok().as_deref());
+        let task = cx.background_spawn(async move { work(&source) });
+        self._key_task = cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.key_busy = false;
+                match result {
+                    Ok(text) => {
+                        let saved = text.starts_with("Saved");
+                        this.key_state = text;
+                        if saved {
+                            cx.emit(SettingsEvent::KeySaved);
+                        }
+                    }
+                    Err(err) => this.key_state = keychain_problem(&err),
+                }
+                cx.notify();
+            });
+        });
+        cx.notify();
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {
@@ -164,27 +251,20 @@ impl Render for SettingsView {
                     ),
             )
             .child(
-                section(AssetIcon::User, "Owner name")
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(
-                                div().flex_1().child(
-                                    Input::new(&self.owner_input)
-                                        .bg(color(&tokens().colors.background)),
-                                ),
-                            )
-                            .child(
-                                Button::new("save-settings")
-                                    .label("Save")
-                                    .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
-                            ),
-                    )
-                    .child(hint(
-                        "The API key is read from macOS Keychain; it is not set here.",
-                        cx,
-                    )),
+                section(AssetIcon::User, "Owner name").child(
+                    h_flex()
+                        .gap_2()
+                        .child(div().flex_1().child(
+                            Input::new(&self.owner_input).bg(color(&tokens().colors.background)),
+                        ))
+                        .child(
+                            Button::new("save-settings")
+                                .label("Save")
+                                .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+                        ),
+                ),
             )
+            .child(self.render_key(cx))
             .child(section(AssetIcon::Folder, "Folders").child(self.render_folders(cx)))
             .child(
                 section(AssetIcon::Palette, "Background")
@@ -194,6 +274,75 @@ impl Render for SettingsView {
             .child(div().flex_1())
             .child(hint("Esc or ⌘, closes Settings.", cx))
             .child(about(cx))
+    }
+}
+
+impl SettingsView {
+    /// The API key row: a masked field, Save and Remove, and whether a key is stored.
+    fn render_key(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let state = if self.key_busy {
+            "Asking Keychain…".to_string()
+        } else {
+            self.key_state.clone()
+        };
+        section(AssetIcon::KeyRound, "API key")
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        div().flex_1().child(
+                            Input::new(&self.key_input).bg(color(&tokens().colors.background)),
+                        ),
+                    )
+                    .child(
+                        Button::new("save-key")
+                            .label("Save")
+                            .disabled(self.key_busy)
+                            .on_click(cx.listener(|this, _, window, cx| this.save_key(window, cx))),
+                    )
+                    .child(
+                        Button::new("remove-key")
+                            .label("Remove")
+                            .disabled(self.key_busy)
+                            .on_click(cx.listener(|this, _, _, cx| this.remove_key(cx))),
+                    ),
+            )
+            .child(hint(state, cx))
+    }
+}
+
+fn stored_text(stored: bool) -> String {
+    if stored {
+        "A key is stored in macOS Keychain.".to_string()
+    } else {
+        "No key is stored. Paste one and press Save.".to_string()
+    }
+}
+
+/// Starts with "Saved", which tells `run_key_task` to classify. A short key may have been
+/// cut off when copied, so that is said too; the key itself never is.
+fn saved_text(key: &ApiKey) -> String {
+    match key.warning() {
+        Some(_) => format!(
+            "Saved. The key is only {} characters, so check it was copied whole.",
+            key.secret().chars().count()
+        ),
+        None => "Saved in macOS Keychain.".to_string(),
+    }
+}
+
+/// Why the pasted text is not a key. Never echoes the text.
+fn paste_problem(err: &KeyError) -> &'static str {
+    match err {
+        KeyError::Empty => "Paste a key first.",
+        _ => "That isn't a key: it has spaces or characters a key can't contain.",
+    }
+}
+
+fn keychain_problem(err: &KeyError) -> String {
+    match err {
+        KeyError::AccessDenied => err.to_string(),
+        _ => format!("Keychain didn't do it: {err}"),
     }
 }
 
@@ -242,4 +391,50 @@ fn labelled_slider(label: &'static str, slider: &Entity<SliderState>) -> impl In
 fn set_appearance(cx: &mut App, change: impl FnOnce(&mut Appearance)) {
     change(cx.global_mut::<Appearance>());
     cx.refresh_windows();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FAKE: &str = "fake-key-not-real";
+
+    #[test]
+    fn a_save_says_saved_and_never_shows_the_key() {
+        let long = ApiKey::new(format!("{FAKE}{}", "x".repeat(200))).unwrap();
+        assert_eq!(saved_text(&long), "Saved in macOS Keychain.");
+
+        let short = ApiKey::new(FAKE).unwrap();
+        let text = saved_text(&short);
+        // `run_key_task` classifies only after a message that starts with "Saved".
+        assert!(text.starts_with("Saved"), "{text}");
+        assert!(text.contains("only 17 characters"), "{text}");
+        assert!(!text.contains(FAKE), "{text}");
+    }
+
+    #[test]
+    fn a_bad_paste_is_explained_without_echoing_it() {
+        let err = ApiKey::new("fake key with spaces").unwrap_err();
+        let text = paste_problem(&err);
+        assert!(!text.contains("fake"), "{text}");
+        assert_eq!(
+            paste_problem(&ApiKey::new("  ").unwrap_err()),
+            "Paste a key first."
+        );
+    }
+
+    #[test]
+    fn the_row_says_whether_a_key_is_stored() {
+        assert!(stored_text(true).contains("stored in macOS Keychain"));
+        assert!(stored_text(false).starts_with("No key is stored"));
+        assert!(!stored_text(false).starts_with("Saved"));
+    }
+
+    #[test]
+    fn a_cancelled_prompt_is_said_plainly() {
+        assert_eq!(
+            keychain_problem(&KeyError::AccessDenied),
+            "macOS didn't allow access to the key. Try again and choose Always Allow"
+        );
+    }
 }

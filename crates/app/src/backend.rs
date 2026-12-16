@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use aidm_core::packs::{Pack, Packs};
 use aidm_core::provider::{
-    KeySource, KeychainKeySource, MockProvider, Provider, ProviderConfig, ReplayDefaults,
+    KeyError, KeySource, KeychainKeySource, MockProvider, Provider, ProviderConfig, ReplayDefaults,
     ReplayProvider,
 };
 use anyhow::Context as _;
@@ -81,17 +81,37 @@ impl Backend {
             Backend::Replay(dir) => Ok(Provider::replay(&ReplayProvider::new(dir.clone()))),
             Backend::Mock(mock) => Ok(Provider::mock(mock)),
             Backend::Live => {
-                let source = match non_blank(keychain_service) {
-                    Some(service) => KeychainKeySource::new(service),
-                    None => KeychainKeySource::nebius(),
-                };
-                let key = source
+                let key = key_source(keychain_service)
                     .api_key()
-                    .context("no API key; store it in macOS Keychain")?;
+                    .context("reading the API key")?;
                 Ok(Provider::live(&config.base_url, &key))
             }
         }
     }
+}
+
+/// Where the key is read and saved: `KEYCHAIN_SERVICE_ENV`'s service if set, else
+/// `aidm-nebius`. Settings uses the same one, so a saved key is the key the runs read.
+pub fn key_source(keychain_service: Option<&str>) -> KeychainKeySource {
+    match non_blank(keychain_service) {
+        Some(service) => KeychainKeySource::new(service),
+        None => KeychainKeySource::nebius(),
+    }
+}
+
+/// The footer's short line when a run failed for want of a usable key, or `None` for any
+/// other error. The Keychain's own text is kept for the hover.
+pub fn key_problem_text(err: &anyhow::Error) -> Option<&'static str> {
+    let key_err = err
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<KeyError>())?;
+    Some(match key_err {
+        KeyError::AccessDenied => {
+            "macOS didn't allow access to the key; try again and choose Always Allow"
+        }
+        KeyError::Keychain { .. } => "Couldn't read the API key; check it in Settings",
+        _ => "No API key; add it in Settings",
+    })
 }
 
 fn non_blank(value: Option<&str>) -> Option<&str> {
@@ -206,7 +226,42 @@ mod tests {
         // fails at the key read instead of spending money with the owner's real key.
         let result = Backend::Live.provider(&ProviderConfig::default(), Some(NO_KEY_SERVICE));
         let err = result.expect_err("no key, so no provider");
-        assert!(err.to_string().contains("no API key"), "{err:#}");
+        assert_eq!(
+            key_problem_text(&err),
+            Some("No API key; add it in Settings"),
+            "{err:#}"
+        );
+    }
+
+    #[test]
+    fn the_footer_line_for_a_key_problem_is_short_and_plain() {
+        let wrap = |err: KeyError| anyhow::Error::new(err).context("reading the API key");
+        let denied = wrap(KeyError::AccessDenied);
+        assert_eq!(
+            key_problem_text(&denied),
+            Some("macOS didn't allow access to the key; try again and choose Always Allow")
+        );
+        let raw = wrap(KeyError::Keychain {
+            code: -25293,
+            message: "The user name or passphrase you entered is not correct.".into(),
+        });
+        let short = key_problem_text(&raw).unwrap();
+        assert!(
+            !short.contains("-25293") && !short.contains("passphrase"),
+            "{short}"
+        );
+        assert_eq!(
+            key_problem_text(&wrap(KeyError::Empty)),
+            Some("No API key; add it in Settings")
+        );
+        assert_eq!(key_problem_text(&anyhow::anyhow!("disk full")), None);
+    }
+
+    #[test]
+    fn the_key_source_follows_the_override() {
+        assert_eq!(key_source(None).service(), "aidm-nebius");
+        assert_eq!(key_source(Some(" ")).service(), "aidm-nebius");
+        assert_eq!(key_source(Some("aidm-test")).service(), "aidm-test");
     }
 
     #[test]
