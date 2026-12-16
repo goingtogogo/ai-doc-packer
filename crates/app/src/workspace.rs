@@ -138,6 +138,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let LibraryEvent::Indexed = event else { return };
+        self.classify_unlabelled(&library, cx);
+    }
+
+    /// After indexing and after a key is saved in Settings: labels what has no label yet.
+    fn classify_unlabelled(&mut self, library: &Entity<Library>, cx: &mut Context<Self>) {
         let Some((app_dir, acknowledged)) = library.read(cx).classify_settings() else {
             return;
         };
@@ -214,6 +219,12 @@ impl Workspace {
                     .update(cx, |library, cx| library.remove_folder(folder, cx));
             }
             SettingsEvent::Close => self.close_settings(window, cx),
+            SettingsEvent::KeySaved => {
+                // Drops the stale "No API key" line; the run's own result replaces this.
+                self.library.update(cx, |library, cx| library.key_saved(cx));
+                let library = self.library.clone();
+                self.classify_unlabelled(&library, cx);
+            }
         }
     }
 
@@ -264,8 +275,11 @@ impl Workspace {
         } else {
             self.settings_open = true;
             // The name may have been saved from the chat since Settings was made.
-            self.settings
-                .update(cx, |settings, cx| settings.reload_owner(window, cx));
+            // The key may have been stored or removed with `security` since.
+            self.settings.update(cx, |settings, cx| {
+                settings.reload_owner(window, cx);
+                settings.check_key(cx);
+            });
             cx.notify();
         }
     }

@@ -54,7 +54,8 @@ cd ai-doc-packer
 cargo run -p aidm-app --release
 ```
 
-Store your Nebius key in Keychain once. Copy the key, then run:
+Paste your Nebius key in Settings (⌘,) → API key and press Save; it goes to macOS Keychain.
+Or, from a terminal, copy the key, then run:
 
 ```sh
 security add-generic-password -U -s aidm-nebius -a "$USER" -w "$(pbpaste)"

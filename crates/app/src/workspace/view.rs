@@ -283,7 +283,7 @@ impl RenderOnce for StatusLine {
 
         let selected = selection_text(self.file_list.read(cx).selected_count());
         line.children(selected.map(|text| div().flex_shrink_0().child(text)))
-            .child(status_line(library.status()))
+            .child(status_line(library.status(), library.status_detail()))
             .child(ModelStatus { panel: self.panel })
     }
 }
@@ -343,11 +343,11 @@ fn working_label(text: String) -> impl IntoElement {
         .child(div().truncate().child(text))
 }
 
-/// The footer keeps to a message's first sentence; the rest (fallbacks, files not read)
-/// shows on hover.
-fn status_line(status: &str) -> impl IntoElement {
+/// The footer keeps to a message's first sentence; the rest (fallbacks, files not read),
+/// or the detail behind a short message, shows on hover.
+fn status_line(status: &str, detail: Option<&str>) -> impl IntoElement {
     let short = first_sentence(status).to_string();
-    let full = status.to_string();
+    let full = detail.unwrap_or(status).to_string();
     let mut line = div().id("status").flex_1().min_w_0().truncate();
     if short != full {
         line = line.tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx));
