@@ -220,9 +220,8 @@ impl Workspace {
             }
             SettingsEvent::Close => self.close_settings(window, cx),
             SettingsEvent::KeySaved => {
-                // Drops the stale "No API key" line before the new run reports.
-                self.library
-                    .update(cx, |library, cx| library.set_status("API key saved.", cx));
+                // Drops the stale "No API key" line; the run's own result replaces this.
+                self.library.update(cx, |library, cx| library.key_saved(cx));
                 let library = self.library.clone();
                 self.classify_unlabelled(&library, cx);
             }

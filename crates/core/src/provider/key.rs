@@ -125,11 +125,12 @@ impl KeychainKeySource {
         keychain_has_item(&self.service)
     }
 
-    /// Replaces any key under this service with `key`. Old items are removed first,
-    /// whatever their account, so a read never finds a stale one.
+    /// Replaces any key under this service with `key`. The new key is written first, so a
+    /// failed save keeps the old one; then items under other accounts (such as one stored
+    /// with `security -a "$USER"`) go, so a read never finds a stale key.
     pub fn store(&self, key: &ApiKey) -> Result<(), KeyError> {
-        self.remove()?;
-        add_keychain_item(&self.service, key)
+        add_keychain_item(&self.service, key)?;
+        remove_other_accounts(&self.service)
     }
 
     /// Removes every key under this service. Nothing to remove is not an error.
@@ -203,13 +204,16 @@ fn read_keychain(service: &str) -> Result<Vec<u8>, KeyError> {
 fn keychain_has_item(service: &str) -> Result<bool, KeyError> {
     use security_framework::item::{ItemClass, ItemSearchOptions};
 
+    // Attributes, not data: reading the data is what shows the access prompt.
     let found = ItemSearchOptions::new()
         .class(ItemClass::generic_password())
         .service(service)
+        .load_attributes(true)
         .limit(1)
         .search();
     match found {
-        Ok(items) => Ok(!items.is_empty()),
+        // Not found comes back as an error, so any success means an item exists.
+        Ok(_) => Ok(true),
         Err(err) if err.code() == ERR_SEC_ITEM_NOT_FOUND => Ok(false),
         Err(err) => Err(from_security(err, service)),
     }
@@ -223,6 +227,40 @@ fn add_keychain_item(service: &str, key: &ApiKey) -> Result<(), KeyError> {
         key.secret().as_bytes(),
     )
     .map_err(|err| from_security(err, service))
+}
+
+/// Deletes the items under `service` whose account is not ours.
+#[cfg(target_os = "macos")]
+fn remove_other_accounts(service: &str) -> Result<(), KeyError> {
+    use security_framework::item::{ItemClass, ItemSearchOptions, Limit};
+    use security_framework::passwords::delete_generic_password;
+
+    let found = ItemSearchOptions::new()
+        .class(ItemClass::generic_password())
+        .service(service)
+        .load_attributes(true)
+        .limit(Limit::All)
+        .search();
+    let items = match found {
+        Ok(items) => items,
+        Err(err) if err.code() == ERR_SEC_ITEM_NOT_FOUND => return Ok(()),
+        Err(err) => return Err(from_security(err, service)),
+    };
+    let accounts = items
+        .iter()
+        .filter_map(|item| item.simplify_dict())
+        .filter_map(|attributes| attributes.get("acct").cloned());
+    for account in accounts {
+        if account == KEYCHAIN_ACCOUNT {
+            continue;
+        }
+        match delete_generic_password(service, &account) {
+            Ok(()) => {}
+            Err(err) if err.code() == ERR_SEC_ITEM_NOT_FOUND => {}
+            Err(err) => return Err(from_security(err, service)),
+        }
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "macos")]
@@ -258,6 +296,11 @@ fn keychain_has_item(_service: &str) -> Result<bool, KeyError> {
 
 #[cfg(not(target_os = "macos"))]
 fn add_keychain_item(_service: &str, _key: &ApiKey) -> Result<(), KeyError> {
+    Err(KeyError::Unsupported)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn remove_other_accounts(_service: &str) -> Result<(), KeyError> {
     Err(KeyError::Unsupported)
 }
 
@@ -440,17 +483,27 @@ mod tests {
         }
     }
 
-    /// Writes to a test service only, never `aidm-nebius`, with a made-up key.
+    /// Writes made-up keys to a test service, never `aidm-nebius`; the process id keeps
+    /// two worktrees testing at once apart. Needs a login Keychain, which CI runners lack.
     #[cfg(target_os = "macos")]
     #[test]
+    #[ignore = "writes to the login Keychain; run on a Mac with: cargo test -p aidm-core -- --ignored round_trip"]
     fn store_has_read_and_remove_round_trip() {
-        let source = KeychainKeySource::new("aidm-test-settings-key");
+        let service = format!("aidm-test-settings-key-{}", std::process::id());
+        let source = KeychainKeySource::new(service.as_str());
         let guard = RemoveOnDrop(source.clone());
         let source = &guard.0;
         source.remove().unwrap();
         assert!(!source.has_key().unwrap());
 
+        // A key stored the old way, with `security -a "$USER"`, is replaced too.
+        security_framework::passwords::set_generic_password(&service, "someone", b"fake-old")
+            .unwrap();
+        assert!(source.has_key().unwrap());
         source.store(&ApiKey::new("fake-key-1").unwrap()).unwrap();
+        assert_eq!(source.api_key().unwrap().secret(), "fake-key-1");
+        let old = security_framework::passwords::delete_generic_password(&service, "someone");
+        assert_eq!(old.unwrap_err().code(), ERR_SEC_ITEM_NOT_FOUND);
         // A second save replaces the first instead of adding another item.
         source.store(&ApiKey::new("fake-key-2").unwrap()).unwrap();
         assert!(source.has_key().unwrap());

@@ -488,11 +488,25 @@ impl Library {
 
     /// Keeps what the index run said, so both show.
     fn add_status(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.append_status(text);
+        cx.notify();
+    }
+
+    /// "API key saved" only holds the footer until the classify run it starts reports, so
+    /// that run's result (a 401 from a wrong key, say) shows first rather than on hover.
+    fn append_status(&mut self, text: &str) {
+        if self.status == KEY_SAVED_STATUS {
+            self.status.clear();
+        }
         if !self.status.is_empty() {
             self.status.push_str(" · ");
         }
         self.status.push_str(text);
-        cx.notify();
+    }
+
+    /// Called after Settings saves a key, just before classifying starts.
+    pub fn key_saved(&mut self, cx: &mut Context<Self>) {
+        self.set_status(KEY_SAVED_STATUS, cx);
     }
 
     pub fn cancel_index(&mut self, cx: &mut Context<Self>) {
@@ -609,6 +623,8 @@ fn stopped_message(left: usize) -> String {
     )
 }
 
+const KEY_SAVED_STATUS: &str = "API key saved";
+
 /// The footer text for a failed classify run, and its hover text. A key problem gets a
 /// short plain line; the Keychain's raw error only shows on hover.
 fn classify_error_status(err: &anyhow::Error) -> (String, Option<String>) {
@@ -688,6 +704,27 @@ mod tests {
             "{text}"
         );
         assert!(!text.contains(". "), "the footer would cut it: {text}");
+    }
+
+    #[test]
+    fn after_a_key_save_the_classify_result_shows_first() {
+        let mut library = library(ready_settings());
+        library.replace_status(KEY_SAVED_STATUS.to_string());
+        let err = anyhow::anyhow!("provider returned 401 Unauthorized");
+        let (text, _) = classify_error_status(&err);
+        library.append_status(&text);
+        assert_eq!(
+            library.status(),
+            "Not classified: provider returned 401 Unauthorized"
+        );
+
+        // Any other status is kept, so both show.
+        library.replace_status("Added 3 files".to_string());
+        library.append_status("Classified 3 of 3 new documents.");
+        assert_eq!(
+            library.status(),
+            "Added 3 files · Classified 3 of 3 new documents."
+        );
     }
 
     #[test]
