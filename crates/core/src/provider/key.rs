@@ -10,8 +10,8 @@ pub const NEBIUS_KEYCHAIN_SERVICE: &str = "aidm-nebius";
 /// fails with a 401 that looks like a provider problem.
 pub const SHORT_KEY_WARNING_LEN: usize = 128;
 
-/// The command that stores the key whole: from the clipboard, not the interactive prompt.
-const STORE_HINT: &str = "copy the key, then run: security add-generic-password -U -s aidm-nebius -a \"$USER\" -w \"$(pbpaste)\"";
+/// How to store the key whole: in the app, or from the clipboard, not the interactive prompt.
+const STORE_HINT: &str = "add it in the app's Settings, or copy the key, then run: security add-generic-password -U -s aidm-nebius -a \"$USER\" -w \"$(pbpaste)\"";
 
 /// An API key. `Debug` and `Display` never show it; use `secret()` only to build the
 /// request header.
@@ -72,12 +72,15 @@ pub enum KeyError {
         "the API key has characters an API key can't contain (control characters, spaces or non-ASCII); {STORE_HINT}"
     )]
     BadCharacters,
+    /// The user pressed Cancel or Deny on macOS's "allow access to the key" prompt.
+    #[error("macOS didn't allow access to the key. Try again and choose Always Allow")]
+    AccessDenied,
     /// Any other Keychain failure, for example the user denied access. `message` is the
     /// system's text for the error code.
     #[error("Keychain error {code}: {message}")]
     Keychain { code: i32, message: String },
     /// Keychain exists only on macOS; other platforms have no key store yet.
-    #[error("reading the API key needs the macOS Keychain, which this platform does not have")]
+    #[error("the API key needs the macOS Keychain, which this platform does not have")]
     Unsupported,
 }
 
@@ -115,11 +118,59 @@ impl KeySource for KeychainKeySource {
     }
 }
 
+impl KeychainKeySource {
+    /// Whether an item exists, without reading the key: only reading it shows macOS's
+    /// access prompt, so Settings can ask this on open.
+    pub fn has_key(&self) -> Result<bool, KeyError> {
+        keychain_has_item(&self.service)
+    }
+
+    /// Replaces any key under this service with `key`. Old items are removed first,
+    /// whatever their account, so a read never finds a stale one.
+    pub fn store(&self, key: &ApiKey) -> Result<(), KeyError> {
+        self.remove()?;
+        add_keychain_item(&self.service, key)
+    }
+
+    /// Removes every key under this service. Nothing to remove is not an error.
+    pub fn remove(&self) -> Result<(), KeyError> {
+        remove_keychain_items(&self.service)
+    }
+}
+
 /// Turns the raw bytes of a Keychain item into a key. Kept apart from the Keychain call so
 /// tests can cover it on every platform without a real item.
 fn key_from_bytes(bytes: Vec<u8>) -> Result<ApiKey, KeyError> {
     let text = String::from_utf8(bytes).map_err(|_| KeyError::NotText)?;
     ApiKey::new(text)
+}
+
+/// The "item not found" status from Security.framework's SecBase.h.
+const ERR_SEC_ITEM_NOT_FOUND: i32 = -25300;
+/// errSecUserCanceled: the user pressed Cancel on the access prompt.
+const ERR_SEC_USER_CANCELED: i32 = -128;
+/// The account new items are stored under; reads ignore the account.
+#[cfg(target_os = "macos")]
+const KEYCHAIN_ACCOUNT: &str = "aidm";
+
+/// A Keychain status code as a `KeyError`. Apart from the Keychain calls so every platform
+/// can test it.
+fn keychain_error(code: i32, message: Option<String>, service: &str) -> KeyError {
+    match code {
+        ERR_SEC_ITEM_NOT_FOUND => KeyError::NotFound {
+            service: service.to_string(),
+        },
+        ERR_SEC_USER_CANCELED => KeyError::AccessDenied,
+        _ => KeyError::Keychain {
+            code,
+            message: message.unwrap_or_else(|| "unknown error".to_string()),
+        },
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn from_security(err: security_framework::base::Error, service: &str) -> KeyError {
+    keychain_error(err.code(), err.message(), service)
 }
 
 /// The first generic password under `service`, whatever its account, so we don't have to
@@ -128,27 +179,13 @@ fn key_from_bytes(bytes: Vec<u8>) -> Result<ApiKey, KeyError> {
 fn read_keychain(service: &str) -> Result<Vec<u8>, KeyError> {
     use security_framework::item::{ItemClass, ItemSearchOptions, SearchResult};
 
-    // The "item not found" status from Security.framework's SecBase.h.
-    const ERR_SEC_ITEM_NOT_FOUND: i32 = -25300;
-
     let results = ItemSearchOptions::new()
         .class(ItemClass::generic_password())
         .service(service)
         .load_data(true)
         .limit(1)
         .search()
-        .map_err(|err| {
-            if err.code() == ERR_SEC_ITEM_NOT_FOUND {
-                KeyError::NotFound {
-                    service: service.to_string(),
-                }
-            } else {
-                KeyError::Keychain {
-                    code: err.code(),
-                    message: err.message().unwrap_or_else(|| "unknown error".to_string()),
-                }
-            }
-        })?;
+        .map_err(|err| from_security(err, service))?;
 
     // With `load_data` the item comes back as its bytes; anything else means no usable item.
     results
@@ -162,9 +199,70 @@ fn read_keychain(service: &str) -> Result<Vec<u8>, KeyError> {
         })
 }
 
+#[cfg(target_os = "macos")]
+fn keychain_has_item(service: &str) -> Result<bool, KeyError> {
+    use security_framework::item::{ItemClass, ItemSearchOptions};
+
+    let found = ItemSearchOptions::new()
+        .class(ItemClass::generic_password())
+        .service(service)
+        .limit(1)
+        .search();
+    match found {
+        Ok(items) => Ok(!items.is_empty()),
+        Err(err) if err.code() == ERR_SEC_ITEM_NOT_FOUND => Ok(false),
+        Err(err) => Err(from_security(err, service)),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn add_keychain_item(service: &str, key: &ApiKey) -> Result<(), KeyError> {
+    security_framework::passwords::set_generic_password(
+        service,
+        KEYCHAIN_ACCOUNT,
+        key.secret().as_bytes(),
+    )
+    .map_err(|err| from_security(err, service))
+}
+
+#[cfg(target_os = "macos")]
+fn remove_keychain_items(service: &str) -> Result<(), KeyError> {
+    use security_framework::item::{ItemClass, ItemSearchOptions};
+
+    // Older Keychains delete one match per call, so repeat until none is left; the cap
+    // stops a Keychain that keeps reporting success from looping forever.
+    for _ in 0..20 {
+        let deleted = ItemSearchOptions::new()
+            .class(ItemClass::generic_password())
+            .service(service)
+            .delete();
+        match deleted {
+            Ok(()) => continue,
+            Err(err) if err.code() == ERR_SEC_ITEM_NOT_FOUND => return Ok(()),
+            Err(err) => return Err(from_security(err, service)),
+        }
+    }
+    Ok(())
+}
+
 /// Not macOS: there is no Keychain, and on purpose no fallback.
 #[cfg(not(target_os = "macos"))]
 fn read_keychain(_service: &str) -> Result<Vec<u8>, KeyError> {
+    Err(KeyError::Unsupported)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn keychain_has_item(_service: &str) -> Result<bool, KeyError> {
+    Err(KeyError::Unsupported)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn add_keychain_item(_service: &str, _key: &ApiKey) -> Result<(), KeyError> {
+    Err(KeyError::Unsupported)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn remove_keychain_items(_service: &str) -> Result<(), KeyError> {
     Err(KeyError::Unsupported)
 }
 
@@ -302,6 +400,67 @@ mod tests {
                 service: service.to_string()
             }
         );
+    }
+
+    #[test]
+    fn a_cancelled_prompt_says_so_in_plain_words() {
+        let err = keychain_error(-128, Some("User canceled the operation.".into()), "s");
+        assert_eq!(err, KeyError::AccessDenied);
+        assert_eq!(
+            err.to_string(),
+            "macOS didn't allow access to the key. Try again and choose Always Allow"
+        );
+    }
+
+    #[test]
+    fn keychain_codes_map_to_errors() {
+        assert_eq!(
+            keychain_error(-25300, None, "aidm-x"),
+            KeyError::NotFound {
+                service: "aidm-x".into()
+            }
+        );
+        assert_eq!(
+            keychain_error(-25293, None, "aidm-x"),
+            KeyError::Keychain {
+                code: -25293,
+                message: "unknown error".into()
+            }
+        );
+    }
+
+    /// Removes the test item even when an assert fails, so no run leaves one behind.
+    #[cfg(target_os = "macos")]
+    struct RemoveOnDrop(KeychainKeySource);
+
+    #[cfg(target_os = "macos")]
+    impl Drop for RemoveOnDrop {
+        fn drop(&mut self) {
+            let _ = self.0.remove();
+        }
+    }
+
+    /// Writes to a test service only, never `aidm-nebius`, with a made-up key.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn store_has_read_and_remove_round_trip() {
+        let source = KeychainKeySource::new("aidm-test-settings-key");
+        let guard = RemoveOnDrop(source.clone());
+        let source = &guard.0;
+        source.remove().unwrap();
+        assert!(!source.has_key().unwrap());
+
+        source.store(&ApiKey::new("fake-key-1").unwrap()).unwrap();
+        // A second save replaces the first instead of adding another item.
+        source.store(&ApiKey::new("fake-key-2").unwrap()).unwrap();
+        assert!(source.has_key().unwrap());
+        assert_eq!(source.api_key().unwrap().secret(), "fake-key-2");
+
+        source.remove().unwrap();
+        assert!(!source.has_key().unwrap());
+        assert!(matches!(source.api_key(), Err(KeyError::NotFound { .. })));
+        // Removing again is fine.
+        source.remove().unwrap();
     }
 
     #[cfg(not(target_os = "macos"))]
