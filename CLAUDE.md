@@ -69,6 +69,7 @@ both). `npm run eval:golden -- --live` (evals/README.md) calls the live model: o
 ## How work flows (the "factory")
 
 - Board: GitHub Issues on `goingtogogo/ai-doc-packer`.
+- `goingtogogo/ai-doc-packer-dev` is the old, frozen archive. Never push, open PRs or file issues there.
   Labels `status:ready | in-progress | review | blocked`, `area:<crate>`, `type:spike`;
   milestones `Week 1`–`Week 4`.
 - One issue = one branch `issue-<N>-<slug>` = one git worktree under
