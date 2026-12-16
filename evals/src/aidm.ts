@@ -65,7 +65,7 @@ export function indexCorpus(ws: Workspace): void {
 export function relativeTo(corpusDir: string, path: string): string {
   const rel = relative(corpusDir, path);
   if (rel.startsWith("..") || rel === path) {
-    throw new Error(`a file outside the corpus: ${rel}`);
+    throw new Error("a file outside the corpus");
   }
   return rel.split(sep).join("/");
 }

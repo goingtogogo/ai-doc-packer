@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { loadDataset } from "./dataset.ts";
 import type { AskCase } from "./golden.ts";
-import { citesFile, exactValue, goldenProblems, loadGolden, packFilesMatch, scoreAsk, scoreRun, shortRefusal } from "./golden.ts";
+import { citesFile, exactValue, goldenProblems, loadGolden, packFilesMatch, scoreAsk, scoreRun, shortRefusal, thrownVerdict } from "./golden.ts";
 import type { CaseResult, GoldenResult } from "./golden-results.ts";
 import { compareResults, formatTable, overallPassRate, parseGoldenResult, underCap } from "./golden-results.ts";
 
@@ -138,4 +138,10 @@ test("scoreRun uses each kind's scorer, and a missing output fails", () => {
   assert.deepEqual(scoreRun(pack, undefined), { pass: false, reason: "no output" });
   const classify = { id: "c", kind: "classify" as const, owner: "P", as_of: "2026-12-10", file: "a.pdf", expected: { doc_type: "p60" } };
   assert.deepEqual(scoreRun(classify, undefined), { pass: false, reason: "file not classified" });
+});
+
+test("a run that threw keeps only the error's kind: no path or aidm output leaves the machine", () => {
+  const verdict = thrownVerdict(new Error("cannot run /Users/someone/repo/target/debug/aidm"));
+  assert.deepEqual(verdict, { pass: false, reason: "run failed: Error" });
+  assert.equal(thrownVerdict(new SyntaxError('"/Users/someone/x.pdf" is not valid JSON')).reason, "run failed: SyntaxError");
 });

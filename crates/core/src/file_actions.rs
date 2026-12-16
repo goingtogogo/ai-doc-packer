@@ -220,9 +220,10 @@ pub fn undo_action(
             report.already_undone += 1;
             continue;
         }
-        // A folder taken off the list is not ours to change any more.
-        let moved_back_outside = kind != ActionKind::Copy && !inside(&file.from, roots);
-        let outcome = if !inside(&file.to, roots) || moved_back_outside {
+        // A folder taken off the list, or swapped for a link to elsewhere, is not ours.
+        let still_inside = |path: &Path| inside(&resolve_folder(path), roots);
+        let moved_back_outside = kind != ActionKind::Copy && !still_inside(&file.from);
+        let outcome = if !still_inside(&file.to) || moved_back_outside {
             Err(UndoKeep::OutsideFolders)
         } else {
             match kind {
@@ -524,6 +525,15 @@ fn check_target(dir: &Path, roots: &[PathBuf]) -> Result<PathBuf, ActionError> {
         return Err(ActionError::TargetOutside { path: full });
     }
     Ok(full)
+}
+
+/// `path` with its folder's links resolved; as logged if the folder is gone (undo then
+/// finds nothing there).
+fn resolve_folder(path: &Path) -> PathBuf {
+    match (path.parent().map(Path::canonicalize), path.file_name()) {
+        (Some(Ok(parent)), Some(name)) => parent.join(name),
+        _ => path.to_path_buf(),
+    }
 }
 
 fn inside(path: &Path, roots: &[PathBuf]) -> bool {

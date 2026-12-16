@@ -394,6 +394,50 @@ fn undo_leaves_a_move_alone_once_its_folder_is_no_longer_added() {
     assert!(old.exists());
 }
 
+/// Moves the added `visa/` out to `elsewhere/visa` and leaves a symlink in its place.
+#[cfg(unix)]
+fn swap_visa_for_a_link_outside(s: &Setup) -> PathBuf {
+    let moved_out = s.outside.join("visa");
+    fs::rename(s.path("visa"), &moved_out).unwrap();
+    std::os::unix::fs::symlink(&moved_out, s.path("visa")).unwrap();
+    moved_out
+}
+
+#[cfg(unix)]
+#[test]
+fn undo_never_removes_a_copy_reached_through_a_folder_link() {
+    let s = Setup::new();
+    let copied = copy_files(
+        &s.db,
+        &s.roots(),
+        &[s.path("passport.pdf")],
+        &s.path("visa"),
+    )
+    .unwrap();
+    let moved_out = swap_visa_for_a_link_outside(&s);
+
+    let undone = undo_action(&s.db, &s.roots(), copied.operation_id).unwrap();
+
+    assert_eq!(undone.kept[0].reason, UndoKeep::OutsideFolders);
+    assert!(moved_out.join("passport.pdf").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn undo_never_puts_a_file_back_through_a_folder_link() {
+    let s = Setup::new();
+    fs::write(s.path("visa/brp.pdf"), b"brp").unwrap();
+    let moved = move_files(&s.db, &s.roots(), &[s.path("visa/brp.pdf")], &s.root).unwrap();
+    assert_eq!(moved.done.len(), 1);
+    let moved_out = swap_visa_for_a_link_outside(&s);
+
+    let undone = undo_action(&s.db, &s.roots(), moved.operation_id).unwrap();
+
+    assert_eq!(undone.kept[0].reason, UndoKeep::OutsideFolders);
+    assert!(s.path("brp.pdf").exists());
+    assert!(!moved_out.join("brp.pdf").exists());
+}
+
 #[test]
 fn a_disk_without_a_safe_rename_gets_its_own_reason() {
     let unsupported = io::Error::from_raw_os_error(libc::ENOTSUP);
