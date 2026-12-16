@@ -12,7 +12,7 @@ import type { GoldenRun } from "./braintrust.ts";
 import { goldenEval, uploadGolden } from "./braintrust.ts";
 import { loadDataset } from "./dataset.ts";
 import type { AskRun, GoldenCase, PackRun, RunOutput } from "./golden.ts";
-import { goldenProblems, loadGolden, scoreRun } from "./golden.ts";
+import { goldenProblems, loadGolden, scoreRun, thrownVerdict } from "./golden.ts";
 import type { CaseResult, GoldenResult } from "./golden-results.ts";
 import { formatTable, underCap } from "./golden-results.ts";
 import { aidmBinary, REPO_ROOT, RESULTS_DIR } from "./paths.ts";
@@ -166,7 +166,9 @@ function safely(score: () => Outcome): Outcome {
   try {
     return score();
   } catch (error) {
-    return failed(error instanceof Error ? error.message.split("\n")[0] : "error");
+    // The full message stays on this screen only.
+    console.error(error instanceof Error ? error.message.split("\n")[0] : error);
+    return { output: null, verdict: thrownVerdict(error) };
   }
 }
 

@@ -108,6 +108,13 @@ export interface Verdict {
   reason: string;
 }
 
+/** A run that threw. Verdicts are saved in results and sent to Braintrust, and the message
+ * may quote a path or aidm's output, so only the error's kind is kept. */
+export function thrownVerdict(error: unknown): Verdict {
+  const kind = error instanceof Error ? error.name : "error";
+  return { pass: false, reason: `run failed: ${kind}` };
+}
+
 const PASS: Verdict = { pass: true, reason: "" };
 const fail = (reason: string): Verdict => ({ pass: false, reason });
 
