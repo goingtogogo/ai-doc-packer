@@ -48,6 +48,16 @@ cargo run -p aidm-app --release
 
 Paste an API key in Settings (⌘,).
 
+## Please note
+
+- **Not legal or immigration advice.** doc packer helps you find and gather documents, and
+  it can be wrong. Always check the official requirements for your application.
+- **Your documents and the AI provider.** When you agree, the text and images of your
+  documents are sent to the AI provider to be read, and the provider's terms and privacy
+  policy apply. Only send documents you have the right to share.
+- **Test data is fake.** Every document in [`fixtures/`](fixtures) is fictional and marked
+  SYNTHETIC. Names of organisations appear only to make the examples realistic.
+
 ## Licence and credits
 
 MIT, see [LICENSE](LICENSE). Built with [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui),
