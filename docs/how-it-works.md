@@ -196,8 +196,7 @@ the same checks (`cargo fmt`, `clippy`, `test`, and `npm` checks in `fixtures/` 
   documents only. Four kinds: classify a file, answer a question, refuse an off-topic
   question, build a pack. The agent may take a different path each time, so each case
   runs a few times and we look at how often it passes. Only the owner runs it, because it
-  calls the live model and costs money. Each run is saved in `evals/results/golden/` (made
-  on the first run) and sent to Braintrust as an experiment when a Braintrust key is in
+  calls the live model and costs money. Each run is saved in `evals/results/golden/` and sent to Braintrust as an experiment when a Braintrust key is in
   Keychain. `npm run eval:compare` shows what got better or worse between two runs. See
   [evals/README.md](../evals/README.md).
 
