@@ -51,5 +51,5 @@ Paste an API key in Settings (⌘,).
 ## Licence and credits
 
 MIT, see [LICENSE](LICENSE). Built with [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui),
-[gpui-component](https://github.com/longbridge/gpui-component) and
-[gpui-kit](https://github.com/longbridge/gpui-kit)
+[gpui-component](https://github.com/longbridge/gpui-component),
+[gpui-kit](https://github.com/longbridge/gpui-kit) and [rig](https://github.com/0xPlaygrounds/rig).
