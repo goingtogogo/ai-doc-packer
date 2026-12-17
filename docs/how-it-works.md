@@ -139,16 +139,30 @@ flowchart TD
 - If a name is already taken in the pack folder, the copy gets a suffix.
 - Copying only happens when **you** press Apply. The agent can only propose.
 - Every apply is logged. Undo removes a copy only if it is the exact same file the app
-  made (same fingerprint, same file on disk). A copy that you changed, or the last copy of
-  a document, is kept, and the app tells you why.
+  made (same fingerprint, same file on disk). Otherwise the copy is kept, and the app tells
+  you why: you changed, replaced, moved or renamed it; its original is gone or changed, so
+  it may be the last copy; a later Apply wrote to the same name; or it can't be read or
+  removed.
 - The agent can offer an undo, but nothing is removed until you press the confirm button.
+
+## In the app
+
+- Adding a folder starts indexing and labelling in the background (see above).
+- Click a file's type tag to pick another type. Labelling never replaces a type you picked.
+- Space opens a file in macOS Quick Look, read only.
+- Right-click a file for: Add to Chat, Quick Look, Reveal in Finder, Copy, Cut, Paste, Copy
+  Path and Rename.
+- Sizes, colours and fonts come from `crates/app/design-tokens.json`. The app ships with the
+  Inter font.
+- The app keeps its own data in `~/Library/Application Support/ai-doc-packer`, never in your
+  folders.
 
 ## Where your data goes
 
 | What | Where it goes |
 |---|---|
-| File list, fingerprints, labels, plans, the apply log | A local database on your Mac only |
-| Document text and pictures | Sent to the AI provider (Nebius) when extracting, classifying and chatting. Nothing is sent until you agree to the first-run notice. Not kept by Nebius only if zero data retention is turned on for your account. Settings tells you how |
+| File list, fingerprints, labels, plans, the apply log | A local database on your Mac only, in the data folder above |
+| Document text and pictures | Sent to the AI provider (Nebius) when extracting, classifying and chatting. Nothing is sent until you agree to the first-run notice. Not kept by Nebius only if zero data retention is turned on for your account. The chat panel notes this |
 | Your name from Settings | Stays on your Mac. Used by the rules only, never sent to the model |
 | Your API key | macOS Keychain only, set in Settings → API key. Never in a file, a log or an environment variable |
 | Traces (timings, cost, errors) | Local. They never hold document text, names or file paths |
@@ -158,13 +172,16 @@ flowchart TD
 
 ```mermaid
 flowchart LR
-    T[cargo test / CI] --> M[Mock model<br/>scripted replies]
+    T[cargo test] --> M[Mock model<br/>scripted replies]
     T --> R[Replay<br/>recorded replies]
     O[Owner, by hand] --> G[Golden set<br/>live model]
     G --> RES[evals/results/golden]
+    G --> BT[Braintrust<br/>experiment]
 ```
 
-Tests never call a paid model. There are three ways to test:
+Tests never call a paid model. The GitHub workflows are set up, but CI is off for now, so
+the same checks (`cargo fmt`, `clippy`, `test`, and `npm` checks in `fixtures/` and
+`evals/`) are run locally. There are three ways to test:
 
 - **Mock.** A fake model that gives scripted replies. Unit tests in `core` and the CLI
   tests use it.
@@ -173,15 +190,14 @@ Tests never call a paid model. There are three ways to test:
   so a replay runs the same code as a live call. They live in `evals/cassettes/`. A
   missing recording is an error, never a silent live call. A recording folder can hold
   the date and owner it was recorded with, so a replay that is given neither uses those.
-  Today `v1/` holds classify and picture recordings; agent chats are not recorded yet.
-  They need a re-record after the classify prompt changed (#136); until then those tests
-  are skipped.
+  Today `v1/` holds classify and picture recordings, and `crates/cli/tests/replay_v1.rs`
+  replays them over the fake corpus. Agent chats are not recorded yet.
 - **Golden set.** A small set of hand-checked cases in `evals/golden/cases.json`, on fake
   documents only. Four kinds: classify a file, answer a question, refuse an off-topic
   question, build a pack. The agent may take a different path each time, so each case
   runs a few times and we look at how often it passes. Only the owner runs it, because it
-  calls the live model and costs money. Results go to `evals/results/golden/`, and
-  `npm run eval:compare` shows what got better or worse between two runs. See
+  calls the live model and costs money. Each run is saved in `evals/results/golden/` and sent to Braintrust as an experiment when a Braintrust key is in
+  Keychain. `npm run eval:compare` shows what got better or worse between two runs. See
   [evals/README.md](../evals/README.md).
 
 All test documents are fake, made by the generator in `fixtures/`.
