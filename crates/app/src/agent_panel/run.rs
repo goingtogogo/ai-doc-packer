@@ -236,7 +236,8 @@ fn intro(backend: &Backend, as_of: chrono::NaiveDate) -> String {
             " Replay mode: answers come from the recordings in `{}`; nothing is sent.",
             dir.display()
         ),
-        Backend::Mock(_) => " Mock mode: answers come from a script; nothing is sent.".into(),
+        // Mock mode is for demos and screenshots; the footer's "offline" note says it.
+        Backend::Mock(_) => String::new(),
     };
     format!("*As of {}.{mode}*\n\n", crate::rows::date_label(as_of))
 }
@@ -268,10 +269,12 @@ mod tests {
     }
 
     #[test]
-    fn a_new_conversation_says_its_date_and_mode() {
+    fn a_new_conversation_says_its_date_and_replay_its_mode() {
         let as_of = "2026-12-10".parse().unwrap();
         assert_eq!(intro(&Backend::Live, as_of), "*As of Dec 10, 2026.*\n\n");
         let replay = intro(&Backend::Replay(PathBuf::from("cassettes")), as_of);
         assert!(replay.contains("nothing is sent"), "{replay}");
+        let mock = Backend::Mock(aidm_core::provider::MockProvider::new(Vec::new()));
+        assert_eq!(intro(&mock, as_of), "*As of Dec 10, 2026.*\n\n");
     }
 }

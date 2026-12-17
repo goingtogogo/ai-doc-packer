@@ -132,10 +132,8 @@ impl EventEmitter<PanelEvent> for AgentPanel {}
 impl AgentPanel {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let markdown = cx.new(|cx| TextViewState::markdown("", cx));
-        let input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("Ask about your documents, or \"build my UK visa pack\" (⌘K)")
-        });
+        let input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Ask about your documents (⌘K)"));
         let owner_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Your name as on your documents"));
         let subscriptions = vec![
