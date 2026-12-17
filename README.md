@@ -1,4 +1,4 @@
-# doc packer ai agent
+# 📑☁ doc packer ai agent
 
 Fast macos app in Rust (GPUI) that gathers the documents you ask for into one pack, whether for a visa, a rental etc.
 
