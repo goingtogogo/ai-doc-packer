@@ -1,6 +1,6 @@
 # 📑☁ doc packer ai agent
 
-Fast macos app in Rust (GPUI) that gathers the documents you ask for into one pack, whether for a visa, a rental etc.
+Fast macos app in Rust (GPUI) that gathers the documents you ask for into one pack, whether for a visa, a rental etc. For when the visa form wants six documents and you know they're somewhere on your Mac.
 
 ![Asking for photo ID and proof of address: the chat checks the files and proposes a pack to copy](docs/images/bank-account.gif)
 
