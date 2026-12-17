@@ -176,10 +176,10 @@ impl Packs {
                 rules: rules.to_vec(),
             });
         }
-        let names: Vec<&str> = doc_types.iter().map(|t| t.as_str()).collect();
+        let labels: Vec<&str> = requirements.iter().map(|req| req.label.as_str()).collect();
         Ok(Pack {
             id: CUSTOM_PACK_ID.to_string(),
-            name: format!("Custom pack: {}", names.join(", ")),
+            name: format!("Custom pack: {}", labels.join(", ")),
             requirements,
         })
     }
@@ -295,6 +295,8 @@ mod tests {
         let pack = packs.custom(&[DocType::Passport, DocType::Evisa]).unwrap();
         assert_eq!(pack.id, CUSTOM_PACK_ID);
         assert_eq!(pack.name, "Custom pack: passport, evisa");
+        let bill = packs.custom(&[DocType::UtilityBill]).unwrap();
+        assert_eq!(bill.name, "Custom pack: utility bill");
         let ids: Vec<&str> = pack.requirements.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(ids, ["passport", "evisa"]);
         let passport = &pack.requirements[0];
