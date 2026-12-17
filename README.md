@@ -56,8 +56,7 @@ Paste an API key in Settings (⌘,).
   documents are sent to the AI provider to be read, and the provider's terms and privacy
   policy apply. Only send documents you have the right to share.
 - **Test data is fake.** Every document in [`fixtures/`](fixtures) is fictional and marked
-  SYNTHETIC. Names of organisations (such as HMRC or the Home Office) appear only to make
-  the examples realistic.
+  SYNTHETIC. Names of organisations appear only to make the examples realistic.
 
 ## Licence and credits
 
