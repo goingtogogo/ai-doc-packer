@@ -7,6 +7,8 @@ from the last 3 months?) and copies them into a new folder when you say yes.
 
 ![The app: a file tree with each document's type, and the chat on the right](docs/images/app.jpg)
 
+![Asking for photo ID and proof of address: the chat checks the files and proposes a pack to copy](docs/images/bank-account.gif)
+
 **Status:** early and unfinished. Things will change.
 
 ## Who it is for
