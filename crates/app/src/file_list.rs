@@ -310,6 +310,8 @@ impl FileList {
 }
 
 /// A selection over the rebuilt `lines`: the lines that still show `head` and `marked`.
+/// If none do (a rename, a move), the nearest folder above `head` that still shows is
+/// selected, so the breadcrumb stays in that folder.
 fn reselect(
     tree: &Tree,
     rows: &[Row],
@@ -317,18 +319,24 @@ fn reselect(
     head: Option<PathBuf>,
     marked: &[PathBuf],
 ) -> Selection {
-    // A map, so ⌘A over a long list is not a search per line.
     let line_of: HashMap<&Path, usize> = (0..lines.len())
         .filter_map(|ix| Some((line_path(tree, rows, &lines[ix])?, ix)))
         .collect();
     let mut selection = Selection::default();
     selection.restore(
-        head.and_then(|path| line_of.get(path.as_path()).copied()),
+        head.as_deref().and_then(|path| line_of.get(path).copied()),
         marked
             .iter()
             .filter_map(|path| line_of.get(path.as_path()).copied())
             .collect(),
     );
+    if selection.count() == 0 {
+        let folder = head
+            .as_deref()
+            .and_then(|path| path.ancestors().skip(1).find_map(|up| line_of.get(up)))
+            .copied();
+        selection.select_one(folder);
+    }
     selection
 }
 
@@ -490,6 +498,67 @@ mod tests {
             breadcrumb(&new_tree, &new_lines, selection.head()),
             ["docs", "visa"]
         );
+    }
+
+    #[test]
+    fn a_renamed_file_leaves_its_folder_selected() {
+        let before = [row("visa/passport.pdf"), row("lease.pdf")];
+        let tree = Tree::build(&["/docs".into()], &before, None);
+        let lines = open_lines(&tree); // docs/, visa/, passport, lease
+        let head = path_at(&tree, &before, &lines, Some(2));
+
+        let after = [row("visa/passport-2024.pdf"), row("lease.pdf")];
+        let new_tree = Tree::build(&["/docs".into()], &after, None);
+        let new_lines = open_lines(&new_tree);
+        let selection = reselect(&new_tree, &after, &new_lines, Some(head.clone()), &[head]);
+
+        assert_eq!(selection.head(), Some(1));
+        assert_eq!(selection.count(), 1);
+        assert_eq!(
+            breadcrumb(&new_tree, &new_lines, selection.head()),
+            ["docs", "visa"]
+        );
+    }
+
+    #[test]
+    fn with_a_filter_a_file_that_no_longer_matches_leaves_its_folder_selected() {
+        let before = [row("visa/passport.pdf"), row("visa/evisa.pdf")];
+        let tree = Tree::build(&["/docs".into()], &before, None);
+        let lines = tree.flatten(&OpenFolders::default(), Some(&[true, true]));
+        let passport = (0..lines.len())
+            .find(|&ix| path_at(&tree, &before, &lines, Some(ix)).ends_with("passport.pdf"));
+        let head = path_at(&tree, &before, &lines, passport);
+
+        // The reload keeps the filter on; passport.pdf is still indexed but now hidden.
+        let flags = [false, true];
+        let new_lines = tree.flatten(&OpenFolders::default(), Some(&flags));
+        let selection = reselect(&tree, &before, &new_lines, Some(head.clone()), &[head]);
+
+        assert_eq!(
+            breadcrumb(&tree, &new_lines, selection.head()),
+            ["docs", "visa"]
+        );
+        assert!(matches!(
+            new_lines[selection.head().unwrap()].kind,
+            LineKind::Folder { .. }
+        ));
+    }
+
+    #[test]
+    fn with_its_whole_folder_gone_nothing_is_selected() {
+        let before = [row("visa/passport.pdf")];
+        let tree = Tree::build(&["/docs".into()], &before, None);
+        let lines = open_lines(&tree);
+        let head = path_at(&tree, &before, &lines, Some(2));
+
+        // The added folder was removed in Settings: no rows, no lines.
+        let new_tree = Tree::build(&[], &[], None);
+        let new_lines = open_lines(&new_tree);
+        let selection = reselect(&new_tree, &[], &new_lines, Some(head.clone()), &[head]);
+
+        assert_eq!(selection.head(), None);
+        assert_eq!(selection.count(), 0);
+        assert!(breadcrumb(&new_tree, &new_lines, selection.head()).is_empty());
     }
 
     #[test]
