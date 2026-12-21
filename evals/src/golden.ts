@@ -109,7 +109,7 @@ export interface Verdict {
 }
 
 /** A run that threw. Verdicts are saved in results and sent to Braintrust, and the message
- * may quote a path or aidm's output, so only the error's kind is kept. */
+ * may quote a path or docpack's output, so only the error's kind is kept. */
 export function thrownVerdict(error: unknown): Verdict {
   const kind = error instanceof Error ? error.name : "error";
   return { pass: false, reason: `run failed: ${kind}` };
@@ -137,7 +137,7 @@ export function citesFile(expected: string[], cited: string[]): Verdict {
   return cited.some((file) => expected.includes(file)) ? PASS : fail(`cites none of ${expected.join(", ")}`);
 }
 
-/** The parts of `aidm ask --json` the scorers read, paths relative to the corpus. */
+/** The parts of `docpack ask --json` the scorers read, paths relative to the corpus. */
 export interface AskRun {
   answer: string;
   cited: string[];
@@ -158,7 +158,7 @@ export function shortRefusal(run: AskRun): Verdict {
   return PASS;
 }
 
-/** The parts of `aidm pack --json` the scorer reads: files per slot, relative to the corpus. */
+/** The parts of `docpack pack --json` the scorer reads: files per slot, relative to the corpus. */
 export interface PackRun {
   planned_by: string;
   slots: Record<string, string[]>;

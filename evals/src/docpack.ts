@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, sep } from "node:path";
-import { aidmBinary } from "./paths.ts";
+import { docpackBinary } from "./paths.ts";
 
 /** A fresh temp folder with its own index and HOME, so no run reuses another run's index
  * or extraction cache (spec §7.2). */
@@ -17,7 +17,7 @@ export interface Workspace {
 
 /** Opens a workspace on `corpus`, or on a copy without `exclude` (corpus-relative paths). */
 export function openWorkspace(corpus: string, exclude: readonly string[] = []): Workspace {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "aidm-evals-")));
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "doc-packer-evals-")));
   const home = join(dir, "home");
   mkdirSync(home);
   let corpusDir = realpathSync(corpus);
@@ -43,17 +43,17 @@ export function closeWorkspace(ws: Workspace): void {
   rmSync(ws.dir, { recursive: true, force: true });
 }
 
-/** `aidm index` on the workspace's corpus. */
+/** `docpack index` on the workspace's corpus. */
 export function indexCorpus(ws: Workspace): void {
-  const index = spawnSync(aidmBinary(), ["index", ws.corpusDir, "--db", ws.db, "--json"], {
+  const index = spawnSync(docpackBinary(), ["index", ws.corpusDir, "--db", ws.db, "--json"], {
     env: ws.env,
     encoding: "utf8",
   });
   if (index.error) {
-    throw new Error(`cannot run ${aidmBinary()} (build it with \`cargo build -p aidm-cli\`, or set AIDM_BIN): ${index.error.message}`);
+    throw new Error(`cannot run ${docpackBinary()} (build it with \`cargo build -p doc-packer-cli\`, or set AIDM_BIN): ${index.error.message}`);
   }
   if (index.status !== 0) {
-    throw new Error(`aidm index failed (exit ${index.status}): ${index.stderr}`);
+    throw new Error(`docpack index failed (exit ${index.status}): ${index.stderr}`);
   }
 }
 

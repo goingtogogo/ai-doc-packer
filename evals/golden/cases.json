@@ -1,5 +1,5 @@
 {
-  "note": "The golden set (synthetic v1 corpus only). Expected values come from evals/datasets/v1, worked out by hand, never from aidm output. Kinds: classify (one file; doc_type and any listed field must match exactly), ask (the answer states expected.value and cites one of expected.documents), refuse (an off-topic question: one short line, no tool call, nothing cited), pack (each slot gets exactly the listed files; files, when given, is the only part of the corpus the case sees).",
+  "note": "The golden set (synthetic v1 corpus only). Expected values come from evals/datasets/v1, worked out by hand, never from docpack output. Kinds: classify (one file; doc_type and any listed field must match exactly), ask (the answer states expected.value and cites one of expected.documents), refuse (an off-topic question: one short line, no tool call, nothing cited), pack (each slot gets exactly the listed files; files, when given, is the only part of the corpus the case sees).",
   "corpus": "fixtures/corpus/v1",
   "cases": [
     {
