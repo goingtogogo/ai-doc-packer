@@ -27,6 +27,19 @@ impl Selection {
         self.marked.len()
     }
 
+    /// The selected lines, top first.
+    pub fn marked(&self) -> impl Iterator<Item = usize> + '_ {
+        self.marked.iter().copied()
+    }
+
+    /// After the list is read again: the same lines at their new places. With the head
+    /// gone, the keyboard moves to the first line still marked.
+    pub fn restore(&mut self, head: Option<usize>, marked: BTreeSet<usize>) {
+        self.head = head.or_else(|| marked.first().copied());
+        self.anchor = self.head;
+        self.marked = marked;
+    }
+
     /// A plain click or arrow key: just this line.
     pub fn select_one(&mut self, ix: Option<usize>) {
         self.anchor = ix;
@@ -148,6 +161,16 @@ mod tests {
         selection.extend_to(0);
         assert_eq!(marked(&selection), [0, 1, 2]);
         assert_eq!(selection.head(), Some(0));
+    }
+
+    #[test]
+    fn a_restored_selection_without_its_head_moves_the_keyboard_to_the_first_line() {
+        let mut selection = Selection::default();
+        selection.restore(None, BTreeSet::from([5, 2]));
+        assert_eq!(marked(&selection), [2, 5]);
+        assert_eq!(selection.head(), Some(2));
+        selection.extend_to(3);
+        assert_eq!(marked(&selection), [2, 3]);
     }
 
     #[test]
