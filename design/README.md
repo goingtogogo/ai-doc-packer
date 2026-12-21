@@ -22,6 +22,6 @@ spacing steps are worked out from `font.base`, as in the app.
 
 1. Click **Download design-tokens.json**.
 2. Replace `crates/app/design-tokens.json` with it.
-3. Rebuild: `cargo run -p aidm-app`.
+3. Rebuild: `cargo run -p doc-packer`.
 
-`cargo test -p aidm-app` checks that the file parses and every colour is `#RRGGBB`.
+`cargo test -p doc-packer` checks that the file parses and every colour is `#RRGGBB`.
