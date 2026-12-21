@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use aidm_core::types::DocType;
+use doc_packer_core::types::DocType;
 use gpui_kit::component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, Selectable};
 use gpui_kit::{

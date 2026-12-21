@@ -1,22 +1,22 @@
-//! `aidm apply <plan-id>` and `aidm undo <operation-id>`. The safety rules live in core's
+//! `docpack apply <plan-id>` and `docpack undo <operation-id>`. The safety rules live in core's
 //! `apply` (ADR 0004). Output contract: `docs/cli.md`.
 
 use std::path::{Path, PathBuf};
 
-use aidm_core::apply::{ApplyPlan, KeepReason, PlanItem, apply, undo};
-use aidm_core::index::hash_file;
-use aidm_core::verify::{ItemStatus, files_to_copy};
 use anyhow::{Context, bail};
+use doc_packer_core::apply::{ApplyPlan, KeepReason, PlanItem, apply, undo};
+use doc_packer_core::index::hash_file;
+use doc_packer_core::verify::{ItemStatus, files_to_copy};
 use serde::Serialize;
 
-use aidm_core::packs::{CUSTOM_PACK_ID, Packs};
-use aidm_core::picker::preferred_file_paths;
-use aidm_core::types::DocType;
+use doc_packer_core::packs::{CUSTOM_PACK_ID, Packs};
+use doc_packer_core::picker::preferred_file_paths;
+use doc_packer_core::types::DocType;
 
 use crate::pack_cmd::{find_pack, open_index};
 use crate::path_text;
 
-/// Everything `aidm apply` was given on the command line.
+/// Everything `docpack apply` was given on the command line.
 pub struct ApplyArgs {
     pub plan_id: i64,
     pub to: PathBuf,
@@ -25,11 +25,11 @@ pub struct ApplyArgs {
     pub json: bool,
 }
 
-/// The `aidm apply --json` document. Field names and types are part of the contract.
+/// The `docpack apply --json` document. Field names and types are part of the contract.
 #[derive(Serialize)]
 struct JsonApply {
     plan_id: i64,
-    /// Pass this to `aidm undo`.
+    /// Pass this to `docpack undo`.
     operation_id: i64,
     /// The copies in plan order, then `README.txt`.
     files: Vec<JsonCreated>,
@@ -43,7 +43,7 @@ struct JsonCreated {
     hash: String,
 }
 
-/// The `aidm undo --json` document.
+/// The `docpack undo --json` document.
 #[derive(Serialize)]
 struct JsonUndo {
     operation_id: i64,
@@ -63,16 +63,16 @@ struct JsonKept {
 pub fn run_apply(args: ApplyArgs) -> anyhow::Result<()> {
     let db = open_index(
         args.db,
-        "run `aidm index`, `aidm classify` and `aidm pack` first",
+        "run `docpack index`, `docpack classify` and `docpack pack` first",
     )?;
     let plan_id = args.plan_id;
     let Some(plan) = db
         .saved_plan(plan_id)
         .context("cannot read the saved plan")?
     else {
-        bail!("no saved plan with id {plan_id}; `aidm pack` prints the id of the plan it saves");
+        bail!("no saved plan with id {plan_id}; `docpack pack` prints the id of the plan it saves");
     };
-    // The title and the checklist labels come from the pack, read as `aidm pack` does. A
+    // The title and the checklist labels come from the pack, read as `docpack pack` does. A
     // custom pack has a slot per type, named after the type.
     let pack = if plan.pack_id == CUSTOM_PACK_ID {
         let types: Vec<DocType> = plan
@@ -107,8 +107,8 @@ pub fn run_apply(args: ApplyArgs) -> anyhow::Result<()> {
         for (n, hash) in hashes.iter().enumerate() {
             let Some(source) = source_by_hash.get(hash) else {
                 bail!(
-                    "a file of plan {plan_id} is no longer in the index; run `aidm index` \
-                     and `aidm pack` again"
+                    "a file of plan {plan_id} is no longer in the index; run `docpack index` \
+                     and `docpack pack` again"
                 );
             };
             let source = PathBuf::from(source);
@@ -163,7 +163,7 @@ pub fn run_apply(args: ApplyArgs) -> anyhow::Result<()> {
             println!("created {}", file.path);
         }
         println!(
-            "Copied plan {plan_id} as operation {}; `aidm undo {}` removes the copies.",
+            "Copied plan {plan_id} as operation {}; `docpack undo {}` removes the copies.",
             output.operation_id, output.operation_id
         );
     }
@@ -176,8 +176,8 @@ fn check_unchanged(source: &Path, hash: &str) -> anyhow::Result<()> {
     let now = hash_file(source).with_context(|| format!("cannot read {}", source.display()))?;
     if now.hash != hash {
         bail!(
-            "{} changed since it was indexed; run `aidm index`, `aidm classify` and \
-             `aidm pack` again",
+            "{} changed since it was indexed; run `docpack index`, `docpack classify` and \
+             `docpack pack` again",
             source.display()
         );
     }
@@ -185,7 +185,7 @@ fn check_unchanged(source: &Path, hash: &str) -> anyhow::Result<()> {
 }
 
 pub fn run_undo(operation_id: i64, db: Option<PathBuf>, json: bool) -> anyhow::Result<()> {
-    let db = open_index(db, "run `aidm apply` first")?;
+    let db = open_index(db, "run `docpack apply` first")?;
     let report = undo(&db, operation_id)?;
     let output = JsonUndo {
         operation_id,

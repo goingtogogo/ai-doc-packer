@@ -4,14 +4,14 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use aidm_core::db::IndexDb;
-use aidm_core::index::file_name;
-use aidm_core::packs::Pack;
-use aidm_core::picker::preferred_file_paths;
-use aidm_core::rules::Outcome;
-use aidm_core::verify::{ItemStatus, VerifiedItem, VerifiedPlan, files_to_copy};
 use anyhow::Context as _;
 use chrono::NaiveDate;
+use doc_packer_core::db::IndexDb;
+use doc_packer_core::index::file_name;
+use doc_packer_core::packs::Pack;
+use doc_packer_core::picker::preferred_file_paths;
+use doc_packer_core::rules::Outcome;
+use doc_packer_core::verify::{ItemStatus, VerifiedItem, VerifiedPlan, files_to_copy};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlanCard {
@@ -161,8 +161,8 @@ fn problem_reason(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aidm_core::packs::parse_pack;
-    use aidm_core::verify::Warning;
+    use doc_packer_core::packs::parse_pack;
+    use doc_packer_core::verify::Warning;
 
     const PACK_YAML: &str = "
 id: test

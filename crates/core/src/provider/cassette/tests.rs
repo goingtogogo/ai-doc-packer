@@ -495,7 +495,7 @@ fn record_examples(dir: &Path) {
 }
 
 /// Rewrites the committed example cassettes; delete the old files first, then run
-/// `cargo test -p aidm-core write_example_cassettes -- --ignored`.
+/// `cargo test -p doc-packer-core write_example_cassettes -- --ignored`.
 #[test]
 #[ignore]
 fn write_example_cassettes() {

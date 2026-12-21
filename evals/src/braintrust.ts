@@ -1,5 +1,5 @@
 // Sends a finished golden run to Braintrust as one experiment, so runs can be compared in
-// its dashboard. The runs already happened: Eval() replays their outputs, never calls aidm.
+// its dashboard. The runs already happened: Eval() replays their outputs, never calls docpack.
 import type { GoldenCase, RunOutput, Verdict } from "./golden.ts";
 import { SCORER, scoreRun } from "./golden.ts";
 import type { GoldenResult } from "./golden-results.ts";
@@ -7,7 +7,7 @@ import { BRAINTRUST_SERVICE, readBraintrustKey } from "./keychain.ts";
 
 export const PROJECT = "ai-doc-manager";
 
-/** One finished run of a case. `output` is null when aidm gave nothing to score. */
+/** One finished run of a case. `output` is null when docpack gave nothing to score. */
 export interface GoldenRun {
   case: GoldenCase;
   run: number;
@@ -54,7 +54,7 @@ export function goldenEval(result: GoldenResult, runs: GoldenRun[], resultFile: 
   const score = ({ input, output }: { input: RowInput; output: RunOutput | null }): Score => {
     const run = byKey.get(key(input));
     if (run === undefined) return { name: SCORER[input.kind], score: 0, metadata: { reason: "unknown run" } };
-    // With no output, only the run knows why (e.g. aidm exited 1).
+    // With no output, only the run knows why (e.g. docpack exited 1).
     const verdict = output === null ? run.verdict : scoreRun(run.case, output);
     return { name: SCORER[input.kind], score: verdict.pass ? 1 : 0, metadata: { reason: verdict.reason } };
   };

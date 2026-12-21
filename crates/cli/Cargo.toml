@@ -1,16 +1,16 @@
 [package]
-name = "aidm-cli"
+name = "doc-packer-cli"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
 [[bin]]
-name = "aidm"
+name = "docpack"
 path = "src/main.rs"
 
 [dependencies]
-aidm-core = { path = "../core" }
+doc-packer-core = { path = "../core" }
 anyhow.workspace = true
 # `clock` only here: the CLI reads today's date once, for the `--as-of` default.
 chrono = { workspace = true, features = ["clock"] }

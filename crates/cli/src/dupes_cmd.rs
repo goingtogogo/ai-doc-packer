@@ -1,12 +1,14 @@
-//! `aidm dupes` (spec §4 Flow C): exact and near-duplicate groups. Read-only, no model.
+//! `docpack dupes` (spec §4 Flow C): exact and near-duplicate groups. Read-only, no model.
 //! Output contract: `docs/cli.md`.
 
 use std::collections::{BTreeSet, HashSet};
 use std::path::PathBuf;
 
-use aidm_core::db::IndexDb;
-use aidm_core::dupes::{DuplicateKind, DuplicatePair, candidates_from_index, find_duplicates};
 use anyhow::{Context, bail};
+use doc_packer_core::db::IndexDb;
+use doc_packer_core::dupes::{
+    DuplicateKind, DuplicatePair, candidates_from_index, find_duplicates,
+};
 use serde::Serialize;
 
 use crate::index_cmd::default_db_path;
@@ -60,7 +62,7 @@ pub fn run(db: Option<PathBuf>, json: bool) -> anyhow::Result<()> {
     // Opening a missing file would create an empty index: this command must not write.
     if !db_path.exists() {
         bail!(
-            "no index database at {}; run `aidm index` first",
+            "no index database at {}; run `docpack index` first",
             db_path.display()
         );
     }
@@ -77,7 +79,7 @@ pub fn run(db: Option<PathBuf>, json: bool) -> anyhow::Result<()> {
     if !candidates.is_empty() && !classified {
         eprintln!(
             "warning: no classified files, so only exact duplicates can be found; \
-             run `aidm classify` first"
+             run `docpack classify` first"
         );
     }
 

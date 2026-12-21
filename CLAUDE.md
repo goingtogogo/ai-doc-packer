@@ -10,9 +10,9 @@ touches before changing anything. Decisions and their reasons live in `docs/deci
 crates/core    all logic: index, extract, classify, packs, rules, planner, apply/undo,
                telemetry, and the Provider every model call goes through (rig, with
                mock and record/replay below it). No UI deps.
-crates/cli     binary `aidm` (index | classify | pack | ask | apply | undo | dupes, all with --json)
+crates/cli     binary `docpack` (index | classify | pack | ask | apply | undo | dupes, all with --json)
 crates/app     GPUI + gpui-component desktop app; thin layer over core. macOS only.
-evals/         TypeScript golden set (live, owner only); calls `aidm ... --json`, sends runs to Braintrust
+evals/         TypeScript golden set (live, owner only); calls `docpack ... --json`, sends runs to Braintrust
 fixtures/      synthetic document generator (TS) + generated corpus
 packs/         pack definitions (YAML)       prompts/  versioned prompt files
 ```
@@ -20,13 +20,13 @@ packs/         pack definitions (YAML)       prompts/  versioned prompt files
 ## Commands
 
 Rust is pinned to stable by `rust-toolchain.toml`. Root commands build only `core` and
-`cli` (`default-members`); the macOS-only `app` crate is `aidm-app` and must be built with `-p aidm-app`.
+`cli` (`default-members`); the macOS-only `app` crate is `doc-packer` and must be built with `-p doc-packer`.
 
 ```sh
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
-cargo test                      # add -p aidm-core or -p aidm-cli to stay in your area
-cargo run -p aidm-cli           # runs `aidm` (no args: prints help; see docs/cli.md)
+cargo test                      # add -p doc-packer-core or -p doc-packer-cli to stay in your area
+cargo run -p doc-packer-cli      # runs `docpack` (no args: prints help; see docs/cli.md)
 ```
 CI (`.github/workflows/ci.yml`, ubuntu-latest) runs the same three checks, with
 `cargo test --locked`, on every PR and push to `main`. `app.yml` lints, builds and tests the app on macOS only

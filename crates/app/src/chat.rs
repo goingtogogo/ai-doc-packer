@@ -3,10 +3,10 @@
 
 use std::collections::HashMap;
 
-use aidm_core::agent::tools::{
+use doc_packer_core::agent::tools::{
     CHECK_PACK, CLASSIFY_DOCUMENT, PROPOSE_PACK, READ_DOCUMENT, SEARCH_DOCUMENTS, UNDO_LAST_APPLY,
 };
-use aidm_core::agent::{ChatTurn, shown_text};
+use doc_packer_core::agent::{ChatTurn, shown_text};
 
 use crate::pipeline::{Event, Reply};
 
@@ -139,7 +139,7 @@ pub fn history_turn(message: &str, reply: &Reply) -> ChatTurn {
     let mut assistant = reply.text.trim().to_string();
     if let Some(card) = &reply.card {
         let pack = &card.pack;
-        let named = if pack.id == aidm_core::packs::CUSTOM_PACK_ID {
+        let named = if pack.id == doc_packer_core::packs::CUSTOM_PACK_ID {
             let types: Vec<&str> = pack
                 .requirements
                 .iter()
@@ -166,7 +166,7 @@ pub fn history_turn(message: &str, reply: &Reply) -> ChatTurn {
 mod tests {
     use super::*;
     use crate::plan_card::PlanCard;
-    use aidm_core::packs::parse_pack;
+    use doc_packer_core::packs::parse_pack;
 
     #[test]
     fn tool_calls_show_as_steps_between_the_text() {

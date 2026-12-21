@@ -3,7 +3,7 @@
 
 use std::ops::ControlFlow;
 
-use aidm_core::provider::{ApiKey, ChatRequest, Message, Provider};
+use doc_packer_core::provider::{ApiKey, ChatRequest, Message, Provider};
 use mockito::Matcher;
 
 #[test]

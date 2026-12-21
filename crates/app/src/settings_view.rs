@@ -12,7 +12,7 @@ use gpui_kit::{
     ParentElement as _, Render, Styled as _, Subscription, Task, Window, div, img, px,
 };
 
-use aidm_core::provider::{ApiKey, KeyError, KeychainKeySource};
+use doc_packer_core::provider::{ApiKey, KeyError, KeychainKeySource};
 
 use crate::assets::APP_ICON;
 use crate::backend::{KEYCHAIN_SERVICE_ENV, key_source};

@@ -1,4 +1,4 @@
-//! `aidm index` tests: they pin the `--json` contract, on synthetic files in a temp folder
+//! `docpack index` tests: they pin the `--json` contract, on synthetic files in a temp folder
 //! with an explicit `--db`.
 
 use std::fs;
@@ -8,23 +8,23 @@ use assert_cmd::Command;
 use serde_json::Value;
 use tempfile::TempDir;
 
-fn aidm() -> Command {
-    Command::cargo_bin("aidm").expect("aidm binary not built")
+fn docpack() -> Command {
+    Command::cargo_bin("docpack").expect("docpack binary not built")
 }
 
-/// Run `aidm index <roots> --db <db> --json` and parse stdout as JSON.
+/// Run `docpack index <roots> --db <db> --json` and parse stdout as JSON.
 fn index_json(db: &Path, roots: &[&Path]) -> Value {
-    let output = aidm()
+    let output = docpack()
         .arg("index")
         .args(roots)
         .arg("--db")
         .arg(db)
         .arg("--json")
         .output()
-        .expect("failed to run aidm");
+        .expect("failed to run docpack");
     assert!(
         output.status.success(),
-        "aidm failed: {}",
+        "docpack failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
     // stdout must be nothing but the JSON document.
@@ -185,7 +185,7 @@ fn relative_root_is_stored_as_absolute_path() {
     let passport = write(&tmp.path().join("docs/passport.pdf"), b"passport");
     let db = tmp.path().join("index.sqlite");
 
-    let output = aidm()
+    let output = docpack()
         .current_dir(tmp.path())
         .args(["index", "docs", "--json", "--db"])
         .arg(&db)
@@ -205,7 +205,7 @@ fn missing_folder_fails_and_names_it() {
     let missing = tmp.path().join("missing");
     let db = tmp.path().join("index.sqlite");
 
-    let output = aidm()
+    let output = docpack()
         .arg("index")
         .arg(&docs)
         .arg(&missing)
@@ -243,7 +243,7 @@ fn unreadable_file_is_a_warning_and_keeps_its_row() {
     write(&locked, b"after, and longer");
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
 
-    let output = aidm()
+    let output = docpack()
         .arg("index")
         .arg(&docs)
         .arg("--db")
@@ -274,7 +274,7 @@ fn human_output_without_json() {
     write(&docs.join("passport.pdf"), b"passport");
     let db = tmp.path().join("index.sqlite");
 
-    let output = aidm()
+    let output = docpack()
         .arg("index")
         .arg(&docs)
         .arg("--db")
@@ -299,7 +299,7 @@ fn default_db_lives_in_app_data_folder() {
     write(&docs.join("passport.pdf"), b"passport");
 
     // Point the data folder at the temp home so the real one is never touched.
-    aidm()
+    docpack()
         .env("HOME", &home)
         .env_remove("XDG_DATA_HOME")
         .arg("index")
@@ -322,7 +322,7 @@ fn index_moves_the_old_data_folder_to_the_new_name() {
     fs::create_dir_all(&old).unwrap();
     fs::write(old.join("app.toml"), b"owner_name = \"Alex Example\"\n").unwrap();
 
-    aidm()
+    docpack()
         .env("HOME", &home)
         .env_remove("XDG_DATA_HOME")
         .arg("index")
@@ -350,12 +350,12 @@ fn data_dir_in(home: &Path) -> PathBuf {
 
 #[test]
 fn index_needs_at_least_one_folder() {
-    aidm().arg("index").assert().failure().code(2);
+    docpack().arg("index").assert().failure().code(2);
 }
 
 #[test]
 fn unknown_subcommand_fails() {
-    aidm().arg("frobnicate").assert().failure().code(2);
+    docpack().arg("frobnicate").assert().failure().code(2);
 }
 
 /// BLAKE3 of `bytes` as lower-case hex, computed independently of the binary under test.

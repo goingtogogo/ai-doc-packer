@@ -3,14 +3,14 @@
 
 use std::path::{Path, PathBuf};
 
-use aidm_core::db::IndexDb;
-use aidm_core::file_actions::{
+use anyhow::Context as _;
+use doc_packer_core::db::IndexDb;
+use doc_packer_core::file_actions::{
     ActionKind, ActionReport, ActionUndoReport, SkipReason, UndoKeep, copy_files, move_files,
     rename_file, undo_action,
 };
-use aidm_core::index::{file_name, hash_file};
-use aidm_core::types::DocType;
-use anyhow::Context as _;
+use doc_packer_core::index::{file_name, hash_file};
+use doc_packer_core::types::DocType;
 
 /// What the user asked the list to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -353,9 +353,9 @@ mod tests {
         }
     }
 
-    fn passport_answer() -> aidm_core::classify::Classification {
-        aidm_core::classify::Classification {
-            fields: aidm_core::types::DocumentFields {
+    fn passport_answer() -> doc_packer_core::classify::Classification {
+        doc_packer_core::classify::Classification {
+            fields: doc_packer_core::types::DocumentFields {
                 doc_type: DocType::Passport,
                 confidence: 0.4,
                 person_name: None,

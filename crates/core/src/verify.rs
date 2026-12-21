@@ -25,7 +25,7 @@ pub enum ItemStatus {
 }
 
 impl ItemStatus {
-    /// The same words `aidm pack` uses for a slot's status.
+    /// The same words `docpack pack` uses for a slot's status.
     pub fn as_str(self) -> &'static str {
         match self {
             ItemStatus::Ok => "ok",
@@ -145,7 +145,7 @@ pub fn verify(
         }
         warnings.extend(copy_warnings(&copy_of));
         // The owner's files of an accepted type: with none, the slot is missing, not a
-        // problem, as in `aidm pack`. Another person's passport never fills the slot.
+        // problem, as in `docpack pack`. Another person's passport never fills the slot.
         let mut owner_files = 0;
         for (results, &file) in check.per_candidate.iter().zip(&positions) {
             for result in results {

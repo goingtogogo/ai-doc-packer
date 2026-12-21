@@ -206,7 +206,7 @@ All test documents are fake, made by the generator in `fixtures/`.
 
 ```mermaid
 flowchart LR
-    core[crates/core<br/>all the logic] --> cli[crates/cli<br/>the aidm command]
+    core[crates/core<br/>all the logic] --> cli[crates/cli<br/>the docpack command]
     core --> app[crates/app<br/>the Mac app]
     cli --> evals[evals/<br/>golden set]
     packs[packs/*.yaml<br/>pack rules as data] --> core
@@ -217,7 +217,7 @@ flowchart LR
   verify, apply and undo. The CLI and the app are thin layers on top. Every model call
   goes through core's `Provider`, which is built on rig and can be live, mock, record or
   replay.
-- **cli** is the `aidm` command. `aidm pack` and `aidm ask` run the same agent as the app
+- **cli** is the `docpack` command. `docpack pack` and `docpack ask` run the same agent as the app
   ([cli.md](cli.md)).
 - **Packs are data.** A pack is a YAML file. Each document type has default rules in
   `packs/types/doc-types.yaml`, so you can also ask for a custom pack ("a pack with my

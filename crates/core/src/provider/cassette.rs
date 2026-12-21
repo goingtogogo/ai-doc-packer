@@ -190,7 +190,7 @@ struct Recording {
     inner: Provider,
     dir: PathBuf,
     // A failed write is not the provider's fault, so the reply is still returned and the
-    // failure is kept here for `aidm --record` to check at the end of the run.
+    // failure is kept here for `docpack --record` to check at the end of the run.
     write_errors: Mutex<Vec<CassetteError>>,
     // Replies not saved because their key already had a cassette.
     skipped: Mutex<usize>,
@@ -283,7 +283,7 @@ impl ReplayProvider {
         }
     }
 
-    /// Every key with no usable cassette so far, oldest first. `aidm --replay` exits non-zero
+    /// Every key with no usable cassette so far, oldest first. `docpack --replay` exits non-zero
     /// if any, so a miss in any step fails the run.
     pub fn misses(&self) -> Vec<CassetteKey> {
         self.misses

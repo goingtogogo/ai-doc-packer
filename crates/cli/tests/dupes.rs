@@ -1,4 +1,4 @@
-//! `aidm dupes` tests: they pin the `--json` contract. Nothing is classified here, so only
+//! `docpack dupes` tests: they pin the `--json` contract. Nothing is classified here, so only
 //! exact duplicates are found; `replay_v1.rs` covers near ones.
 
 use std::fs;
@@ -8,13 +8,13 @@ use assert_cmd::Command;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-fn aidm() -> Command {
-    Command::cargo_bin("aidm").expect("aidm binary not built")
+fn docpack() -> Command {
+    Command::cargo_bin("docpack").expect("docpack binary not built")
 }
 
-/// `aidm index <dir> --db <db>`.
+/// `docpack index <dir> --db <db>`.
 fn index(dir: &Path, db: &Path) {
-    aidm()
+    docpack()
         .arg("index")
         .arg(dir)
         .arg("--db")
@@ -27,7 +27,7 @@ fn index(dir: &Path, db: &Path) {
 fn a_missing_database_fails_and_is_not_created() {
     let tmp = TempDir::new().unwrap();
     let db = tmp.path().join("index.sqlite");
-    let output = aidm()
+    let output = docpack()
         .args(["dupes", "--json", "--db"])
         .arg(&db)
         .output()
@@ -35,7 +35,7 @@ fn a_missing_database_fails_and_is_not_created() {
     assert_eq!(output.status.code(), Some(1));
     assert!(output.stdout.is_empty());
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("aidm index"), "{stderr}");
+    assert!(stderr.contains("docpack index"), "{stderr}");
     assert!(!db.exists(), "dupes must not create a database");
 }
 
@@ -55,14 +55,14 @@ fn unclassified_copies_are_exact_groups_with_a_warning() {
     let db = tmp.path().join("index.sqlite");
     index(&docs, &db);
 
-    let output = aidm()
+    let output = docpack()
         .args(["dupes", "--json", "--db"])
         .arg(&db)
         .output()
         .unwrap();
     assert!(output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("run `aidm classify`"), "{stderr}");
+    assert!(stderr.contains("run `docpack classify`"), "{stderr}");
 
     let out: Value = serde_json::from_slice(&output.stdout).unwrap();
     let docs = fs::canonicalize(&docs).unwrap();
@@ -99,7 +99,7 @@ fn an_empty_index_has_no_groups_and_no_warning() {
     let db = tmp.path().join("index.sqlite");
     index(&docs, &db);
 
-    let output = aidm()
+    let output = docpack()
         .args(["dupes", "--json", "--db"])
         .arg(&db)
         .output()

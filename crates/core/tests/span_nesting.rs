@@ -5,11 +5,11 @@ use std::io::Write;
 use std::ops::ControlFlow;
 use std::sync::{Arc, Mutex};
 
-use aidm_core::pricing::Pricing;
-use aidm_core::provider::{
+use doc_packer_core::pricing::Pricing;
+use doc_packer_core::provider::{
     ChatRequest, ChatResponse, FinishReason, Message, MockProvider, MockStep, Provider, Usage,
 };
-use aidm_core::telemetry::{Step, TraceContext, step_span, traced_chat};
+use doc_packer_core::telemetry::{Step, TraceContext, step_span, traced_chat};
 
 /// Collects everything the subscriber writes, so the test can search it.
 #[derive(Clone, Default)]

@@ -7,9 +7,9 @@ use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
-use aidm_core::agent::ChatTurn;
-use aidm_core::packs::{Pack, Packs};
-use aidm_core::rules::OwnerProfile;
+use doc_packer_core::agent::ChatTurn;
+use doc_packer_core::packs::{Pack, Packs};
+use doc_packer_core::rules::OwnerProfile;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::text::TextViewState;
 use gpui_kit::{

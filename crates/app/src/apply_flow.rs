@@ -3,13 +3,15 @@
 
 use std::path::{Path, PathBuf};
 
-use aidm_core::apply::{ApplyError, ApplyPlan, KeepReason, PlanItem, UndoReport, apply, undo};
-use aidm_core::db::IndexDb;
-use aidm_core::index::hash_file;
-use aidm_core::packs::Pack;
-use aidm_core::picker::preferred_file_paths;
-use aidm_core::verify::{ItemStatus, files_to_copy};
 use anyhow::{Context as _, bail};
+use doc_packer_core::apply::{
+    ApplyError, ApplyPlan, KeepReason, PlanItem, UndoReport, apply, undo,
+};
+use doc_packer_core::db::IndexDb;
+use doc_packer_core::index::hash_file;
+use doc_packer_core::packs::Pack;
+use doc_packer_core::picker::preferred_file_paths;
+use doc_packer_core::verify::{ItemStatus, files_to_copy};
 
 use crate::user_actions::count_text;
 
@@ -90,7 +92,7 @@ pub fn build_apply_plan(
     else {
         bail!("the plan is no longer saved; run the pack again");
     };
-    // The same copy as `aidm apply` and the Plan card: the original over a ` (1)` copy.
+    // The same copy as `docpack apply` and the Plan card: the original over a ` (1)` copy.
     let files = db.current_files().context("cannot read the index")?;
     let sources = preferred_file_paths(&files);
 
@@ -121,7 +123,7 @@ pub fn build_apply_plan(
                     source.display()
                 );
             }
-            // Same names as `aidm apply`: `passport`, or `payslips-1`, `payslips-2`.
+            // Same names as `docpack apply`: `passport`, or `payslips-1`, `payslips-2`.
             let name = if hashes.len() == 1 {
                 item.requirement_id.clone()
             } else {
@@ -239,8 +241,8 @@ pub fn keep_reason_text(reason: KeepReason) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aidm_core::packs::parse_pack;
-    use aidm_core::verify::{VerifiedItem, VerifiedPlan};
+    use doc_packer_core::packs::parse_pack;
+    use doc_packer_core::verify::{VerifiedItem, VerifiedPlan};
     use std::fs;
     use tempfile::TempDir;
 
@@ -535,7 +537,7 @@ requirements:
         let report = UndoReport {
             removed: Vec::new(),
             missing: Vec::new(),
-            kept: vec![aidm_core::apply::KeptFile {
+            kept: vec![doc_packer_core::apply::KeptFile {
                 path: PathBuf::from("/pack/01-passport.pdf"),
                 reason: KeepReason::CouldNotRemove,
             }],

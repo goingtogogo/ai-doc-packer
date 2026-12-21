@@ -154,7 +154,7 @@ pub fn folder_name(folder: &Path) -> String {
 mod tests {
     use super::*;
     use crate::rows::make_row;
-    use aidm_core::index::IndexedFile;
+    use doc_packer_core::index::IndexedFile;
 
     fn paths(list: &[&str]) -> Vec<PathBuf> {
         list.iter().map(PathBuf::from).collect()

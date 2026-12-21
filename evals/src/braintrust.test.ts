@@ -19,7 +19,7 @@ const refuse: RefuseCase = { id: "r1", kind: "refuse", owner: "Priya", as_of: "2
 const runs: GoldenRun[] = [
   { case: classify, run: 1, output: { path: "priya/p60.pdf", doc_type: "p45" }, verdict: { pass: false, reason: "doc_type: got p45, want p60" } },
   { case: ask, run: 1, output: { answer: "It expires on 31 May 2032.", cited: ["priya/passport.pdf"], turns: 2 }, verdict: { pass: true, reason: "" } },
-  { case: ask, run: 2, output: null, verdict: { pass: false, reason: "aidm ask exited 1" } },
+  { case: ask, run: 2, output: null, verdict: { pass: false, reason: "docpack ask exited 1" } },
   { case: refuse, run: 1, output: { answer: "I only help with your documents.", cited: [], turns: 1 }, verdict: { pass: true, reason: "" } },
 ];
 
@@ -60,7 +60,7 @@ test("one row per finished run, matched across experiments by case and run", () 
   assert.deepEqual(golden.data[1].metadata, { owner: "Priya", as_of: "2026-12-10" });
 });
 
-test("the task returns the recorded output and never runs aidm", () => {
+test("the task returns the recorded output and never runs docpack", () => {
   assert.deepEqual(golden.task(golden.data[1].input), runs[1].output);
   assert.equal(golden.task(golden.data[2].input), null);
   const unknown = { case: "x", kind: "refuse" as const, run: 9 };
@@ -71,7 +71,7 @@ test("each row is scored by its kind's golden.ts scorer, with the run's verdict"
   assert.deepEqual(scoresOf(golden), [
     [{ name: "exactValue", score: 0, metadata: { reason: "doc_type: got p45, want p60" } }],
     [{ name: "scoreAsk", score: 1, metadata: { reason: "" } }],
-    [{ name: "scoreAsk", score: 0, metadata: { reason: "aidm ask exited 1" } }],
+    [{ name: "scoreAsk", score: 0, metadata: { reason: "docpack ask exited 1" } }],
     [{ name: "shortRefusal", score: 1, metadata: { reason: "" } }],
   ]);
 });

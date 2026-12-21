@@ -1,6 +1,6 @@
-# `aidm` command-line contract
+# `docpack` command-line contract
 
-The eval harness (ADR 0002) runs `aidm ... --json` and parses stdout. **The `--json`
+The eval harness (ADR 0002) runs `docpack ... --json` and parses stdout. **The `--json`
 output is an API:** fields may be added, but renaming or removing a field, or changing
 its type or unit, breaks evals. Change this file, the CLI and its tests
 (`crates/cli/tests/`) in the same PR.
@@ -11,9 +11,9 @@ General rules for every subcommand:
   errors go to stderr.
 - Exit codes: `0` success (including partial success, see each command), `1` the command
   failed, `2` bad usage (unknown subcommand, missing argument, unknown flag).
-- `aidm --version` prints `aidm <version>`.
+- `docpack --version` prints `docpack <version>`.
 
-## `aidm index <dir>... [--db <path>] [--json]`
+## `docpack index <dir>... [--db <path>] [--json]`
 
 Walks the given folders, hashes every supported document (pdf, png, jpg, jpeg, heic) that
 is new or changed since the last run, and updates the index database.
@@ -30,8 +30,8 @@ is new or changed since the last run, and updates the index database.
 - Linux: `$XDG_DATA_HOME/ai-doc-packer/index.sqlite`
   (default `~/.local/share/ai-doc-packer/index.sqlite`)
 
-**The index mirrors exactly the folders of the last run.** Running `aidm index A` and then
-`aidm index B` on the same database removes A's files from it. Pass every folder each time.
+**The index mirrors exactly the folders of the last run.** Running `docpack index A` and then
+`docpack index B` on the same database removes A's files from it. Pass every folder each time.
 A file that could not be read keeps its row (it is counted in `errors`, not `removed`).
 
 **Folders:** each folder is resolved to its absolute, canonical path (symlinks in the
@@ -88,9 +88,9 @@ run (counted in `stats.errors`) keeps its row with its **previous** `size`, `mti
 | `removed` | Index rows dropped because the file is no longer under the given folders. |
 | `errors` | Paths that could not be read (details on stderr). |
 
-## `aidm classify --provider mock|live | --replay <dir> [options] [--json]`
+## `docpack classify --provider mock|live | --replay <dir> [options] [--json]`
 
-Extracts the text of every file the latest `aidm index` run found (stale rows are left
+Extracts the text of every file the latest `docpack index` run found (stale rows are left
 out; images and scanned PDF pages are sent to the vision model), then classifies each
 into a document type with the §7.3 fields, using the fallback chain (spec §7).
 Extractions are cached by hash; every file is classified again on each run, so a new
@@ -98,7 +98,7 @@ prompt or model always takes effect.
 
 | Argument | Meaning |
 |---|---|
-| `--db <path>` | Index database file, as for `aidm index`. It must exist: run `aidm index` first, or the command fails with exit `1`. |
+| `--db <path>` | Index database file, as for `docpack index`. It must exist: run `docpack index` first, or the command fails with exit `1`. |
 | `--config <path>` | Provider config (`provider.toml`). Default: `provider.toml` in the app data folder. A missing file means the built-in defaults. |
 | `--provider mock\|live` | Who answers the model calls. Required unless `--replay` is given; there is no default, so a forgotten flag never starts paid calls. `live` reads the API key from Keychain and **costs money**: tests and CI never use it. |
 | `--mock-script <path>` | With `--provider mock` (required there): scripted replies as JSON (format: `MockProvider::from_json`): either one array used by every model call in order, or an object with one array per role, `{"classify": [...], "agent": [...]}`, so classify calls never use up the agent's replies. |
@@ -186,17 +186,17 @@ that never holds document text.
 `stats`: `classified` and `errors` count the two lists; `fallback_levels` has four
 counts, files answered at level 0, 1, 2 and 3.
 
-## `aidm pack <id> | --types <a,b> --owner <name> --provider mock|live | --replay <dir> | --no-planner [options] [--json]`
+## `docpack pack <id> | --types <a,b> --owner <name> --provider mock|live | --replay <dir> | --no-planner [options] [--json]`
 
 Chooses files for each requirement of a pack from the classifications stored by the last
-`aidm classify` run, checks them with the deterministic rules (spec §5, §7.5), and saves
-the result as a plan for `aidm apply`.
+`docpack classify` run, checks them with the deterministic rules (spec §5, §7.5), and saves
+the result as a plan for `docpack apply`.
 
 By default the **chat agent** chooses (spec §7.4): a model picks documents through its
 tools (`search_documents`, `read_document`, `classify_document`, `check_pack`,
 `propose_pack`, `undo_last_apply`; none sees a path or copies a file) in at most 10 turns,
 and gives one reason per requirement (`rationale`). The agent never undoes an apply: if
-it proposes one, stderr says which `aidm undo` command would do it. The verify step then re-runs every rule
+it proposes one, stderr says which `docpack undo` command would do it. The verify step then re-runs every rule
 on its choice: the status of each requirement comes from the rules alone, never from the
 model. With `--no-planner` the **rules-only picker** below chooses, and no model is
 called.
@@ -209,9 +209,9 @@ called.
 | `--packs-dir <dir>` | Folder of pack YAML files. Default: `packs`, relative to the working folder (the repo root). The eval harness passes it. Named packs also get the default rules of `types/doc-types.yaml` for their types, after their own (a rule the pack already names is not added twice). |
 | `--owner <name>` | The owner's name, for `name_matches_owner`. Required, unless `--replay` is given and the cassette folder's `defaults.toml` has an `[owner]` (then its `name` and `aliases` are used; `--owner-alias` applies only with `--owner`). Never sent to the model. |
 | `--owner-alias <name>` | Another spelling of the owner's name (maiden name, short first name). Repeat for more. |
-| `--db <path>` | Index database file, as for `aidm index`. It must exist, or the command fails with exit `1`. |
+| `--db <path>` | Index database file, as for `docpack index`. It must exist, or the command fails with exit `1`. |
 | `--no-planner` | Rules only; call no model. Cannot be combined with the five provider flags below (exit `2`). |
-| `--provider mock\|live`, `--mock-script <path>`, `--record <dir>`, `--replay <dir>`, `--config <path>` | Who answers the agent's model calls, exactly as for `aidm classify` (same rules, same Keychain key, same exit `2` combinations). One of `--provider`, `--replay` or `--no-planner` is required, so a forgotten flag never starts paid calls. A `--mock-script` holds the agent's turns only: `aidm pack` classifies nothing. |
+| `--provider mock\|live`, `--mock-script <path>`, `--record <dir>`, `--replay <dir>`, `--config <path>` | Who answers the agent's model calls, exactly as for `docpack classify` (same rules, same Keychain key, same exit `2` combinations). One of `--provider`, `--replay` or `--no-planner` is required, so a forgotten flag never starts paid calls. A `--mock-script` holds the agent's turns only: `docpack pack` classifies nothing. |
 | `--json` | Print the result as JSON (shape below) instead of a short report. |
 
 **When the agent fails** (the model call fails, its reply is cut off at `max_tokens`,
@@ -223,7 +223,7 @@ holds the agent's own fixed message, never the provider's text.
 command exits `1` with an empty stdout, so stale cassettes fail CI. If no file has a
 classification, the model is not called: `planner_skipped` is warned instead.
 
-**Record and replay** work as for `aidm classify`: the result is printed first, then a
+**Record and replay** work as for `docpack classify`: the result is printed first, then a
 cassette that could not be written fails the command with exit `1`. A cassette folder may
 hold a `defaults.toml` for replays that leave out `--as-of` or `--owner`; a given flag
 always wins:
@@ -266,7 +266,7 @@ aliases = []
 
 **Exit code:** `0` whatever the rule outcomes are: an incomplete pack is an answer, not an
 error. If no file has a classification, stderr says ``warning: no classified files; run
-`aidm classify` first`` and every required slot is `missing`.
+`docpack classify` first`` and every required slot is `missing`.
 
 ### JSON output
 
@@ -318,7 +318,7 @@ error. If no file has a classification, stderr says ``warning: no classified fil
 | `complete` | boolean | `true` when every requirement is `ok`. |
 | `requirements` | array | One entry per requirement, in pack order (below). |
 | `stats` | object | `ok`, `problem`, `missing`: how many requirements have each status. `unclassified_files`: distinct files (by hash) in the latest index run with no stored classification. |
-| `plan_id` | integer | The saved plan, for `aidm apply <plan-id>`. |
+| `plan_id` | integer | The saved plan, for `docpack apply <plan-id>`. |
 | `planned_by` | string | `model`: the planner chose and verify checked. `rules`: the rules-only picker chose (`--no-planner`, or a fallback; see `warnings`). |
 | `warnings` | array | `{ "code", "message" }` objects. `code` is `planner_failed` (the planner gave no plan; the rules picked) or `planner_skipped` (nothing classified, so no model call). Match on `code`; the message's wording may change. Empty when there is nothing to say. |
 
@@ -379,12 +379,12 @@ The `rejected_because` codes:
 | `not_newest` | `most_recent`: another file was issued later. |
 | `not_chosen` | Agent only: the model did not choose it, and no rule would leave it out. |
 
-## `aidm ask "<question>" --owner <name> --provider mock|live | --replay <dir> [options] [--json]`
+## `docpack ask "<question>" --owner <name> --provider mock|live | --replay <dir> [options] [--json]`
 
 Asks the chat agent one question about the indexed documents, e.g. "When does my
-passport expire?". It uses the same tools as `aidm pack` in at most 10 turns, and changes
+passport expire?". It uses the same tools as `docpack pack` in at most 10 turns, and changes
 no files. If the model proposes undoing the last apply (`undo_last_apply` only proposes),
-`undo` names it and nothing is removed: the user runs `aidm undo <operation_id>` to do it. Every flag means what it does for `aidm pack` (`--as-of`, `--owner`,
+`undo` names it and nothing is removed: the user runs `docpack undo <operation_id>` to do it. Every flag means what it does for `docpack pack` (`--as-of`, `--owner`,
 `--owner-alias`, `--packs-dir`, `--db`, and the provider flags); there is no
 `--no-planner`, and no fallback: a failed run exits `1` with its own fixed message,
 never the provider's text. Without `--json` it prints the answer, then one line per
@@ -408,13 +408,13 @@ cited document.
 |---|---|---|
 | `as_of` | string | The date the answer was judged against. |
 | `answer` | string | The model's answer. It cites documents as `[d1]`; it is not checked by the rules. |
-| `documents` | array | The documents the answer cites, once each, in the order it names them. An id that is not a document is left out. `id` is only stable within one run; `path` is the preferred copy, as in `aidm apply`. |
+| `documents` | array | The documents the answer cites, once each, in the order it names them. An id that is not a document is left out. `id` is only stable within one run; `path` is the preferred copy, as in `docpack apply`. |
 | `turns` | integer | Model turns the answer took, 1 to 10. |
 | `undo` | object or null | An undo the model proposed and nobody ran: `{ "operation_id", "files" }`, where `files` counts the apply's copies not yet undone. `null` when none was proposed. |
 
-## `aidm apply <plan-id> --to <dir> [--packs-dir <dir>] [--db <path>] [--json]`
+## `docpack apply <plan-id> --to <dir> [--packs-dir <dir>] [--db <path>] [--json]`
 
-Copies the files of a plan saved by `aidm pack` into `<dir>` (created if missing) and
+Copies the files of a plan saved by `docpack pack` into `<dir>` (created if missing) and
 writes a `README.txt` checklist, then logs every file it created (spec §7.7, ADR 0004).
 Calls no model.
 
@@ -434,13 +434,13 @@ Calls no model.
 
 | Argument | Meaning |
 |---|---|
-| `<plan-id>` | The `plan_id` from `aidm pack`. An unknown id is exit `1`. |
+| `<plan-id>` | The `plan_id` from `docpack pack`. An unknown id is exit `1`. |
 | `--to <dir>` | The folder to copy into. Stored as an absolute path. |
 | `--packs-dir <dir>` | Folder of pack YAML files, for the README's title and labels. Default `packs`. |
-| `--db <path>` | Index database file, as for `aidm index`. It must exist. |
+| `--db <path>` | Index database file, as for `docpack index`. It must exist. |
 | `--json` | Print the result as JSON instead of one line per file. |
 
-If copying fails part-way, the command exits `1` and stderr names the operation id: `aidm
+If copying fails part-way, the command exits `1` and stderr names the operation id: `docpack
 undo <id>` removes what was copied.
 
 ```json
@@ -457,12 +457,12 @@ undo <id>` removes what was copied.
 | Field | Type | Meaning |
 |---|---|---|
 | `plan_id` | integer | As given. |
-| `operation_id` | integer | Pass it to `aidm undo`. |
+| `operation_id` | integer | Pass it to `docpack undo`. |
 | `files` | array | The copies in plan order, then `README.txt`. `path`: the new file, absolute. `source`: the file it was copied from, `null` for `README.txt`. `hash`: BLAKE3 of the bytes written. |
 
-## `aidm undo <operation-id> [--db <path>] [--json]`
+## `docpack undo <operation-id> [--db <path>] [--json]`
 
-Removes the files one `aidm apply` created, but only those still unchanged: same hash,
+Removes the files one `docpack apply` created, but only those still unchanged: same hash,
 same file (device and inode), and with their source still in place, so undo never
 removes the last copy of a document. Anything else is kept and reported. Folders and the
 user's own files are never removed. Safe to run again: removed files are skipped, kept
@@ -485,30 +485,30 @@ ones are looked at again. Exit `0` even when files are kept; an unknown id is ex
 | `kept` | array | Left in place: `path` and a `reason` code: `changed` (edited since), `replaced` (another file now at the path), `used_by_later_apply`, `unreadable`, `source_gone` (the original is gone or changed, so this may be the last copy), `could_not_remove` (the delete failed; a later undo tries again). |
 | `already_undone` | integer | Files an earlier undo already removed or found missing. |
 
-## `aidm dupes [--db <path>] [--json]`
+## `docpack dupes [--db <path>] [--json]`
 
 Lists groups of files that hold the same document (spec §4 Flow C). **Read-only:** it
 changes no user file, calls no model and stores no new rows (opening the database may
 still bring its schema up to date, as every command does).
 
-- **Exact** duplicates have the same content hash. They need only `aidm index`.
+- **Exact** duplicates have the same content hash. They need only `docpack index`.
 - **Near** duplicates are the same document with different bytes (a scan, a photo, a
   re-saved download). They need the classifications and extracted text stored by
-  `aidm classify`: two files are near duplicates when they agree on the doc type, the
+  `docpack classify`: two files are near duplicates when they agree on the doc type, the
   person and the type's key date, and their texts share almost all their words (the rules
   are in `crates/core/src/dupes.rs`).
 
-Only the files the latest `aidm index` run found are compared; empty files are left out
+Only the files the latest `docpack index` run found are compared; empty files are left out
 (they all share one hash but are not copies of a document).
 
 | Argument | Meaning |
 |---|---|
-| `--db <path>` | Index database file, as for `aidm index`. It must exist, or the command fails with exit `1` (and no database is created). |
+| `--db <path>` | Index database file, as for `docpack index`. It must exist, or the command fails with exit `1` (and no database is created). |
 | `--json` | Print the result as JSON (shape below) instead of a short report. |
 
 **Exit code:** `0` whether or not duplicates are found. If the index has files but none has a
 classification, stderr says ``warning: no classified files, so only exact duplicates can be found; run
-`aidm classify` first``.
+`docpack classify` first``.
 
 ### JSON output
 

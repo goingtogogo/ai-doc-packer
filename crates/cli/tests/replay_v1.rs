@@ -61,7 +61,7 @@ struct Replayed {
     /// HOME points into the temp folder so the app cache (converted HEIC, rendered pages)
     /// is written there, not in the real user's cache folder.
     home: PathBuf,
-    /// `aidm classify --json` output.
+    /// `docpack classify --json` output.
     classify: std::process::Output,
 }
 
@@ -73,7 +73,7 @@ fn index_and_replay() -> Replayed {
     let home = tmp.path().join("home");
     fs::create_dir_all(&home).unwrap();
 
-    Command::cargo_bin("aidm")
+    Command::cargo_bin("docpack")
         .unwrap()
         .env("HOME", &home)
         .arg("index")
@@ -83,7 +83,7 @@ fn index_and_replay() -> Replayed {
         .assert()
         .success();
 
-    let output = Command::cargo_bin("aidm")
+    let output = Command::cargo_bin("docpack")
         .unwrap()
         .env("HOME", &home)
         .arg("classify")
@@ -172,9 +172,9 @@ fn rejected(corpus: &Path, slot: &Value) -> Vec<(String, String)> {
         .collect()
 }
 
-/// `aidm pack <pack> --owner "Priya Sampleton" --json --no-planner` on the replayed index.
+/// `docpack pack <pack> --owner "Priya Sampleton" --json --no-planner` on the replayed index.
 fn pack_for_priya(replayed: &Replayed, pack: &str) -> Value {
-    let output = Command::cargo_bin("aidm")
+    let output = Command::cargo_bin("docpack")
         .unwrap()
         .env("HOME", &replayed.home)
         .args(["pack", pack, "--as-of", "2026-12-10"])
@@ -286,7 +286,7 @@ fn dupe_pair(a: &str, b: &str, kind: &str) -> (String, String, String) {
     (low.to_string(), high.to_string(), kind.to_string())
 }
 
-/// `aidm dupes --json` finds exactly the dataset's pairs. Off macOS the `MACOS_ONLY` files
+/// `docpack dupes --json` finds exactly the dataset's pairs. Off macOS the `MACOS_ONLY` files
 /// aren't classified, so their pairs are left out.
 #[test]
 fn v1_dupes_find_exactly_the_dataset_pairs() {
@@ -294,7 +294,7 @@ fn v1_dupes_find_exactly_the_dataset_pairs() {
     assert!(replayed.classify.status.success());
     let corpus = &replayed.corpus;
 
-    let output = Command::cargo_bin("aidm")
+    let output = Command::cargo_bin("docpack")
         .unwrap()
         .env("HOME", &replayed.home)
         .args(["dupes", "--json", "--db"])

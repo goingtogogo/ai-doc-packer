@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc;
 
-use aidm_core::provider::ProviderConfig;
+use doc_packer_core::provider::ProviderConfig;
 use gpui_kit::{AppContext as _, Context, Window};
 
 use crate::agent_panel::{AgentPanel, EVENT_TICK, Ending, PanelEvent, RunSettings};
@@ -144,7 +144,7 @@ impl AgentPanel {
         let config = ProviderConfig::load(&ProviderConfig::path_in(app_dir))
             .map_err(|err| format!("{err:#}"))?;
         let cache_dir = dirs::cache_dir()
-            .map(|dir| dir.join(aidm_core::app_dir::APP_DIR_NAME))
+            .map(|dir| dir.join(doc_packer_core::app_dir::APP_DIR_NAME))
             .ok_or("Cannot find the app cache folder.")?;
         Ok(ClassifySetup {
             cache_dir,
@@ -274,7 +274,7 @@ mod tests {
         assert_eq!(intro(&Backend::Live, as_of), "*As of Dec 10, 2026.*\n\n");
         let replay = intro(&Backend::Replay(PathBuf::from("cassettes")), as_of);
         assert!(replay.contains("nothing is sent"), "{replay}");
-        let mock = Backend::Mock(aidm_core::provider::MockProvider::new(Vec::new()));
+        let mock = Backend::Mock(doc_packer_core::provider::MockProvider::new(Vec::new()));
         assert_eq!(intro(&mock, as_of), "*As of Dec 10, 2026.*\n\n");
     }
 }

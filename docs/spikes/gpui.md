@@ -145,18 +145,18 @@ Agents had no screen access, so none of this was tried on screen. Build first, b
 reboot, from the repo root:
 
 ```sh
-cargo build -p aidm-app --release
+cargo build -p doc-packer --release
 ```
 
 All launches below run the binary directly, so `cargo` adds no time.
 
 1. **Cold start (judges the 500 ms budget):** reboot, or run `sudo purge` to drop the file
-   cache. Then run `./target/release/aidm-app` once. Record the `first frame after N ms`
+   cache. Then run `./target/release/doc-packer` once. Record the `first frame after N ms`
    line from the terminal. That number is the one judged against 500 ms. A stopwatch time
    is optional and only rough.
 2. **New-binary launch (tests the cause of the ~1 s runs):** close the app, then run
-   `cp target/release/aidm-app /tmp/aidm-app-copy && /tmp/aidm-app-copy`. Close it, run
-   `/tmp/aidm-app-copy` again, and record both `first frame` numbers. If the first is about
+   `cp target/release/doc-packer /tmp/doc-packer-copy && /tmp/doc-packer-copy`. Close it, run
+   `/tmp/doc-packer-copy` again, and record both `first frame` numbers. If the first is about
    1 s and the second fast, the slow run is macOS's one-time per-binary work. That leaves
    the signed-`.app` re-measure as a follow-up; it doesn't block go.
 3. **Window and streaming:** after a normal launch, the window shows the list on the left
@@ -168,14 +168,14 @@ All launches below run the binary directly, so `cargo` adds no time.
    on the first row stays there. Hold ↓ for a few seconds: the list follows without lag or
    blank rows.
 5. **Scroll:** close the app and relaunch it in long-stream mode:
-   `AIDM_STREAM_REPEAT=5 ./target/release/aidm-app`. The launch reply now streams for about
+   `AIDM_STREAM_REPEAT=5 ./target/release/doc-packer`. The launch reply now streams for about
    11 s at the normal pace. While it streams, flick-scroll the list with the trackpad from top
    to bottom (`document_09999.pdf` is last) and back. Look for stutter, dropped frames or rows
    drawing late.
    - Record the display's refresh rate: 60 or 120 Hz, in System Settings → Displays. If
      there is no refresh-rate menu (e.g. a built-in 60 Hz MacBook screen), it's 60 Hz.
    - This is an eye check: it can show "smooth at N Hz", not 120 fps.
-   - Optional: try `MTL_HUD_ENABLED=1 AIDM_STREAM_REPEAT=5 ./target/release/aidm-app`.
+   - Optional: try `MTL_HUD_ENABLED=1 AIDM_STREAM_REPEAT=5 ./target/release/doc-packer`.
      On recent macOS this shows Metal's FPS overlay. It isn't confirmed to work with GPUI.
 6. **Streaming under load:** still in long-stream mode, watch the panel while scrolling.
    Formatting stays correct and the newest text stays in view.
