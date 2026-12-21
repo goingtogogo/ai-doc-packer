@@ -245,6 +245,9 @@ impl RecordingProvider {
             // Not an event stream rig could read either: the call fails, nothing to keep.
             return;
         };
+        // Sorted, so the file's bytes don't depend on serde_json's `preserve_order`,
+        // which the app's build turns on and the CLI's doesn't.
+        let events = events.iter().map(sorted_json).collect();
         match write_cassette(&self.shared.dir, &Cassette { key, events }) {
             Ok(Written::Saved) => {}
             Ok(Written::AlreadyThere) => {
