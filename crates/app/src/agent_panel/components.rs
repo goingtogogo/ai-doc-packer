@@ -1,7 +1,7 @@
 //! Stateless parts of a reply: the cited files, the undo offer and the Plan card. Each is
 //! built per frame from plain data and keeps nothing.
 
-use aidm_core::verify::ItemStatus;
+use doc_packer_core::verify::ItemStatus;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{

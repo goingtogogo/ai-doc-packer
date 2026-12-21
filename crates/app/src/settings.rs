@@ -52,7 +52,7 @@ impl Settings {
 pub fn app_dir() -> anyhow::Result<PathBuf> {
     let data_dir = dirs::data_dir().context("cannot find the app data folder")?;
     // Same folder as the CLI's, so both use one index database.
-    Ok(aidm_core::app_dir::resolve(&data_dir)?)
+    Ok(doc_packer_core::app_dir::resolve(&data_dir)?)
 }
 
 pub fn settings_path(app_dir: &Path) -> PathBuf {

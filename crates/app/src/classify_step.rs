@@ -7,16 +7,16 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use aidm_core::classify::{Classifier, ClassifyError, DEFAULT_RETRY_BACKOFF};
-use aidm_core::db::{DbError, IndexDb, ReindexStep};
-use aidm_core::extract::{
+use anyhow::Context as _;
+use doc_packer_core::classify::{Classifier, ClassifyError, DEFAULT_RETRY_BACKOFF};
+use doc_packer_core::db::{DbError, IndexDb, ReindexStep};
+use doc_packer_core::extract::{
     CoreGraphicsRenderer, ExtractError, Extractor, SipsConverter, joined_text,
 };
-use aidm_core::index::{IndexedFile, file_name};
-use aidm_core::pricing::Pricing;
-use aidm_core::provider::{Provider, ProviderConfig};
-use aidm_core::telemetry::{Step, TraceContext};
-use anyhow::Context as _;
+use doc_packer_core::index::{IndexedFile, file_name};
+use doc_packer_core::pricing::Pricing;
+use doc_packer_core::provider::{Provider, ProviderConfig};
+use doc_packer_core::telemetry::{Step, TraceContext};
 
 use crate::meter::SessionMeter;
 use crate::pipeline::{Event, RunInput};
@@ -201,7 +201,7 @@ pub fn classify_files(
         let extraction = match extractor.extract(db, file, &extract_trace) {
             Ok(extraction) => extraction,
             Err(ExtractError::Db(err)) => return Err(err).context("cannot read the index"),
-            Err(ExtractError::Provider(aidm_core::provider::ProviderError::Cancelled {
+            Err(ExtractError::Provider(doc_packer_core::provider::ProviderError::Cancelled {
                 ..
             })) => {
                 if stop.load(Ordering::Relaxed) {

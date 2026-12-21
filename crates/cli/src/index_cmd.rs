@@ -1,12 +1,12 @@
-//! `aidm index <dir>... [--db <path>] [--json]`: bring the index database in line with
+//! `docpack index <dir>... [--db <path>] [--json]`: bring the index database in line with
 //! the given folders and report what changed. Output contract: `docs/cli.md`.
 
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use aidm_core::db::{IndexDb, ReindexReport};
-use aidm_core::index::IndexedFile;
 use anyhow::Context;
+use doc_packer_core::db::{IndexDb, ReindexReport};
+use doc_packer_core::index::IndexedFile;
 use serde::Serialize;
 
 const DB_FILE_NAME: &str = "index.sqlite";
@@ -77,11 +77,11 @@ pub fn run(dirs: &[PathBuf], db: Option<PathBuf>, json: bool) -> anyhow::Result<
 /// `index.sqlite` in the platform data folder, creating the folder if needed.
 pub(crate) fn default_db_path() -> anyhow::Result<PathBuf> {
     let data_dir = dirs::data_dir().context("cannot find the app data folder; pass --db")?;
-    let app_dir = aidm_core::app_dir::resolve(&data_dir)?;
+    let app_dir = doc_packer_core::app_dir::resolve(&data_dir)?;
     Ok(app_dir.join(DB_FILE_NAME))
 }
 
-/// Canonical folders, so `aidm index .` from two places can't delete each other's rows. A
+/// Canonical folders, so `docpack index .` from two places can't delete each other's rows. A
 /// folder that can't be resolved stops the run, or its rows would be dropped.
 fn canonical_roots(dirs: &[PathBuf]) -> anyhow::Result<Vec<PathBuf>> {
     let mut roots = Vec::new();

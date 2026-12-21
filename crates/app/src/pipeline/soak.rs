@@ -1,10 +1,10 @@
 //! A long mock chat session on the v1 corpus, run as the panel runs it, to check memory (#142).
-//! Slow, so ignored: `cargo test --release -p aidm-app soak -- --ignored --nocapture`
+//! Slow, so ignored: `cargo test --release -p doc-packer soak -- --ignored --nocapture`
 
 use super::*;
 use crate::chat::{Transcript, history_turn};
 use crate::meter::SessionMeter;
-use aidm_core::provider::{
+use doc_packer_core::provider::{
     ChatResponse, FinishReason, MockProvider, MockStep, ProviderConfig, ToolCall, Usage,
 };
 use std::fs;

@@ -223,78 +223,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "aidm-app"
-version = "0.1.0"
-dependencies = [
- "aidm-core",
- "anyhow",
- "chrono",
- "dirs 7.0.0",
- "gpui-kit",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "objc2-core-foundation",
- "objc2-core-graphics",
- "objc2-foundation 0.3.2",
- "serde",
- "serde_json",
- "tempfile",
- "toml 0.8.23",
-]
-
-[[package]]
-name = "aidm-cli"
-version = "0.1.0"
-dependencies = [
- "aidm-core",
- "anyhow",
- "assert_cmd",
- "blake3",
- "chrono",
- "clap",
- "dirs 7.0.0",
- "insta",
- "serde",
- "serde_json",
- "tempfile",
-]
-
-[[package]]
-name = "aidm-core"
-version = "0.1.0"
-dependencies = [
- "base64 0.22.1",
- "blake3",
- "chrono",
- "futures-util",
- "libc",
- "mockito",
- "objc2-core-foundation",
- "objc2-core-graphics",
- "objc2-image-io",
- "pdf-extract",
- "regex",
- "rig-agent",
- "rig-core",
- "rig-reqwest",
- "rusqlite",
- "rusqlite_migration",
- "rustix",
- "security-framework",
- "serde",
- "serde_json",
- "serde_yaml_ng",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "toml 0.8.23",
- "tracing",
- "tracing-subscriber",
- "uuid",
- "walkdir",
-]
-
-[[package]]
 name = "aligned"
 version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1690,6 +1618,78 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ab8ecd87370524b461f8557c119c405552c396ed91fc0a8eec68679eab26f94a"
 dependencies = [
  "libloading",
+]
+
+[[package]]
+name = "doc-packer"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "dirs 7.0.0",
+ "doc-packer-core",
+ "gpui-kit",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-foundation 0.3.2",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toml 0.8.23",
+]
+
+[[package]]
+name = "doc-packer-cli"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "assert_cmd",
+ "blake3",
+ "chrono",
+ "clap",
+ "dirs 7.0.0",
+ "doc-packer-core",
+ "insta",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "doc-packer-core"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "blake3",
+ "chrono",
+ "futures-util",
+ "libc",
+ "mockito",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-image-io",
+ "pdf-extract",
+ "regex",
+ "rig-agent",
+ "rig-core",
+ "rig-reqwest",
+ "rusqlite",
+ "rusqlite_migration",
+ "rustix",
+ "security-framework",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "toml 0.8.23",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+ "walkdir",
 ]
 
 [[package]]

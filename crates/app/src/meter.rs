@@ -3,8 +3,8 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use aidm_core::pricing::Pricing;
-use aidm_core::provider::{ChatRequest, ContentPart, Provider};
+use doc_packer_core::pricing::Pricing;
+use doc_packer_core::provider::{ChatRequest, ContentPart, Provider};
 
 /// What the status bar shows (spec §6): the model in use, whether a fallback answered,
 /// the session's cost and the last request's latency.
@@ -111,7 +111,9 @@ fn image_count(request: &ChatRequest) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aidm_core::provider::{ChatResponse, FinishReason, Message, MockProvider, MockStep, Usage};
+    use doc_packer_core::provider::{
+        ChatResponse, FinishReason, Message, MockProvider, MockStep, Usage,
+    };
     use std::ops::ControlFlow;
 
     fn no_tokens() -> impl FnMut(&str) -> ControlFlow<()> {

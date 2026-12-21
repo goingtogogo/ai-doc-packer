@@ -364,7 +364,7 @@ fn match_flags(rows: &[Row], query: &str) -> Option<Vec<bool>> {
 mod tests {
     use super::*;
 
-    use aidm_core::index::IndexedFile;
+    use doc_packer_core::index::IndexedFile;
 
     fn row(name: &str) -> Row {
         let file = IndexedFile {

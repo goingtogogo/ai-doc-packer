@@ -1,4 +1,4 @@
-//! `aidm`, the command-line front end to `aidm-core`. Every `--json` output is a contract
+//! `docpack`, the command-line front end to `doc-packer-core`. Every `--json` output is a contract
 //! the evals rely on (ADR 0002): change `docs/cli.md` with it.
 
 mod apply_cmd;
@@ -13,16 +13,16 @@ use std::path::{Path, PathBuf};
 use chrono::NaiveDate;
 use clap::{Parser, Subcommand};
 
-use aidm_core::types::DocType;
 use apply_cmd::ApplyArgs;
 use ask_cmd::AskArgs;
 use classify_cmd::{ClassifyArgs, ProviderChoice};
+use doc_packer_core::types::DocType;
 use pack_cmd::{PackArgs, PackChoice, PlannerArgs};
 
 /// Finds, checks and assembles personal admin document packs.
-// `name` is set so `--version` prints "aidm 0.1.0", not the package name "aidm-cli".
+// `name` is set so `--version` prints "docpack 0.1.0", not the package name "doc-packer-cli".
 #[derive(Parser)]
-#[command(name = "aidm", version)]
+#[command(name = "docpack", version)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -42,7 +42,7 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Extract and classify every file the latest `aidm index` run found.
+    /// Extract and classify every file the latest `docpack index` run found.
     Classify {
         /// Index database file. Default: `index.sqlite` in the app data folder.
         #[arg(long)]
@@ -157,10 +157,10 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Copy the files of a plan saved by `aidm pack` into a folder, with a README.txt.
+    /// Copy the files of a plan saved by `docpack pack` into a folder, with a README.txt.
     /// Never moves or overwrites a file.
     Apply {
-        /// The plan id `aidm pack` printed.
+        /// The plan id `docpack pack` printed.
         plan_id: i64,
         /// The folder to copy into. Created if missing.
         #[arg(long)]
@@ -175,9 +175,9 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Remove the copies an `aidm apply` made, where they are unchanged.
+    /// Remove the copies a `docpack apply` made, where they are unchanged.
     Undo {
-        /// The operation id `aidm apply` printed.
+        /// The operation id `docpack apply` printed.
         operation_id: i64,
         /// Index database file. Default: `index.sqlite` in the app data folder.
         #[arg(long)]
@@ -187,7 +187,7 @@ enum Command {
         json: bool,
     },
     /// List groups of exact and near-duplicate files in the index. Read-only.
-    /// Near duplicates need `aidm classify` first; calls no model.
+    /// Near duplicates need `docpack classify` first; calls no model.
     Dupes {
         /// Index database file. Default: `index.sqlite` in the app data folder.
         #[arg(long)]

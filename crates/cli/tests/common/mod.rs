@@ -8,8 +8,8 @@ use assert_cmd::Command;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-pub fn aidm() -> Command {
-    Command::cargo_bin("aidm").expect("aidm binary not built")
+pub fn docpack() -> Command {
+    Command::cargo_bin("docpack").expect("docpack binary not built")
 }
 
 /// A §7.3 reply. `dates` = [issue, expiry, period start, period end].
@@ -183,7 +183,7 @@ impl Setup {
     }
 
     pub fn with(mut files: Vec<File>, classify: bool) -> Setup {
-        // `aidm classify` takes files in path order, so the replies must be too.
+        // `docpack classify` takes files in path order, so the replies must be too.
         files.sort_by(|a, b| a.0.cmp(b.0));
         let tmp = TempDir::new().unwrap();
         let docs = tmp.path().join("docs");
@@ -193,7 +193,7 @@ impl Setup {
             fs::copy(corpus.join(source), docs.join(name)).unwrap();
         }
         let db = tmp.path().join("index.sqlite");
-        aidm()
+        docpack()
             .arg("index")
             .arg(&docs)
             .arg("--db")
@@ -204,7 +204,7 @@ impl Setup {
             let replies: Vec<Value> = files.into_iter().map(|(_, _, reply)| reply).collect();
             let script = tmp.path().join("script.json");
             fs::write(&script, Value::from(replies).to_string()).unwrap();
-            aidm()
+            docpack()
                 .arg("classify")
                 .arg("--db")
                 .arg(&db)
@@ -219,10 +219,10 @@ impl Setup {
         Setup { tmp, db }
     }
 
-    /// `aidm pack <args> --db ..`, with the repo's packs unless `args` names a folder,
+    /// `docpack pack <args> --db ..`, with the repo's packs unless `args` names a folder,
     /// and rules only (`--no-planner`) unless `args` names a provider or `--replay`.
     pub fn pack(&self, args: &[&str]) -> std::process::Output {
-        let mut cmd = aidm();
+        let mut cmd = docpack();
         cmd.arg("pack").args(args).arg("--db").arg(&self.db);
         if !args.contains(&"--packs-dir") {
             cmd.arg("--packs-dir").arg(repo_packs());
@@ -230,15 +230,19 @@ impl Setup {
         if !args.contains(&"--provider") && !args.contains(&"--replay") {
             cmd.arg("--no-planner");
         }
-        cmd.output().expect("failed to run aidm")
+        cmd.output().expect("failed to run docpack")
     }
 
-    /// `aidm pack <id> --as-of <date> --owner "Priya Example" --json` plus `extra`.
+    /// `docpack pack <id> --as-of <date> --owner "Priya Example" --json` plus `extra`.
     pub fn pack_json(&self, id: &str, as_of: &str, extra: &[&str]) -> Value {
         let mut args = vec![id, "--as-of", as_of, "--owner", "Priya Example", "--json"];
         args.extend_from_slice(extra);
         let output = self.pack(&args);
-        assert!(output.status.success(), "aidm failed: {}", stderr(&output));
+        assert!(
+            output.status.success(),
+            "docpack failed: {}",
+            stderr(&output)
+        );
         serde_json::from_slice(&output.stdout).expect("stdout is not one JSON document")
     }
 }
@@ -347,7 +351,11 @@ impl Setup {
     pub fn plan_json(&self, steps: Value) -> (Value, String) {
         let script = self.script(steps);
         let output = self.pack_owned(&self.planner_args(&script));
-        assert!(output.status.success(), "aidm failed: {}", stderr(&output));
+        assert!(
+            output.status.success(),
+            "docpack failed: {}",
+            stderr(&output)
+        );
         let out = serde_json::from_slice(&output.stdout).expect("stdout is not one JSON document");
         (out, stderr(&output))
     }
@@ -399,14 +407,14 @@ pub fn rules_only(setup: &Setup) -> Value {
 pub const NO_KEY_SERVICE: &str = "aidm-test-no-such-key";
 
 impl Setup {
-    /// Runs `aidm <args> --db ..`.
+    /// Runs `docpack <args> --db ..`.
     pub fn run(&self, args: &[&str]) -> std::process::Output {
-        aidm()
+        docpack()
             .args(args)
             .arg("--db")
             .arg(&self.db)
             .output()
-            .expect("failed to run aidm")
+            .expect("failed to run docpack")
     }
 
     /// A rules-only `uk-visa` plan for `basic_files`; returns its id.
@@ -415,7 +423,7 @@ impl Setup {
         out["plan_id"].as_i64().unwrap().to_string()
     }
 
-    /// `aidm apply <plan> --to <dir> --json`, which must succeed.
+    /// `docpack apply <plan> --to <dir> --json`, which must succeed.
     pub fn apply_json(&self, plan_id: &str, to: &Path) -> Value {
         let packs = repo_packs();
         let output = self.run(&[
@@ -427,16 +435,20 @@ impl Setup {
             packs.to_str().unwrap(),
             "--json",
         ]);
-        assert!(output.status.success(), "aidm failed: {}", stderr(&output));
+        assert!(
+            output.status.success(),
+            "docpack failed: {}",
+            stderr(&output)
+        );
         serde_json::from_slice(&output.stdout).expect("stdout is not one JSON document")
     }
 }
 
 impl Setup {
-    /// `aidm ask <question> --json` as of 2026-12-10, answered by the mock `steps`.
+    /// `docpack ask <question> --json` as of 2026-12-10, answered by the mock `steps`.
     pub fn ask(&self, question: &str, steps: Value) -> std::process::Output {
         let script = self.script(steps);
-        aidm()
+        docpack()
             .args([
                 "ask",
                 question,
@@ -454,7 +466,7 @@ impl Setup {
             .arg("--db")
             .arg(&self.db)
             .output()
-            .expect("failed to run aidm")
+            .expect("failed to run docpack")
     }
 }
 

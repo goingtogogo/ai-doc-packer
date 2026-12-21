@@ -396,7 +396,7 @@ pub fn guides(lines: &[Line]) -> Vec<Guides> {
 mod tests {
     use super::*;
     use crate::rows::{filter_rows, make_row};
-    use aidm_core::index::IndexedFile;
+    use doc_packer_core::index::IndexedFile;
     use std::time::SystemTime;
 
     fn rows(paths: &[&str]) -> Vec<Row> {

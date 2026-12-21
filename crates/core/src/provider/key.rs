@@ -487,7 +487,7 @@ mod tests {
     /// two worktrees testing at once apart. Needs a login Keychain, which CI runners lack.
     #[cfg(target_os = "macos")]
     #[test]
-    #[ignore = "writes to the login Keychain; run on a Mac with: cargo test -p aidm-core -- --ignored round_trip"]
+    #[ignore = "writes to the login Keychain; run on a Mac with: cargo test -p doc-packer-core -- --ignored round_trip"]
     fn store_has_read_and_remove_round_trip() {
         let service = format!("aidm-test-settings-key-{}", std::process::id());
         let source = KeychainKeySource::new(service.as_str());

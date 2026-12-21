@@ -1,15 +1,15 @@
 //! The planner's verified plan as the picker's `Picked`, so both print the same way.
 
-use aidm_core::packs::Requirement;
-use aidm_core::picker::{
+use anyhow::bail;
+use chrono::NaiveDate;
+use doc_packer_core::packs::Requirement;
+use doc_packer_core::picker::{
     EXACT_COPY_MESSAGE, NEAR_COPY_MESSAGE, Offered, Picked, REJECT_DUPLICATE, REJECT_NOT_CHOSEN,
     Rejected, candidates, failed_check_rejection, is_near_copy, preferred_paths,
 };
-use aidm_core::rules::set::check_requirement;
-use aidm_core::rules::{Check, Outcome, OwnerProfile};
-use aidm_core::verify::{VerifiedItem, is_copied};
-use anyhow::bail;
-use chrono::NaiveDate;
+use doc_packer_core::rules::set::check_requirement;
+use doc_packer_core::rules::{Check, Outcome, OwnerProfile};
+use doc_packer_core::verify::{VerifiedItem, is_copied};
 
 /// One requirement as the agent chose it. `chosen` is what Apply copies; the rest of what
 /// the model listed is rejected. Status comes from verify; checks are re-run to list them.

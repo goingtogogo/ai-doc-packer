@@ -3,10 +3,10 @@
 
 use std::path::{Path, PathBuf};
 
-use aidm_core::classify::Classification;
-use aidm_core::index::{IndexedFile, file_name};
-use aidm_core::types::DocType;
 use chrono::{DateTime, Local, NaiveDate};
+use doc_packer_core::classify::Classification;
+use doc_packer_core::index::{IndexedFile, file_name};
+use doc_packer_core::types::DocType;
 
 /// How sure the classifier was. Only `Low` shows in the list, as a "check this" dot after
 /// the type; `High` and `Medium` look the same there.
@@ -140,7 +140,7 @@ pub fn type_label(doc_type: DocType) -> String {
 
 /// "Dec 15, 2025": easier to read at a glance than 2025-12-15. Core's, so answers match.
 pub fn date_label(date: NaiveDate) -> String {
-    aidm_core::agent::date_label(date)
+    doc_packer_core::agent::date_label(date)
 }
 
 /// "312 KB", "1.4 MB": 1000 per step like Finder, so sizes match what the user sees there.
@@ -253,7 +253,7 @@ mod tests {
         }
     }
 
-    use aidm_core::types::DocumentFields;
+    use doc_packer_core::types::DocumentFields;
 
     fn fields(doc_type: DocType, confidence: f64) -> DocumentFields {
         DocumentFields {

@@ -58,10 +58,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Clippy
-        run: cargo clippy --locked -p aidm-app --all-targets -- -D warnings
+        run: cargo clippy --locked -p doc-packer --all-targets -- -D warnings
 
       - name: Build
-        run: cargo build --locked -p aidm-app
+        run: cargo build --locked -p doc-packer
 
       - name: Test
-        run: cargo test --locked -p aidm-app
+        run: cargo test --locked -p doc-packer

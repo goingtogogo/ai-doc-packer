@@ -1,4 +1,4 @@
-//! `aidm ask`, and that neither ask nor pack ever runs an undo.
+//! `docpack ask`, and that neither ask nor pack ever runs an undo.
 
 use std::fs;
 use std::path::PathBuf;
@@ -127,7 +127,7 @@ fn ask_and_pack_never_undo_an_apply_and_ask_shows_the_proposal() {
 
     let (out, err) = setup.plan_json(json!([undo_call(), visa_plan("d1"), done()]));
     assert_eq!(out["planned_by"], "model");
-    assert!(err.contains("run `aidm undo"), "{err}");
+    assert!(err.contains("run `docpack undo"), "{err}");
 
     for copy in &copies {
         assert!(copy.exists(), "{}", copy.display());

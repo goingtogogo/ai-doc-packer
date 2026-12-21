@@ -1,4 +1,4 @@
-//! `aidm pack` tests: they pin the `--json` contract. The mock classify replies say what
+//! `docpack pack` tests: they pin the `--json` contract. The mock classify replies say what
 //! each copied fixture "is", so every test controls every date and name.
 
 use std::fs;
@@ -21,7 +21,11 @@ fn json_shape_is_pinned() {
         "--json",
     ];
     let output = setup.pack(&args);
-    assert!(output.status.success(), "aidm failed: {}", stderr(&output));
+    assert!(
+        output.status.success(),
+        "docpack failed: {}",
+        stderr(&output)
+    );
 
     // The index stores canonical paths; the temp folder differs on every run.
     let tmp = setup.tmp.path().canonicalize().unwrap();
@@ -224,8 +228,12 @@ fn an_empty_optional_slot_is_ok() {
 fn before_classify_every_slot_is_missing() {
     let setup = Setup::new(false);
     let output = setup.pack(&["uk-visa", "--as-of", "2026-12-10", "--owner", "P", "--json"]);
-    assert!(output.status.success(), "aidm failed: {}", stderr(&output));
-    assert!(stderr(&output).contains("no classified files; run `aidm classify` first"));
+    assert!(
+        output.status.success(),
+        "docpack failed: {}",
+        stderr(&output)
+    );
+    assert!(stderr(&output).contains("no classified files; run `docpack classify` first"));
     let out: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(out["stats"]["missing"], 6);
     // Six files, but the two P60 copies are one content.
@@ -242,7 +250,11 @@ fn human_output_without_json() {
         "--owner",
         "Priya Example",
     ]);
-    assert!(output.status.success(), "aidm failed: {}", stderr(&output));
+    assert!(
+        output.status.success(),
+        "docpack failed: {}",
+        stderr(&output)
+    );
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("UK visa application as of 2026-12-10 (plan 1, picked by rules)"));
     assert!(stdout.contains("passport: ok (a-passport-new.pdf)"));
@@ -338,7 +350,11 @@ fn with_no_p60_for_the_latest_year_all_are_kept_and_the_rule_reports_it() {
 fn as_of_defaults_to_today() {
     let setup = Setup::new(true);
     let output = setup.pack(&["uk-visa", "--owner", "Priya Example", "--json"]);
-    assert!(output.status.success(), "aidm failed: {}", stderr(&output));
+    assert!(
+        output.status.success(),
+        "docpack failed: {}",
+        stderr(&output)
+    );
     let out: Value = serde_json::from_slice(&output.stdout).unwrap();
     let as_of = out["as_of"].as_str().unwrap();
     // Checked by shape only: comparing with the test's own clock could break at midnight.
@@ -436,7 +452,7 @@ fn owner_is_required() {
 fn missing_database_fails() {
     let tmp = TempDir::new().unwrap();
     let missing = tmp.path().join("missing.sqlite");
-    let output = aidm()
+    let output = docpack()
         .args([
             "pack",
             "uk-visa",
@@ -453,7 +469,7 @@ fn missing_database_fails() {
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(1));
-    assert!(stderr(&output).contains("run `aidm index` and `aidm classify` first"));
+    assert!(stderr(&output).contains("run `docpack index` and `docpack classify` first"));
     assert!(!missing.exists());
 }
 
@@ -477,7 +493,7 @@ fn a_custom_pack_has_one_slot_per_type_with_its_default_rules() {
     assert_eq!(passport["rejected"][0]["rejected_because"], "failed_check");
     assert_eq!(req(&out, "evisa")["status"], "ok");
 
-    // `aidm apply` labels the copies from the same custom pack.
+    // `docpack apply` labels the copies from the same custom pack.
     let to = setup.tmp.path().join("custom-out");
     let plan_id = out["plan_id"].as_i64().unwrap().to_string();
     setup.apply_json(&plan_id, &to);

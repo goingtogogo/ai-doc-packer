@@ -1,25 +1,25 @@
-//! `aidm classify`: extract and classify every file the latest `aidm index` run found, and
+//! `docpack classify`: extract and classify every file the latest `docpack index` run found, and
 //! report each file's document type and fields. Output contract: `docs/cli.md`.
 
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use aidm_core::app_dir::APP_DIR_NAME;
-use aidm_core::classify::{Classification, Classifier, ClassifyError, DEFAULT_RETRY_BACKOFF};
-use aidm_core::db::IndexDb;
-use aidm_core::extract::{
+use anyhow::{Context, bail};
+use clap::ValueEnum;
+use doc_packer_core::app_dir::APP_DIR_NAME;
+use doc_packer_core::classify::{Classification, Classifier, ClassifyError, DEFAULT_RETRY_BACKOFF};
+use doc_packer_core::db::IndexDb;
+use doc_packer_core::extract::{
     CoreGraphicsRenderer, ExtractError, Extractor, SipsConverter, joined_text,
 };
-use aidm_core::index::{IndexedFile, file_name};
-use aidm_core::pricing::Pricing;
-use aidm_core::provider::{
+use doc_packer_core::index::{IndexedFile, file_name};
+use doc_packer_core::pricing::Pricing;
+use doc_packer_core::provider::{
     KeySource, KeychainKeySource, MockProvider, Provider, ProviderConfig, RecordingProvider,
     ReplayProvider,
 };
-use aidm_core::telemetry::{Step, TraceContext};
-use anyhow::{Context, bail};
-use clap::ValueEnum;
+use doc_packer_core::telemetry::{Step, TraceContext};
 use serde::Serialize;
 
 use crate::index_cmd::default_db_path;
@@ -42,7 +42,7 @@ pub enum ProviderChoice {
     Live,
 }
 
-/// Everything `aidm classify` was given on the command line.
+/// Everything `docpack classify` was given on the command line.
 pub struct ClassifyArgs {
     pub db: Option<PathBuf>,
     pub config: Option<PathBuf>,
@@ -127,7 +127,7 @@ pub fn run(args: ClassifyArgs) -> anyhow::Result<()> {
     // which looks like success. Say what to do instead.
     if !db_path.exists() {
         bail!(
-            "no index database at {}; run `aidm index` first",
+            "no index database at {}; run `docpack index` first",
             db_path.display()
         );
     }
@@ -195,7 +195,7 @@ pub fn run(args: ClassifyArgs) -> anyhow::Result<()> {
                 output.files.push(json_file(file, &classification));
             }
             Err(reason) => {
-                // One unreadable file does not stop the run, like `aidm index`.
+                // One unreadable file does not stop the run, like `docpack index`.
                 eprintln!("warning: {}: {reason}", file.path.display());
                 output.errors.push(JsonError {
                     path: path_text(&file.path),
@@ -406,7 +406,7 @@ fn json_file(file: &IndexedFile, classification: &Classification) -> JsonFile {
 /// The platform data folder for the app, where `provider.toml` lives.
 pub(crate) fn app_data_dir() -> anyhow::Result<PathBuf> {
     let data_dir = dirs::data_dir().context("cannot find the app data folder; pass --config")?;
-    Ok(aidm_core::app_dir::resolve(&data_dir)?)
+    Ok(doc_packer_core::app_dir::resolve(&data_dir)?)
 }
 
 /// The app's own cache folder (converted HEIC images and rendered PDF pages go here, and

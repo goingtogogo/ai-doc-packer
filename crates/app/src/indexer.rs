@@ -5,9 +5,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use aidm_core::db::{DbError, IndexDb, ReindexStep};
-use aidm_core::pricing::Pricing;
 use anyhow::Context as _;
+use doc_packer_core::db::{DbError, IndexDb, ReindexStep};
+use doc_packer_core::pricing::Pricing;
 
 use crate::backend::Backend;
 use crate::classify_step::{ClassifySetup, classify_files, unclassified_files};
@@ -203,11 +203,11 @@ mod tests {
     use super::*;
     use crate::meter::SessionMeter;
     use crate::rows::Confidence;
-    use aidm_core::classify::Classification;
-    use aidm_core::provider::{
+    use doc_packer_core::classify::Classification;
+    use doc_packer_core::provider::{
         ChatResponse, FinishReason, MockProvider, MockStep, ProviderConfig, Usage,
     };
-    use aidm_core::types::{DocType, DocumentFields};
+    use doc_packer_core::types::{DocType, DocumentFields};
     use std::fs;
     use tempfile::TempDir;
 
@@ -276,7 +276,7 @@ mod tests {
         let db_path = db_dir.path().join("index.sqlite");
         run_index(&db_path, &roots(&docs), &IndexJob::default(), None).unwrap();
 
-        // What `aidm classify` would have stored for this file.
+        // What `docpack classify` would have stored for this file.
         let db = IndexDb::open(&db_path).unwrap();
         let hash = db.files().unwrap()[0].hash.clone();
         let classification = Classification {

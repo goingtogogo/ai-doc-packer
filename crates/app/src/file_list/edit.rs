@@ -16,7 +16,7 @@ use crate::file_list::FileList;
 use crate::finder;
 use crate::rows::Row;
 use crate::tree::{Line, LineKind, Tree};
-use aidm_core::index::file_name;
+use doc_packer_core::index::file_name;
 
 use crate::user_actions::{FileAction, count_text};
 
@@ -236,7 +236,7 @@ fn folder_of(tree: &Tree, lines: &[Line], rows: &[Row], ix: Option<usize>) -> Op
 mod tests {
     use super::*;
     use crate::tree::OpenFolders;
-    use aidm_core::index::IndexedFile;
+    use doc_packer_core::index::IndexedFile;
 
     fn row(path: &str) -> Row {
         let file = IndexedFile {

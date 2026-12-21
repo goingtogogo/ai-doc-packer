@@ -3,18 +3,18 @@
 
 use std::path::{Path, PathBuf};
 
-use aidm_core::packs::{Pack, Packs};
-use aidm_core::provider::{
+use anyhow::Context as _;
+use chrono::NaiveDate;
+use doc_packer_core::packs::{Pack, Packs};
+use doc_packer_core::provider::{
     KeyError, KeySource, KeychainKeySource, MockProvider, Provider, ProviderConfig, ReplayDefaults,
     ReplayProvider,
 };
-use anyhow::Context as _;
-use chrono::NaiveDate;
 
 /// Set to a cassette folder (for example `evals/cassettes/v1`) to replay recorded model
 /// replies instead of calling the live provider: no key, no network, no cost.
 pub const REPLAY_ENV: &str = "AIDM_REPLAY_DIR";
-/// Set to a mock script (the JSON `aidm --provider mock --mock-script` reads) to answer
+/// Set to a mock script (the JSON `docpack --provider mock --mock-script` reads) to answer
 /// every model call from it, in order. For demos and screenshots: nothing is sent.
 pub const MOCK_SCRIPT_ENV: &str = "AIDM_MOCK_SCRIPT";
 /// Replay or mock mode only: the as-of date, `YYYY-MM-DD`. Ignored in live mode, where
@@ -159,7 +159,7 @@ pub fn list_packs(packs: &Packs) -> anyhow::Result<Vec<Pack>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aidm_core::provider::{ChatRequest, Message};
+    use doc_packer_core::provider::{ChatRequest, Message};
     use std::fs;
     use std::ops::ControlFlow;
     use tempfile::TempDir;

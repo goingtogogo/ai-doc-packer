@@ -40,7 +40,7 @@ use gpui_kit::{App, AppContext as _, TaskExt as _};
 
 use workspace::Workspace;
 
-/// The name the menu bar and Settings show. The data folder is `aidm_core::app_dir::APP_DIR_NAME`.
+/// The name the menu bar and Settings show. The data folder is `doc_packer_core::app_dir::APP_DIR_NAME`.
 pub const APP_NAME: &str = "doc packer";
 
 fn main() {

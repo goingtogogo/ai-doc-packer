@@ -8,21 +8,21 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 
-use aidm_core::agent::{
+use anyhow::{Context as _, bail};
+use chrono::NaiveDate;
+use doc_packer_core::agent::{
     Agent, AgentError, AgentEvent, Answer, ChatTurn, Context as AgentContext, UndoProposal,
     shown_text,
 };
-use aidm_core::db::IndexDb;
-use aidm_core::packs::{Pack, Packs};
-use aidm_core::picker::{classified_files, pick, preferred_file_paths, rules_plan};
-use aidm_core::planner::{PlanDoc, load_documents};
-use aidm_core::pricing::Pricing;
-use aidm_core::provider::{ModelRole, Provider};
-use aidm_core::rules::OwnerProfile;
-use aidm_core::telemetry::{Step, TraceContext};
-use aidm_core::verify::verify;
-use anyhow::{Context as _, bail};
-use chrono::NaiveDate;
+use doc_packer_core::db::IndexDb;
+use doc_packer_core::packs::{Pack, Packs};
+use doc_packer_core::picker::{classified_files, pick, preferred_file_paths, rules_plan};
+use doc_packer_core::planner::{PlanDoc, load_documents};
+use doc_packer_core::pricing::Pricing;
+use doc_packer_core::provider::{ModelRole, Provider};
+use doc_packer_core::rules::OwnerProfile;
+use doc_packer_core::telemetry::{Step, TraceContext};
+use doc_packer_core::verify::verify;
 
 use crate::classify_step::{ClassifySetup, Prepared, index_and_classify};
 use crate::consent::{Consent, notice_gate};
@@ -255,7 +255,7 @@ pub fn run_message(
 
 /// How a pack request's agent run ended.
 enum PackOutcome {
-    Planned(aidm_core::agent::PackRun),
+    Planned(doc_packer_core::agent::PackRun),
     /// The agent gave no plan: the rules pick the files, with this warning on the card.
     RulesOnly(String),
     Stopped,
@@ -264,7 +264,7 @@ enum PackOutcome {
 /// Sorts an agent error as the CLI does (spec §7 "Fallback chain"): a cancel or a replay
 /// miss ends the run with no fallback; any other failure falls back to the rules.
 fn pack_or_fallback(
-    result: Result<aidm_core::agent::PackRun, AgentError>,
+    result: Result<doc_packer_core::agent::PackRun, AgentError>,
 ) -> anyhow::Result<PackOutcome> {
     match result {
         Ok(run) => Ok(PackOutcome::Planned(run)),
@@ -285,7 +285,7 @@ fn pack_or_fallback(
     }
 }
 
-/// The rules-only picker's plan (as `aidm pack` without a model), saved for Apply.
+/// The rules-only picker's plan (as `docpack pack` without a model), saved for Apply.
 fn rules_card(
     db: &mut IndexDb,
     pack: &Pack,

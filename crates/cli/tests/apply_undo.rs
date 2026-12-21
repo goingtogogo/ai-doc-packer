@@ -1,4 +1,4 @@
-//! `aidm apply` and `aidm undo` on plans saved by `aidm pack`.
+//! `docpack apply` and `docpack undo` on plans saved by `docpack pack`.
 
 use std::fs;
 

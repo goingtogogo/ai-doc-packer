@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::rc::Rc;
 
-use aidm_core::types::DocType;
+use doc_packer_core::types::DocType;
 
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::list::ListItem;
