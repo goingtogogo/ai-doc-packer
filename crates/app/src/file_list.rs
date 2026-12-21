@@ -2,7 +2,8 @@
 //! keyboard selection. The rows come from the [`Library`]; this view only arranges and
 //! filters them.
 
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui_kit::component::input::{InputEvent, InputState};
@@ -17,7 +18,7 @@ use crate::quick_look::QuickLook;
 use crate::rows::{Row, filter_rows, select_next, select_prev};
 use crate::selection::Selection;
 use crate::tree::{
-    Guides, KeyMove, Line, LineKind, OpenFolders, Tree, breadcrumb, key_left, key_right,
+    Guides, KeyMove, Line, LineKind, OpenFolders, Tree, breadcrumb, key_left, key_right, line_path,
 };
 
 mod edit;
@@ -116,7 +117,15 @@ impl FileList {
         self.focus.focus(window, cx);
     }
 
+    /// The rows are read again after every run, index and file action, so the selection
+    /// (and the breadcrumb that follows it) is found again by path, not reset.
     fn rows_changed(&mut self, cx: &mut Context<Self>) {
+        let head = self.selection.head().and_then(|ix| self.path_of(ix));
+        let marked: Vec<PathBuf> = self
+            .selection
+            .marked()
+            .filter_map(|ix| self.path_of(ix))
+            .collect();
         let library = self.library.read(cx);
         self.rows = library.rows();
         self.tree = Rc::new(Tree::build(
@@ -124,7 +133,16 @@ impl FileList {
             &self.rows,
             library.home(),
         ));
-        self.apply_filter(cx);
+        let query = self.filter.read(cx).value();
+        self.matches = match_flags(&self.rows, &query);
+        self.refresh_lines();
+        self.selection = reselect(&self.tree, &self.rows, &self.lines, head, &marked);
+        self.show_head(cx);
+    }
+
+    fn path_of(&self, ix: usize) -> Option<PathBuf> {
+        let line = self.lines.get(ix)?;
+        line_path(&self.tree, &self.rows, line).map(Path::to_path_buf)
     }
 
     fn apply_filter(&mut self, cx: &mut Context<Self>) {
@@ -291,6 +309,29 @@ impl FileList {
     }
 }
 
+/// A selection over the rebuilt `lines`: the lines that still show `head` and `marked`.
+fn reselect(
+    tree: &Tree,
+    rows: &[Row],
+    lines: &[Line],
+    head: Option<PathBuf>,
+    marked: &[PathBuf],
+) -> Selection {
+    // A map, so ⌘A over a long list is not a search per line.
+    let line_of: HashMap<&Path, usize> = (0..lines.len())
+        .filter_map(|ix| Some((line_path(tree, rows, &lines[ix])?, ix)))
+        .collect();
+    let mut selection = Selection::default();
+    selection.restore(
+        head.and_then(|path| line_of.get(path.as_path()).copied()),
+        marked
+            .iter()
+            .filter_map(|path| line_of.get(path.as_path()).copied())
+            .collect(),
+    );
+    selection
+}
+
 /// The file on the selected line; none for a folder or no selection.
 fn selected_file<'a>(lines: &[Line], rows: &'a [Row], selected: Option<usize>) -> Option<&'a Path> {
     match lines.get(selected?)?.kind {
@@ -364,6 +405,90 @@ mod tests {
         assert_eq!(
             selected_file(&lines, &rows, selection.head()),
             Some(Path::new("/docs/lease.pdf"))
+        );
+    }
+
+    fn open_lines(tree: &Tree) -> Vec<Line> {
+        let mut open = OpenFolders::default();
+        open.set(Path::new("/docs/visa"), true);
+        tree.flatten(&open, None)
+    }
+
+    fn path_at(tree: &Tree, rows: &[Row], lines: &[Line], ix: Option<usize>) -> PathBuf {
+        line_path(tree, rows, &lines[ix.unwrap()])
+            .unwrap()
+            .to_path_buf()
+    }
+
+    #[test]
+    fn reading_the_rows_again_keeps_the_selection_and_its_breadcrumb() {
+        let before = [
+            row("visa/passport.pdf"),
+            row("visa/evisa.pdf"),
+            row("lease.pdf"),
+        ];
+        let tree = Tree::build(&["/docs".into()], &before, None);
+        let lines = open_lines(&tree); // docs/, visa/, evisa, passport, lease
+        let passport = (0..lines.len())
+            .find(|&ix| path_at(&tree, &before, &lines, Some(ix)).ends_with("passport.pdf"));
+        let head = Some(path_at(&tree, &before, &lines, passport));
+
+        // A run's reload can add files and reorder rows, so every line number moves.
+        let after = [
+            row("lease.pdf"),
+            row("visa/brp.pdf"),
+            row("visa/passport.pdf"),
+            row("visa/evisa.pdf"),
+        ];
+        let new_tree = Tree::build(&["/docs".into()], &after, None);
+        let new_lines = open_lines(&new_tree);
+        let selection = reselect(
+            &new_tree,
+            &after,
+            &new_lines,
+            head.clone(),
+            &[head.clone().unwrap()],
+        );
+
+        assert_ne!(selection.head(), passport);
+        assert_eq!(
+            Some(path_at(&new_tree, &after, &new_lines, selection.head())),
+            head
+        );
+        assert_eq!(selection.count(), 1);
+        assert_eq!(
+            breadcrumb(&new_tree, &new_lines, selection.head()),
+            ["docs", "visa"]
+        );
+    }
+
+    #[test]
+    fn a_selected_folder_stays_selected_and_lines_that_left_drop_out() {
+        let before = [row("visa/passport.pdf"), row("lease.pdf")];
+        let tree = Tree::build(&["/docs".into()], &before, None);
+        let lines = open_lines(&tree); // docs/, visa/, passport, lease
+        let marked = vec![
+            path_at(&tree, &before, &lines, Some(3)),
+            path_at(&tree, &before, &lines, Some(1)),
+        ];
+
+        let after = [row("visa/passport.pdf")];
+        let new_tree = Tree::build(&["/docs".into()], &after, None);
+        let new_lines = open_lines(&new_tree); // docs/, visa/, passport
+        let selection = reselect(
+            &new_tree,
+            &after,
+            &new_lines,
+            Some(marked[0].clone()),
+            &marked,
+        );
+
+        // lease.pdf is gone, so the keyboard moves to the visa folder, still selected.
+        assert_eq!(selection.head(), Some(1));
+        assert_eq!(selection.count(), 1);
+        assert_eq!(
+            breadcrumb(&new_tree, &new_lines, selection.head()),
+            ["docs", "visa"]
         );
     }
 

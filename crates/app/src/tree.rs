@@ -297,6 +297,15 @@ fn by_name(a: &str, b: &str) -> Ordering {
         .then_with(|| a.cmp(b))
 }
 
+/// The folder or file a line shows. Line numbers change when the list is rebuilt; this
+/// does not, so a selection can be found again.
+pub fn line_path<'a>(tree: &'a Tree, rows: &'a [Row], line: &Line) -> Option<&'a Path> {
+    match line.kind {
+        LineKind::Folder { folder, .. } => Some(tree.folder_path(folder)),
+        LineKind::File(row) => rows.get(row).map(|row| row.path.as_path()),
+    }
+}
+
 /// The folders above the selected line, outermost first, for the top bar. A selected
 /// folder includes itself.
 pub fn breadcrumb(tree: &Tree, lines: &[Line], selected: Option<usize>) -> Vec<String> {
