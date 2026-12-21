@@ -527,3 +527,17 @@ fn the_committed_example_cassettes_match_a_fresh_mock_recording() {
         assert_eq!(std::fs::read_to_string(&fresh).unwrap(), committed);
     }
 }
+
+/// The app's build turns on serde_json's `preserve_order`; a cassette must still be
+/// written with sorted keys, or it differs byte for byte from the CLI's.
+#[test]
+fn a_cassette_is_written_with_its_event_keys_sorted() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = record_one(&request("hello"), dir.path());
+    let text = std::fs::read_to_string(file).unwrap();
+    let first_event = &text[text.find("\"events\"").unwrap()..];
+    let choices = first_event.find("\"choices\"").unwrap();
+    let id = first_event.find("\"id\"").unwrap();
+    let object = first_event.find("\"object\"").unwrap();
+    assert!(choices < id && id < object, "keys not sorted:\n{text}");
+}
