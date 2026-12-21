@@ -24,13 +24,13 @@ Recording never replaces an existing cassette: it skips it and counts it. To rec
 again, delete its file first.
 
 The two `mock-model` files are examples recorded from the mock provider. To rewrite them,
-delete them, then run `cargo test -p aidm-core write_example_cassettes -- --ignored`.
+delete them, then run `cargo test -p doc-packer-core write_example_cassettes -- --ignored`.
 Real recordings are run by the owner only.
 
 ## v1
 
 `v1/` is the first real recording: 62 cassettes (50 `classify-v1`, 12 `transcribe-v1`) from
-one model, recorded with `aidm classify --provider live --record` over `fixtures/corpus/v1`.
+one model, recorded with `docpack classify --provider live --record` over `fixtures/corpus/v1`.
 The old planner's `plan-v1` cassettes were removed when the chat agent replaced it (#115).
 `crates/cli/tests/replay_v1.rs` replays the classify cassettes over that corpus. The test fails on any miss,
 and on any doc type that differs from `evals/datasets/v1/documents.json`.
@@ -56,13 +56,13 @@ with a reason naming #136 until this is run. From the repo root, in one fresh ru
 transcribe and classify cassettes match:
 
 ```sh
-cargo build -p aidm-cli
+cargo build -p doc-packer-cli
 rm -f /tmp/r.sqlite
 find evals/cassettes/v1 -name '*.json' -delete
-target/debug/aidm index fixtures/corpus/v1 --db /tmp/r.sqlite
-target/debug/aidm classify --db /tmp/r.sqlite --provider live --record evals/cassettes/v1
+target/debug/docpack index fixtures/corpus/v1 --db /tmp/r.sqlite
+target/debug/docpack classify --db /tmp/r.sqlite --provider live --record evals/cassettes/v1
 grep -rl '(#136)"\]' crates | xargs sed -i '' '/(#136)"\]$/d'
-cargo test && cargo test -p aidm-app
+cargo test && cargo test -p doc-packer
 ```
 
 Then update the cassette counts in the first paragraph under `## v1`.

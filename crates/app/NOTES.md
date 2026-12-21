@@ -1,13 +1,13 @@
-# aidm-app
+# doc-packer
 
 The GPUI spike's findings are in [`docs/spikes/gpui.md`](../../docs/spikes/gpui.md).
 
 Build once, then launch the binary directly so `cargo` adds no time:
-`cargo build -p aidm-app --release && ./target/release/aidm-app`
+`cargo build -p doc-packer --release && ./target/release/doc-packer`
 
 The app shares the CLI's data folder (`~/Library/Application Support/ai-doc-packer`; an older
 `ai-doc-manager` folder is renamed to it once):
-`index.sqlite` is the same index `aidm index` writes, and `app.toml` holds the app's
+`index.sqlite` is the same index `docpack index` writes, and `app.toml` holds the app's
 folder list and owner profile. Indexing passes every added folder to core, so files the
 CLI indexed from other folders are dropped on the app's next run.
 

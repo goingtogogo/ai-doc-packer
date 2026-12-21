@@ -243,8 +243,8 @@ change: documents are labelled up front, so search and answers are fast.
    hits it stops with a clear message. Every model call is traced (§9, `step` = `agent`).
    A model turn may contain several tool calls; each gets its own answer.
 
-   **CLI and evals:** `aidm pack` runs the agent with a task message for the pack (or
-   `--types passport,evisa` for a custom pack) and prints the plan; `aidm ask "<question>"
+   **CLI and evals:** `docpack pack` runs the agent with a task message for the pack (or
+   `--types passport,evisa` for a custom pack) and prints the plan; `docpack ask "<question>"
    --json` asks one question and prints the answer with the document ids it used. The pack
    and Q&A eval suites call these.
 5. **Verify** — deterministic checks re-run on the proposed plan (dates vs **as-of date**, counts,
@@ -267,7 +267,7 @@ change: documents are labelled up front, so search and answers are fast.
 ### Fallback chain
 The chain applies to classify and vision calls only. An agent turn (§7.4) is not retried and
 has no secondary model. A failed, cut-off or turn-limited agent run ends with a clear error.
-For a pack request the caller then falls back to the rules-only picker (as in `aidm pack`)
+For a pack request the caller then falls back to the rules-only picker (as in `docpack pack`)
 with a warning that the plan was not made by the model. A cancel or a replay miss ends the run with its own
 error and no fallback, not even the rules-only picker.
 
@@ -312,9 +312,9 @@ Cargo workspace + a TS eval package that also sends golden runs to Braintrust (n
 crates/
   core/     # library: index, extract, classify, packs, rules, agent (tools + rig setup),
             # apply/undo, telemetry. No UI deps. All logic lives here.
-  cli/      # binary `aidm`: index | classify | pack | ask | apply | undo | dupes (all --json)
+  cli/      # binary `docpack`: index | classify | pack | ask | apply | undo | dupes (all --json)
   app/      # GPUI + gpui-component desktop app; thin layer over core
-evals/      # TypeScript golden set; calls `aidm ... --json`, sends runs to Braintrust
+evals/      # TypeScript golden set; calls `docpack ... --json`, sends runs to Braintrust
 fixtures/   # synthetic document generator (TS) + generated corpus
 packs/      # pack definitions (YAML)
 prompts/    # versioned prompt files
@@ -391,7 +391,7 @@ direct image classify; small vs large model for classify).
 
 ### Record and replay
 - Tests and CI never call a live model: they use the mock or **recorded model responses**
-  (free, deterministic). Interface: `aidm ... --record <dir>` writes responses keyed by
+  (free, deterministic). Interface: `docpack ... --record <dir>` writes responses keyed by
   (model, prompt version, input hash); `--replay <dir>` serves them and fails on a cache miss.
   The cache lives in `evals/cassettes/` and is committed.
 - **Replay uses a fixed date.** Requests carry the `as_of` date (and the owner profile), so
@@ -493,7 +493,7 @@ second pack.
 | 5 | Rust experience level? | Assume beginner–intermediate; keep `core` simple, no async in rules |
 | 6 | Monthly budget? | ≤ £20 for API + hosting |
 | 7 | Weekly hours? | ~12 h |
-| 8 | Name? | doc packer (repo `ai-doc-packer`); CLI binary `aidm` |
+| 8 | Name? | doc packer (repo `ai-doc-packer`); CLI binary `docpack` |
 | 9 | Nebius: tool calling, structured output, vision on chosen models; pricing; retention; EU region | **decided:** GO, `MiniMaxAI/MiniMax-M3` for all roles (M3.1-Flash was removed by Nebius, 2026-12-10); ZDR to be enabled by the owner before real documents (§11); no EU pinning (`docs/spikes/provider.md`) |
 | 10 | Dashboard hosting (Fly/Railway + Neon?) | **dropped:** no server or dashboard of our own; evals use Braintrust's (ADR 0008) |
 | 11 | Rust LLM client crate vs hand-rolled `reqwest` | **decided:** an OpenAI client crate (e.g. `async-openai`), owner decision; #35 confirms it works with Nebius |

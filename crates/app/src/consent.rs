@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
-use aidm_core::provider::Provider;
+use doc_packer_core::provider::Provider;
 
 /// How often a thread waiting for the user's answer to the notice checks the stop button.
 const CONSENT_POLL: Duration = Duration::from_millis(100);
@@ -101,7 +101,7 @@ pub fn notice_gate(provider: &Provider, consent: Arc<Consent>, stop: Arc<AtomicB
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aidm_core::provider::{
+    use doc_packer_core::provider::{
         ChatRequest, ChatResponse, FinishReason, Message, MockProvider, MockStep, ProviderError,
         Usage,
     };

@@ -12,7 +12,7 @@ runs these steps twice on one data folder.
 From the repo root:
 
 ```sh
-cargo build -p aidm-app --release      # with your normal HOME: cargo needs it
+cargo build -p doc-packer --release    # with your normal HOME: cargo needs it
 
 DOCS=$(mktemp -d)
 cp fixtures/corpus/v1/jordan/{evisa-status,p60-2025-26,passport}.pdf "$DOCS"
@@ -21,7 +21,7 @@ echo "$DOCS"                           # the folder to add in step 2
 # A fresh HOME gives the app an empty data folder (index, app.toml).
 DEMO_HOME=$(mktemp -d)
 HOME=$DEMO_HOME AIDM_MOCK_SCRIPT=$PWD/crates/app/demo/mock-chat.json \
-  AIDM_AS_OF=2026-12-10 ./target/release/aidm-app
+  AIDM_AS_OF=2026-12-10 ./target/release/doc-packer
 ```
 
 1. Settings (⌘,): owner name **Jordan Fixture**.

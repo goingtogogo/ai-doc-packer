@@ -140,8 +140,8 @@ test("scoreRun uses each kind's scorer, and a missing output fails", () => {
   assert.deepEqual(scoreRun(classify, undefined), { pass: false, reason: "file not classified" });
 });
 
-test("a run that threw keeps only the error's kind: no path or aidm output leaves the machine", () => {
-  const verdict = thrownVerdict(new Error("cannot run /Users/someone/repo/target/debug/aidm"));
+test("a run that threw keeps only the error's kind: no path or docpack output leaves the machine", () => {
+  const verdict = thrownVerdict(new Error("cannot run /Users/someone/repo/target/debug/docpack"));
   assert.deepEqual(verdict, { pass: false, reason: "run failed: Error" });
   assert.equal(thrownVerdict(new SyntaxError('"/Users/someone/x.pdf" is not valid JSON')).reason, "run failed: SyntaxError");
 });

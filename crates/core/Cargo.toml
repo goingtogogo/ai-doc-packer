@@ -1,5 +1,5 @@
 [package]
-name = "aidm-core"
+name = "doc-packer-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

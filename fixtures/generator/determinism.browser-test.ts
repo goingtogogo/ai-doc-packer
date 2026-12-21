@@ -13,7 +13,7 @@ import { generate } from "./generate.ts";
 import { CORPUS_DIR, readManifest } from "./manifest.ts";
 
 test("two runs give byte-identical files matching the manifest", { timeout: 300_000 }, async () => {
-  const base = mkdtempSync(join(tmpdir(), "aidm-fixtures-"));
+  const base = mkdtempSync(join(tmpdir(), "doc-packer-fixtures-"));
   try {
     const first = await generate(join(base, "a"));
     const second = await generate(join(base, "b"));

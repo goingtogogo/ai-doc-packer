@@ -6,22 +6,22 @@ use std::fs;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 
-use aidm_core::classify::{Classifier, DEFAULT_RETRY_BACKOFF};
-use aidm_core::db::IndexDb;
-use aidm_core::dupes::{candidates_from_index, find_duplicates};
-use aidm_core::extract::{
+use chrono::NaiveDate;
+use doc_packer_core::classify::{Classifier, DEFAULT_RETRY_BACKOFF};
+use doc_packer_core::db::IndexDb;
+use doc_packer_core::dupes::{candidates_from_index, find_duplicates};
+use doc_packer_core::extract::{
     ConvertError, CoreGraphicsRenderer, ExtractError, Extractor, RenderError, SipsConverter,
     joined_text,
 };
-use aidm_core::packs::load_pack;
-use aidm_core::picker::{REJECT_DUPLICATE, classified_files, pick};
-use aidm_core::planner::{Plan, PlanItem, load_documents};
-use aidm_core::pricing::Pricing;
-use aidm_core::provider::{Provider, ProviderConfig, ProviderError, ReplayProvider};
-use aidm_core::rules::OwnerProfile;
-use aidm_core::telemetry::{Step, TraceContext};
-use aidm_core::verify::{files_to_copy, verify};
-use chrono::NaiveDate;
+use doc_packer_core::packs::load_pack;
+use doc_packer_core::picker::{REJECT_DUPLICATE, classified_files, pick};
+use doc_packer_core::planner::{Plan, PlanItem, load_documents};
+use doc_packer_core::pricing::Pricing;
+use doc_packer_core::provider::{Provider, ProviderConfig, ProviderError, ReplayProvider};
+use doc_packer_core::rules::OwnerProfile;
+use doc_packer_core::telemetry::{Step, TraceContext};
+use doc_packer_core::verify::{files_to_copy, verify};
 use serde_json::Value;
 use tempfile::TempDir;
 

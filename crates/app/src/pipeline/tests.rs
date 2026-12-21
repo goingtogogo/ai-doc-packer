@@ -1,12 +1,12 @@
 use super::*;
 use crate::backend::packs_dir;
 use crate::meter::SessionMeter;
-use aidm_core::packs::parse_pack;
-use aidm_core::provider::{
+use doc_packer_core::packs::parse_pack;
+use doc_packer_core::provider::{
     ChatResponse, FinishReason, MockProvider, MockStep, ProviderConfig, ReplayProvider, ToolCall,
     Usage,
 };
-use aidm_core::verify::ItemStatus;
+use doc_packer_core::verify::ItemStatus;
 use std::fs;
 use std::path::Path;
 use std::sync::mpsc;

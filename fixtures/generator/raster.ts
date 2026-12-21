@@ -129,7 +129,7 @@ export async function renderHeic(browser: Browser, html: string, seed: number): 
     throw new Error("HEIC fixtures need macOS `sips`. Regenerate on a Mac; the committed files are used elsewhere.");
   }
   const jpg = await renderImage(browser, html, "photo", seed, "jpg");
-  const dir = mkdtempSync(join(tmpdir(), "aidm-heic-"));
+  const dir = mkdtempSync(join(tmpdir(), "doc-packer-heic-"));
   try {
     const input = join(dir, "in.jpg");
     const output = join(dir, "out.heic");

@@ -1,24 +1,24 @@
-//! `aidm ask "<question>"` (spec §4 Flow B). Changes no files: an undo the model proposes
+//! `docpack ask "<question>"` (spec §4 Flow B). Changes no files: an undo the model proposes
 //! is only printed. Output contract: `docs/cli.md`.
 
 use std::ops::ControlFlow;
 use std::path::PathBuf;
 
-use aidm_core::agent::{Agent, Context as AgentContext};
-use aidm_core::packs::Packs;
-use aidm_core::picker::preferred_file_paths;
-use aidm_core::pricing::Pricing;
-use aidm_core::provider::ModelRole;
-use aidm_core::rules::OwnerProfile;
-use aidm_core::telemetry::{Step, TraceContext};
 use anyhow::Context;
 use chrono::NaiveDate;
+use doc_packer_core::agent::{Agent, Context as AgentContext};
+use doc_packer_core::packs::Packs;
+use doc_packer_core::picker::preferred_file_paths;
+use doc_packer_core::pricing::Pricing;
+use doc_packer_core::provider::ModelRole;
+use doc_packer_core::rules::OwnerProfile;
+use doc_packer_core::telemetry::{Step, TraceContext};
 use serde::Serialize;
 
 use crate::classify_cmd::{finish_backend, make_backend};
 use crate::pack_cmd::{PlannerArgs, load_config, open_index};
 
-/// Everything `aidm ask` was given on the command line.
+/// Everything `docpack ask` was given on the command line.
 pub struct AskArgs {
     pub question: String,
     pub as_of: NaiveDate,
@@ -38,7 +38,7 @@ struct JsonOutput {
     documents: Vec<JsonDocument>,
     /// Model turns the answer took, 1 to 10.
     turns: usize,
-    /// An undo the model proposed, not done: the user runs `aidm undo <operation_id>`.
+    /// An undo the model proposed, not done: the user runs `docpack undo <operation_id>`.
     undo: Option<JsonUndo>,
 }
 
@@ -59,7 +59,7 @@ struct JsonDocument {
 }
 
 pub fn run(args: AskArgs) -> anyhow::Result<()> {
-    let db = open_index(args.db, "run `aidm index` and `aidm classify` first")?;
+    let db = open_index(args.db, "run `docpack index` and `docpack classify` first")?;
     let packs = Packs::open(&args.packs_dir)?;
     let config = load_config(args.provider.config)?;
     let backend = make_backend(
@@ -120,7 +120,7 @@ pub fn run(args: AskArgs) -> anyhow::Result<()> {
             println!("  [{}] {}", doc.id, doc.path);
         }
         if let Some(undo) = &output.undo {
-            println!("To undo, run `aidm undo {}`.", undo.operation_id);
+            println!("To undo, run `docpack undo {}`.", undo.operation_id);
         }
     }
     finish_backend(&backend)

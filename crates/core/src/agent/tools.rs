@@ -63,7 +63,7 @@ pub(crate) struct ClassifySetup {
 /// confirms it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UndoProposal {
-    /// The apply to undo (`aidm undo <operation_id>`).
+    /// The apply to undo (`docpack undo <operation_id>`).
     pub operation_id: i64,
     /// Copies it made that are not yet undone.
     pub files: usize,
@@ -461,7 +461,7 @@ impl Session {
     }
 
     /// Proposes undoing the newest apply (spec §7.7). It removes nothing: the user must
-    /// confirm, and then the app or `aidm undo` does it. Answers with counts, never paths.
+    /// confirm, and then the app or `docpack undo` does it. Answers with counts, never paths.
     fn undo_last_apply(&self) -> Value {
         let Some(db) = &self.db else {
             return error("undo is not available here");

@@ -1,4 +1,4 @@
-//! `aidm pack <id>` (or `--types a,b`): the agent picks and verify re-checks every rule, or
+//! `docpack pack <id>` (or `--types a,b`): the agent picks and verify re-checks every rule, or
 //! with `--no-planner` (or if the agent fails) the rules-only picker. Saved as a plan.
 
 mod json;
@@ -7,20 +7,20 @@ mod model_plan;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 
-use aidm_core::agent::{Agent, AgentError, Context as AgentContext, PackRun};
-use aidm_core::db::IndexDb;
-use aidm_core::packs::{Pack, Packs};
-use aidm_core::picker::{classified_files, pick, rules_plan};
-use aidm_core::planner::load_documents;
-use aidm_core::pricing::Pricing;
-use aidm_core::provider::cassette::DEFAULTS_FILE_NAME;
-use aidm_core::provider::{ModelRole, ProviderConfig, ReplayDefaults};
-use aidm_core::rules::OwnerProfile;
-use aidm_core::telemetry::{Step, TraceContext};
-use aidm_core::types::DocType;
-use aidm_core::verify::{ItemStatus, verify};
 use anyhow::{Context, bail};
 use chrono::NaiveDate;
+use doc_packer_core::agent::{Agent, AgentError, Context as AgentContext, PackRun};
+use doc_packer_core::db::IndexDb;
+use doc_packer_core::packs::{Pack, Packs};
+use doc_packer_core::picker::{classified_files, pick, rules_plan};
+use doc_packer_core::planner::load_documents;
+use doc_packer_core::pricing::Pricing;
+use doc_packer_core::provider::cassette::DEFAULTS_FILE_NAME;
+use doc_packer_core::provider::{ModelRole, ProviderConfig, ReplayDefaults};
+use doc_packer_core::rules::OwnerProfile;
+use doc_packer_core::telemetry::{Step, TraceContext};
+use doc_packer_core::types::DocType;
+use doc_packer_core::verify::{ItemStatus, verify};
 
 use crate::classify_cmd::{ProviderChoice, app_data_dir, finish_backend, make_backend};
 use crate::index_cmd::default_db_path;
@@ -31,7 +31,7 @@ use json::{
 };
 use model_plan::from_plan;
 
-/// Everything `aidm pack` was given on the command line.
+/// Everything `docpack pack` was given on the command line.
 pub struct PackArgs {
     pub pack: PackChoice,
     /// Already resolved: `main` puts today's date here when `--as-of` is left out.
@@ -59,7 +59,7 @@ pub fn parse_doc_type(text: &str) -> Result<DocType, String> {
     })
 }
 
-/// The provider flags, as for `aidm classify`.
+/// The provider flags, as for `docpack classify`.
 pub struct PlannerArgs {
     pub config: Option<PathBuf>,
     pub provider: Option<ProviderChoice>,
@@ -74,11 +74,11 @@ pub fn run(args: PackArgs) -> anyhow::Result<()> {
         PackChoice::Named(id) => packs.named(id)?,
         PackChoice::Types(types) => packs.custom(types)?,
     };
-    let mut db = open_index(args.db, "run `aidm index` and `aidm classify` first")?;
+    let mut db = open_index(args.db, "run `docpack index` and `docpack classify` first")?;
 
     let (offered, unclassified_files) = classified_files(&db).context("cannot read the index")?;
     if offered.is_empty() {
-        eprintln!("warning: no classified files; run `aidm classify` first");
+        eprintln!("warning: no classified files; run `docpack classify` first");
     }
     let owner = OwnerProfile {
         name: args.owner,
@@ -124,7 +124,7 @@ pub fn run(args: PackArgs) -> anyhow::Result<()> {
                     if let Some(undo) = run.undo {
                         // Only the user may undo: the proposal is shown, never done.
                         eprintln!(
-                            "note: the agent proposed undoing apply {0}; run `aidm undo {0}` to do it",
+                            "note: the agent proposed undoing apply {0}; run `docpack undo {0}` to do it",
                             undo.operation_id
                         );
                     }
@@ -152,7 +152,7 @@ pub fn run(args: PackArgs) -> anyhow::Result<()> {
     }
     let planned_by = if verified.is_some() { "model" } else { "rules" };
 
-    // The rules-only result is saved too, so `aidm apply` works the same after it.
+    // The rules-only result is saved too, so `docpack apply` works the same after it.
     let saved = match verified {
         Some(plan) => plan,
         None => rules_plan(&pack, &picks, args.as_of),
@@ -197,7 +197,7 @@ pub fn run(args: PackArgs) -> anyhow::Result<()> {
     } else {
         print_summary(&output);
     }
-    // As in `aidm classify`: the result is printed first, then the cassettes are checked.
+    // As in `docpack classify`: the result is printed first, then the cassettes are checked.
     match &backend {
         Some(backend) => finish_backend(backend),
         None => Ok(()),
@@ -225,7 +225,7 @@ fn run_agent(
     db: &IndexDb,
     context: &AgentContext,
     pack: &Pack,
-    documents: Vec<aidm_core::planner::PlanDoc>,
+    documents: Vec<doc_packer_core::planner::PlanDoc>,
 ) -> anyhow::Result<Result<PackRun, String>> {
     let trace = TraceContext::new_run(Step::Agent);
     // The CLI has no stop button: never cancel.

@@ -5,8 +5,8 @@ use std::io::Write;
 use std::ops::ControlFlow;
 use std::sync::{Arc, Mutex};
 
-use aidm_core::provider::{ApiKey, ChatRequest, Message, Provider};
-use aidm_core::telemetry::log_filter;
+use doc_packer_core::provider::{ApiKey, ChatRequest, Message, Provider};
+use doc_packer_core::telemetry::log_filter;
 use tracing_subscriber::layer::{Layer as _, SubscriberExt as _};
 
 /// Collects everything the subscriber writes, so the test can search it.

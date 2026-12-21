@@ -8,7 +8,7 @@ at the pass rate, not at one run.
 ## Run it (owner only: live calls cost money)
 
 ```sh
-cargo build -p aidm-cli          # the runner uses target/debug/aidm (or set AIDM_BIN)
+cargo build -p doc-packer-cli    # the runner uses target/debug/docpack (or set AIDM_BIN)
 cd evals && npm ci
 npm run eval:golden -- --live    # options: --k 3  --max-usd 2  --config <provider.toml>
 ```
@@ -40,7 +40,7 @@ With no key the run still works and ends with one line: `not uploaded to Braintr
 A failed upload prints the same kind of line; the local file is already written.
 
 **What gets sent:** synthetic fixture data only. Per run: the case id, kind, run number,
-question or file (relative to the corpus), owner, `as_of`, expected value, what `aidm`
+question or file (relative to the corpus), owner, `as_of`, expected value, what `docpack`
 returned (the classified fields, the answer and cited files, or the pack's files per slot)
 and the score with its failure reason. Per experiment: `k`, the spend cap and spend, models,
 prompt versions and the results file name; from git only the commit and branch. File paths
@@ -58,7 +58,7 @@ model or prompt version.
 ## The cases
 
 `golden/cases.json`. Every case has an `id`, the `owner` and a pinned `as_of`. Expected
-values are worked out by hand from `datasets/v1/documents.json`, never copied from `aidm`
+values are worked out by hand from `datasets/v1/documents.json`, never copied from `docpack`
 output. Four kinds, each scored by one plain function in `src/golden.ts`:
 
 | kind | what passes |
@@ -74,9 +74,9 @@ A `pack` case may list `files`: then only those files of the corpus are indexed 
 and fill in the expected answer from `datasets/v1/documents.json`. Run `npm test`: it
 checks ids are unique, `owner` and `as_of` are set, and every file is in the corpus.
 
-**Try a prompt change:** prompts are built into `aidm`. Add a new version file (e.g.
+**Try a prompt change:** prompts are built into `docpack`. Add a new version file (e.g.
 `prompts/agent/v3.md`), point the prompt and its version id in `crates/core` at it, run
-`cargo build -p aidm-cli`, run the golden set, and compare with the last result.
+`cargo build -p doc-packer-cli`, run the golden set, and compare with the last result.
 
 **Try a model change:** copy your `provider.toml`, change `model` under `[plan]` (the agent),
 `[classify]` or `[vision]`, and run `npm run eval:golden -- --live --config <that file>`.

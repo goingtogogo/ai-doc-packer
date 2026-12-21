@@ -1,11 +1,11 @@
-//! The `aidm pack` JSON and text output. Field names are spelled out here, not taken from
+//! The `docpack pack` JSON and text output. Field names are spelled out here, not taken from
 //! core, so a rename in core can't silently change the contract.
 
 use crate::file_name;
 
-use aidm_core::packs::Requirement;
-use aidm_core::picker::{Offered, Picked, Rejected, check_name};
-use aidm_core::rules::{Outcome, RuleResult};
+use doc_packer_core::packs::Requirement;
+use doc_packer_core::picker::{Offered, Picked, Rejected, check_name};
+use doc_packer_core::rules::{Outcome, RuleResult};
 use serde::Serialize;
 
 /// The whole `--json` document. Field names and types are part of the contract.
@@ -16,7 +16,7 @@ pub(super) struct JsonOutput {
     pub(super) complete: bool,
     pub(super) requirements: Vec<JsonRequirement>,
     pub(super) stats: JsonStats,
-    /// The saved plan, for `aidm apply <plan-id>`.
+    /// The saved plan, for `docpack apply <plan-id>`.
     pub(super) plan_id: i64,
     /// Who chose the files: `model` (the planner) or `rules` (the rules-only picker).
     pub(super) planned_by: &'static str,

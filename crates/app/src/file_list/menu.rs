@@ -175,7 +175,7 @@ fn paths_on(tree: &Tree, lines: &[Line], rows: &[Row], picked: &[usize]) -> Vec<
 mod tests {
     use super::*;
     use crate::tree::OpenFolders;
-    use aidm_core::index::IndexedFile;
+    use doc_packer_core::index::IndexedFile;
 
     fn enabled(target: MenuTarget) -> Vec<Entry> {
         menu_items(&target)

@@ -591,7 +591,7 @@ impl Library {
         Ok(RunSettings {
             db_path: paths.db.clone(),
             folders: self.settings.folders.clone(),
-            owner: aidm_core::rules::OwnerProfile {
+            owner: doc_packer_core::rules::OwnerProfile {
                 name: self.settings.owner_name.clone(),
                 aliases: Vec::new(),
             },
@@ -638,7 +638,7 @@ fn classify_error_status(err: &anyhow::Error) -> (String, Option<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aidm_core::provider::KeyError;
+    use doc_packer_core::provider::KeyError;
 
     fn library(settings: Settings) -> Library {
         Library {

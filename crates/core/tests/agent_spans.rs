@@ -5,19 +5,19 @@ use std::io::Write;
 use std::ops::ControlFlow;
 use std::sync::{Arc, Mutex};
 
-use aidm_core::agent::{Agent, Context};
-use aidm_core::db::IndexDb;
-use aidm_core::packs::parse_pack;
-use aidm_core::planner::PlanDoc;
-use aidm_core::pricing::Pricing;
-use aidm_core::provider::{
+use chrono::NaiveDate;
+use doc_packer_core::agent::{Agent, Context};
+use doc_packer_core::db::IndexDb;
+use doc_packer_core::packs::parse_pack;
+use doc_packer_core::planner::PlanDoc;
+use doc_packer_core::pricing::Pricing;
+use doc_packer_core::provider::{
     ChatResponse, FinishReason, MockProvider, MockStep, ModelRole, Provider, RoleConfig, ToolCall,
     Usage,
 };
-use aidm_core::rules::OwnerProfile;
-use aidm_core::telemetry::{Step, TraceContext};
-use aidm_core::types::{DocType, DocumentFields};
-use chrono::NaiveDate;
+use doc_packer_core::rules::OwnerProfile;
+use doc_packer_core::telemetry::{Step, TraceContext};
+use doc_packer_core::types::{DocType, DocumentFields};
 
 /// Collects everything the subscriber writes, so the test can search it.
 #[derive(Clone, Default)]

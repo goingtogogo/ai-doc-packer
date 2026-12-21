@@ -1,4 +1,4 @@
-//! `aidm pack` with the chat agent choosing (mock or replayed replies, never live).
+//! `docpack pack` with the chat agent choosing (mock or replayed replies, never live).
 
 use std::fs;
 
@@ -384,7 +384,7 @@ fn with_nothing_classified_the_planner_is_not_called() {
 #[test]
 fn the_provider_is_required_unless_no_planner_or_replay() {
     let setup = Setup::new(false);
-    let output = aidm()
+    let output = docpack()
         .args(["pack", "uk-visa", "--owner", "P", "--db"])
         .arg(&setup.db)
         .output()
@@ -401,7 +401,7 @@ fn the_provider_is_required_unless_no_planner_or_replay() {
 fn no_planner_with_a_provider_flag_is_bad_usage() {
     let setup = Setup::new(false);
     for flag in [["--provider", "mock"], ["--replay", "cassettes"]] {
-        let output = aidm()
+        let output = docpack()
             .args(["pack", "uk-visa", "--owner", "P", "--no-planner"])
             .args(flag)
             .arg("--db")
@@ -426,7 +426,7 @@ fn live_planner_with_the_test_key_service_reads_no_key() {
     let setup = Setup::new(true);
     let config = setup.tmp.path().join("dead-port.toml");
     fs::write(&config, "base_url = \"http://127.0.0.1:1\"\n").unwrap();
-    let output = aidm()
+    let output = docpack()
         .env("AIDM_KEYCHAIN_SERVICE", NO_KEY_SERVICE)
         .args(["pack", "uk-visa", "--as-of", "2026-12-10", "--owner", "P"])
         .args(["--json", "--provider", "live", "--db"])

@@ -1,4 +1,4 @@
-//! `aidm classify` tests: they pin the `--json` contract. Mock or `--replay` only, with an
+//! `docpack classify` tests: they pin the `--json` contract. Mock or `--replay` only, with an
 //! explicit `--db` and `--config`, so nothing outside the temp folder is touched.
 
 use std::fs;
@@ -8,8 +8,8 @@ use assert_cmd::Command;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-fn aidm() -> Command {
-    Command::cargo_bin("aidm").expect("aidm binary not built")
+fn docpack() -> Command {
+    Command::cargo_bin("docpack").expect("docpack binary not built")
 }
 
 /// Text-layer PDFs only: extracting them makes no model call, so the mock script holds
@@ -34,7 +34,7 @@ impl Setup {
             fs::copy(corpus.join(name), docs.join(name)).unwrap();
         }
         let db = tmp.path().join("index.sqlite");
-        aidm()
+        docpack()
             .arg("index")
             .arg(&docs)
             .arg("--db")
@@ -52,9 +52,9 @@ impl Setup {
         path
     }
 
-    /// `aidm classify --db .. --config .. --json` plus `args`.
+    /// `docpack classify --db .. --config .. --json` plus `args`.
     fn classify(&self, args: &[&str]) -> std::process::Output {
-        aidm()
+        docpack()
             .arg("classify")
             .arg("--db")
             .arg(&self.db)
@@ -63,7 +63,7 @@ impl Setup {
             .arg("--json")
             .args(args)
             .output()
-            .expect("failed to run aidm")
+            .expect("failed to run docpack")
     }
 }
 
@@ -121,7 +121,11 @@ fn json_shape_is_pinned() {
         "--mock-script",
         script.to_str().unwrap(),
     ]);
-    assert!(output.status.success(), "aidm failed: {}", stderr(&output));
+    assert!(
+        output.status.success(),
+        "docpack failed: {}",
+        stderr(&output)
+    );
 
     // The index stores canonical paths; the temp folder differs on every run.
     let tmp = setup.tmp.path().canonicalize().unwrap();
@@ -145,7 +149,11 @@ fn bad_replies_fall_back_to_the_heuristic() {
         "--mock-script",
         script.to_str().unwrap(),
     ]);
-    assert!(output.status.success(), "aidm failed: {}", stderr(&output));
+    assert!(
+        output.status.success(),
+        "docpack failed: {}",
+        stderr(&output)
+    );
     let out = parse(&output);
     let p60 = &out["files"][0];
     assert_eq!(p60["fallback_level"], 3);
@@ -157,12 +165,15 @@ fn bad_replies_fall_back_to_the_heuristic() {
 #[test]
 fn a_type_set_by_hand_is_reported_with_source_user() {
     let setup = Setup::new();
-    let db = aidm_core::db::IndexDb::open(&setup.db).unwrap();
+    let db = doc_packer_core::db::IndexDb::open(&setup.db).unwrap();
     let mut files = db.files().unwrap();
     files.sort_by(|a, b| a.path.cmp(&b.path));
     // The p60 marked a bank statement by hand, as the app's type menu does.
-    db.set_user_type(&files[0].hash, aidm_core::types::DocType::BankStatement)
-        .unwrap();
+    db.set_user_type(
+        &files[0].hash,
+        doc_packer_core::types::DocType::BankStatement,
+    )
+    .unwrap();
     drop(db);
     let script = setup.script(&json!([reply("p60", 0.93), reply("passport", 0.97)]));
 
@@ -173,7 +184,11 @@ fn a_type_set_by_hand_is_reported_with_source_user() {
         script.to_str().unwrap(),
     ]);
 
-    assert!(output.status.success(), "aidm failed: {}", stderr(&output));
+    assert!(
+        output.status.success(),
+        "docpack failed: {}",
+        stderr(&output)
+    );
     let out = parse(&output);
     assert_eq!(out["files"][0]["doc_type"], "bank_statement");
     assert_eq!(out["files"][0]["source"], "user");
@@ -195,7 +210,7 @@ fn show_provider_errors_prints_the_status_and_server_text_on_stderr() {
     for show in [false, true] {
         let setup = Setup::new();
         let script = setup.script(&steps);
-        let mut cmd = aidm();
+        let mut cmd = docpack();
         if show {
             cmd.env("AIDM_SHOW_PROVIDER_ERRORS", "1");
         }
@@ -226,7 +241,11 @@ fn start_line_on_stderr_has_counts_and_no_path() {
         "--mock-script",
         script.to_str().unwrap(),
     ]);
-    assert!(output.status.success(), "aidm failed: {}", stderr(&output));
+    assert!(
+        output.status.success(),
+        "docpack failed: {}",
+        stderr(&output)
+    );
     let err = stderr(&output);
     assert!(
         err.contains("classify: 2 files, provider mock, this may take a few minutes"),
@@ -259,7 +278,7 @@ fn record_then_replay_gives_the_same_answers() {
     ]);
     assert!(
         recorded.status.success(),
-        "aidm failed: {}",
+        "docpack failed: {}",
         stderr(&recorded)
     );
     assert!(stderr(&recorded).contains("record: 0 replies already had a cassette"));
@@ -274,13 +293,13 @@ fn record_then_replay_gives_the_same_answers() {
         "--record",
         cassettes_arg,
     ]);
-    assert!(again.status.success(), "aidm failed: {}", stderr(&again));
+    assert!(again.status.success(), "docpack failed: {}", stderr(&again));
     assert!(stderr(&again).contains("record: 2 replies already had a cassette"));
 
     let replayed = setup.classify(&["--replay", cassettes_arg]);
     assert!(
         replayed.status.success(),
-        "aidm failed: {}",
+        "docpack failed: {}",
         stderr(&replayed)
     );
     assert_eq!(parse(&replayed)["files"], parse(&recorded)["files"]);
@@ -352,7 +371,7 @@ fn mock_needs_a_script() {
 #[test]
 fn missing_database_fails_before_any_call() {
     let tmp = TempDir::new().unwrap();
-    let output = aidm()
+    let output = docpack()
         .arg("classify")
         .arg("--db")
         .arg(tmp.path().join("missing.sqlite"))
@@ -361,7 +380,7 @@ fn missing_database_fails_before_any_call() {
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(1));
-    assert!(stderr(&output).contains("run `aidm index` first"));
+    assert!(stderr(&output).contains("run `docpack index` first"));
     assert!(!tmp.path().join("missing.sqlite").exists());
 }
 
@@ -369,7 +388,7 @@ fn missing_database_fails_before_any_call() {
 fn human_output_without_json() {
     let setup = Setup::new();
     let script = setup.script(&two_good_replies());
-    let output = aidm()
+    let output = docpack()
         .arg("classify")
         .arg("--db")
         .arg(&setup.db)
@@ -379,7 +398,11 @@ fn human_output_without_json() {
         .arg(&script)
         .output()
         .unwrap();
-    assert!(output.status.success(), "aidm failed: {}", stderr(&output));
+    assert!(
+        output.status.success(),
+        "docpack failed: {}",
+        stderr(&output)
+    );
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("p60-2025-26.pdf: p60 (0.93, fallback level 0)"));
     assert!(stdout.contains("Classified 2 files, 0 errors."));
@@ -412,7 +435,7 @@ fn mock_script_with_live_is_refused() {
     let setup = Setup::new();
     fs::write(&setup.config, "base_url = \"http://127.0.0.1:1\"\n").unwrap();
     let script = setup.script(&two_good_replies());
-    let output = aidm()
+    let output = docpack()
         .env("AIDM_KEYCHAIN_SERVICE", NO_KEY_SERVICE)
         .arg("classify")
         .arg("--db")
@@ -435,7 +458,7 @@ fn live_with_the_test_key_service_reads_no_key() {
     assert_no_keychain_key();
     let setup = Setup::new();
     fs::write(&setup.config, "base_url = \"http://127.0.0.1:1\"\n").unwrap();
-    let output = aidm()
+    let output = docpack()
         .env("AIDM_KEYCHAIN_SERVICE", NO_KEY_SERVICE)
         .arg("classify")
         .arg("--db")
@@ -466,7 +489,7 @@ fn a_bad_file_is_an_error_entry_and_the_rest_are_classified() {
     // two good files in order.
     let broken = setup.tmp.path().join("docs/broken.pdf");
     fs::write(&broken, b"synthetic, not a pdf").unwrap();
-    aidm()
+    docpack()
         .arg("index")
         .arg(setup.tmp.path().join("docs"))
         .arg("--db")

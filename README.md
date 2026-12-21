@@ -20,7 +20,7 @@ one AI agent on [rig](https://github.com/0xPlaygrounds/rig) working through six
 a [schema, with fallbacks](crates/core/src/classify/chain.rs), and the checks are plain
 [rules](crates/core/src/rules.rs) the model can't overrule. Tests never call a live model: they
 use a mock and [recorded replies](crates/core/src/provider/cassette.rs). A
-[golden set](evals/golden/cases.json) of 23 hand-checked cases runs live through the `aidm`
+[golden set](evals/golden/cases.json) of 23 hand-checked cases runs live through the `docpack`
 command line, and each run is saved and sent to Braintrust: average pass rate 0.83 on
 [11 Dec](evals/results/golden/2026-12-11T16-56-21Z.json) and 0.91 on
 [13 Dec](evals/results/golden/2026-12-13T19-52-51Z.json), with newer prompts, 3 runs per case.
@@ -43,7 +43,7 @@ Every model call is [traced](crates/core/src/telemetry.rs) with tokens, latency 
 ```sh
 git clone https://github.com/goingtogogo/ai-doc-packer.git
 cd ai-doc-packer
-cargo run -p aidm-app --release
+cargo run -p doc-packer --release
 ```
 
 Paste an API key in Settings (⌘,).

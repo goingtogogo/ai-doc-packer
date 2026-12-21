@@ -6,8 +6,8 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { parseArgs } from "node:util";
-import type { Workspace } from "./aidm.ts";
-import { closeWorkspace, indexCorpus, openWorkspace, relativeTo } from "./aidm.ts";
+import type { Workspace } from "./docpack.ts";
+import { closeWorkspace, indexCorpus, openWorkspace, relativeTo } from "./docpack.ts";
 import type { GoldenRun } from "./braintrust.ts";
 import { goldenEval, uploadGolden } from "./braintrust.ts";
 import { loadDataset } from "./dataset.ts";
@@ -15,7 +15,7 @@ import type { AskRun, GoldenCase, PackRun, RunOutput } from "./golden.ts";
 import { goldenProblems, loadGolden, scoreRun, thrownVerdict } from "./golden.ts";
 import type { CaseResult, GoldenResult } from "./golden-results.ts";
 import { formatTable, underCap } from "./golden-results.ts";
-import { aidmBinary, REPO_ROOT, RESULTS_DIR } from "./paths.ts";
+import { docpackBinary, REPO_ROOT, RESULTS_DIR } from "./paths.ts";
 
 const DEFAULT_K = 3;
 const DEFAULT_MAX_USD = 2;
@@ -26,7 +26,7 @@ interface Corpus {
   classified: Map<string, Record<string, unknown>>;
 }
 
-/** One run's output for the scorer (null when aidm gave none) and its verdict. */
+/** One run's output for the scorer (null when docpack gave none) and its verdict. */
 type Outcome = Pick<GoldenRun, "output" | "verdict">;
 
 async function main(): Promise<number> {
@@ -146,10 +146,10 @@ function runCase(c: GoldenCase, corpus: Corpus, providerFlags: string[]): Outcom
   const common = ["--owner", c.owner, "--as-of", c.as_of, "--packs-dir", join(REPO_ROOT, "packs"), "--db", corpus.ws.db, "--json", ...providerFlags];
   if (c.kind === "pack") {
     const target = c.types === undefined ? [c.pack ?? ""] : ["--types", c.types.join(",")];
-    const out = runAidm(["pack", ...target, ...common]);
+    const out = runDocpack(["pack", ...target, ...common]);
     return typeof out === "string" ? failed(out) : scored(c, packRun(corpus.ws, out));
   }
-  const out = runAidm(["ask", c.question, ...common]);
+  const out = runDocpack(["ask", c.question, ...common]);
   return typeof out === "string" ? failed(out) : scored(c, askRun(corpus.ws, out));
 }
 
@@ -172,16 +172,16 @@ function safely(score: () => Outcome): Outcome {
   }
 }
 
-/** The JSON `aidm` printed, or why it failed (exit code only: stderr may quote the provider). */
-function runAidm(args: string[]): unknown {
-  const run = spawnSync(aidmBinary(), args, { env: process.env, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
-  if (run.error) throw new Error(`cannot run ${aidmBinary()}: build it with \`cargo build -p aidm-cli\``);
-  if (run.status !== 0 || run.stdout.trim() === "") return `aidm ${args[0]} exited ${run.status}`;
+/** The JSON `docpack` printed, or why it failed (exit code only: stderr may quote the provider). */
+function runDocpack(args: string[]): unknown {
+  const run = spawnSync(docpackBinary(), args, { env: process.env, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  if (run.error) throw new Error(`cannot run ${docpackBinary()}: build it with \`cargo build -p doc-packer-cli\``);
+  if (run.status !== 0 || run.stdout.trim() === "") return `docpack ${args[0]} exited ${run.status}`;
   return JSON.parse(run.stdout);
 }
 
 function classifyLive(ws: Workspace, providerFlags: string[]): Map<string, Record<string, unknown>> {
-  const out = runAidm(["classify", "--db", ws.db, "--json", ...providerFlags]);
+  const out = runDocpack(["classify", "--db", ws.db, "--json", ...providerFlags]);
   if (typeof out === "string") throw new Error(out);
   const files = (out as { files: Array<Record<string, unknown> & { path: string }> }).files;
   // Relative paths only: the absolute temp path holds the user's name, and runs go to Braintrust.
@@ -203,7 +203,7 @@ function askRun(ws: Workspace, raw: unknown): AskRun {
   return { answer: out.answer, turns: out.turns, cited: out.documents.map((doc) => relativeTo(ws.corpusDir, doc.path)) };
 }
 
-/** Each `aidm` run stores one trace row per model call, with its cost (spec §9). */
+/** Each `docpack` run stores one trace row per model call, with its cost (spec §9). */
 function query<T>(db: string, sql: string): T[] {
   const database = new DatabaseSync(db, { readOnly: true });
   try {
