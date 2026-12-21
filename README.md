@@ -25,7 +25,26 @@ command line, and each run is saved and sent to Braintrust: average pass rate 0.
 [11 Dec](evals/results/golden/2026-12-11T16-56-21Z.json) and 0.91 on
 [13 Dec](evals/results/golden/2026-12-13T19-52-51Z.json), with newer prompts, 3 runs per case.
 Every model call is [traced](crates/core/src/telemetry.rs) with tokens, latency and cost. More:
-[how it works](docs/how-it-works.md), [spec](docs/spec.md), [decisions](docs/decisions).
+[how it works](docs/how-it-works.md), [spec](docs/spec.md).
+
+**Tests:** `cargo test` runs over 800 Rust tests (core, CLI and app) against a mock model and
+recorded replies, so they never spend money. The eval code has its own tests (`npm test` in `evals/`).
+
+## Features
+
+- **Reads your folders, labels each file:** passport, payslip, bank statement, bill and more,
+  with the name and dates on it. Scans and photos are read too (HEIC included).
+- **Chat to find documents** (⌘K): ask a question ("When does my passport expire?") or ask
+  for a set ("photo ID and proof of address for a bank account").
+- **Ready packs:** UK visa and rental application, defined in YAML in [`packs/`](packs). You
+  can also name your own set in the chat.
+- **Fixed checks:** still valid, newest, in your name, recent enough, the last 3 months
+  covered. The model can't overrule them.
+- **A plan before anything happens:** each slot is shown as ok, problem or missing. Apply
+  (⌘↩) copies the files into a new folder with a checklist. Undo (⌘Z) removes only those copies.
+- **A file list like Finder's:** filter, Quick Look (Space), Reveal in Finder, rename, cut,
+  copy and paste, drag to move. You can fix a wrong label with one click.
+- **Clear on cost:** the footer shows what the session has spent and the model in use.
 
 ## Your files and privacy
 
@@ -57,6 +76,15 @@ Paste an API key in Settings (⌘,).
   policy apply. Only send documents you have the right to share.
 - **Test data is fake.** Every document in [`fixtures/`](fixtures) is fictional and marked
   SYNTHETIC. Names of organisations appear only to make the examples realistic.
+
+## Key decisions
+
+- [GPUI over Tauri](docs/decisions/0001-gpui-over-tauri.md), for a fast native app.
+- [One chat agent on rig](docs/decisions/0007-agent-first-rig.md), with tools and limits we own.
+- [Hosted open-weight models behind a provider trait](docs/decisions/0003-hosted-models.md).
+- [Evals in TypeScript and Braintrust, calling the Rust CLI](docs/decisions/0002-ts-eval-harness.md).
+
+All records: [docs/decisions](docs/decisions).
 
 ## Licence and credits
 
