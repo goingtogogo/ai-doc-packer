@@ -145,6 +145,8 @@ impl FileList {
         }
         // The file being renamed may not show in the other view.
         self.cancel_rename(window, cx);
+        // A drag begun in Folders must not be dropped in Types.
+        cx.stop_active_drag(window);
         let selected = self.selected_keys();
         self.view = view;
         self.refresh_lines();

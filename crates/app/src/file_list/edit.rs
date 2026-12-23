@@ -15,6 +15,7 @@ use gpui_kit::component::ActiveTheme as _;
 use crate::file_list::{FileList, ListView};
 use crate::finder;
 use crate::rows::Row;
+use crate::selection::Selection;
 use crate::tree::{Line, LineKind, Tree};
 use doc_packer_core::index::file_name;
 
@@ -80,19 +81,7 @@ impl FileList {
     /// What dragging line `ix` carries: the whole selection if the line is in it, as in
     /// Finder, or just this file.
     pub(super) fn drag_payload(&self, ix: usize) -> Option<DraggedFiles> {
-        // By type, a file's folder is not on screen, so a drop could move files unseen.
-        if self.view == ListView::Types {
-            return None;
-        }
-        let LineKind::File(row) = self.lines.get(ix)?.kind else {
-            return None;
-        };
-        let files = if self.selection.contains(ix) {
-            self.selected_files()
-        } else {
-            vec![self.rows[row].path.clone()]
-        };
-        Some(DraggedFiles { files })
+        dragged_from(self.view, &self.lines, &self.rows, &self.selection, ix)
     }
 
     /// ⌘C (`cut` false) or ⌘X.
@@ -140,7 +129,7 @@ impl FileList {
 
     /// Files dropped on line `ix`: moved into that folder, or into the folder of that file.
     pub(super) fn drop_on(&mut self, ix: usize, dragged: &DraggedFiles, cx: &mut Context<Self>) {
-        let Some(target) = folder_of(&self.tree, &self.lines, &self.rows, Some(ix)) else {
+        let Some(target) = drop_target(self.view, &self.tree, &self.lines, &self.rows, ix) else {
             return;
         };
         // Dropped back where they came from: nothing to do, and nothing worth saying.
@@ -217,6 +206,44 @@ impl FileList {
     }
 }
 
+/// The files a drag from line `ix` carries. None in Types: a file's folder is not on
+/// screen there, so a drop could move files unseen.
+fn dragged_from(
+    view: ListView,
+    lines: &[Line],
+    rows: &[Row],
+    selection: &Selection,
+    ix: usize,
+) -> Option<DraggedFiles> {
+    if view == ListView::Types {
+        return None;
+    }
+    let LineKind::File(row) = lines.get(ix)?.kind else {
+        return None;
+    };
+    let files = if selection.contains(ix) {
+        files_on(lines, rows, &selection.marked().collect::<Vec<_>>())
+    } else {
+        vec![rows.get(row)?.path.clone()]
+    };
+    Some(DraggedFiles { files })
+}
+
+/// The folder a drop on line `ix` moves files into. None in Types, even for a drag that
+/// started in Folders.
+fn drop_target(
+    view: ListView,
+    tree: &Tree,
+    lines: &[Line],
+    rows: &[Row],
+    ix: usize,
+) -> Option<PathBuf> {
+    match view {
+        ListView::Folders => folder_of(tree, lines, rows, Some(ix)),
+        ListView::Types => None,
+    }
+}
+
 /// The files on lines `picked`, in list order; folders and headings are skipped.
 fn files_on(lines: &[Line], rows: &[Row], picked: &[usize]) -> Vec<PathBuf> {
     picked
@@ -246,6 +273,7 @@ pub(super) fn folder_of(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::by_type::{ShutTypes, TypeGroups};
     use crate::tree::OpenFolders;
     use doc_packer_core::index::IndexedFile;
 
@@ -320,6 +348,26 @@ mod tests {
             Some(PathBuf::from("/docs"))
         );
         assert_eq!(folder_of(&tree, &lines, &rows, None), None);
+    }
+
+    #[test]
+    fn files_are_dragged_and_dropped_in_folders_but_never_in_types() {
+        let (tree, lines, rows) = list();
+        let lease = line_of(&lines, &rows, "lease.pdf");
+        let none = Selection::default();
+        let dragged = dragged_from(ListView::Folders, &lines, &rows, &none, lease).unwrap();
+        assert_eq!(dragged.files, [PathBuf::from("/docs/lease.pdf")]);
+        assert_eq!(
+            drop_target(ListView::Folders, &tree, &lines, &rows, lease),
+            Some(PathBuf::from("/docs"))
+        );
+
+        let lines = TypeGroups::build(&rows).flatten(&ShutTypes::new(), None);
+        let lease = line_of(&lines, &rows, "lease.pdf");
+        assert!(dragged_from(ListView::Types, &lines, &rows, &none, lease).is_none());
+        for ix in 0..lines.len() {
+            assert_eq!(drop_target(ListView::Types, &tree, &lines, &rows, ix), None);
+        }
     }
 
     #[test]
