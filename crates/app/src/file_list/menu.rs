@@ -153,8 +153,9 @@ impl FileList {
 }
 
 fn target_of(lines: &[Line], picked: &[usize], head: Option<usize>, can_paste: bool) -> MenuTarget {
-    let is_file = |ix: usize| matches!(lines[ix].kind, LineKind::File(_));
-    let is_folder = |ix: usize| matches!(lines[ix].kind, LineKind::Folder { .. });
+    let kind_of = |ix: usize| lines.get(ix).map(|line| line.kind);
+    let is_file = |ix: usize| matches!(kind_of(ix), Some(LineKind::File(_)));
+    let is_folder = |ix: usize| matches!(kind_of(ix), Some(LineKind::Folder { .. }));
     MenuTarget {
         files: picked.iter().filter(|&&ix| is_file(ix)).count(),
         folders: picked.iter().filter(|&&ix| is_folder(ix)).count(),
