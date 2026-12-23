@@ -8,6 +8,7 @@ mod agent_panel;
 mod apply_flow;
 mod assets;
 mod backend;
+mod by_type;
 mod chat;
 mod classify_step;
 mod consent;

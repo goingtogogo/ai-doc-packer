@@ -5,7 +5,9 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use crate::rows::{Row, short_folder};
+use doc_packer_core::types::DocType;
+
+use crate::rows::{Row, short_folder, type_heading};
 
 /// One folder in the tree.
 #[derive(Debug)]
@@ -32,8 +34,35 @@ pub struct Tree {
 pub enum LineKind {
     /// An index into the tree's folders; use `Tree::folder_name` and `Tree::folder_path`.
     Folder { folder: usize, open: bool },
+    /// The heading of one document type's files, in the Types view; `None` heads the
+    /// unlabelled ones.
+    Type {
+        doc_type: Option<DocType>,
+        count: usize,
+        open: bool,
+    },
     /// An index into the rows.
     File(usize),
+}
+
+impl LineKind {
+    /// Whether a folder or type heading is open; `None` for a file.
+    pub fn is_open(self) -> Option<bool> {
+        match self {
+            LineKind::Folder { open, .. } | LineKind::Type { open, .. } => Some(open),
+            LineKind::File(_) => None,
+        }
+    }
+}
+
+/// What a line shows. Line numbers change when the list is rebuilt; this does not, so a
+/// selection can be found again.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum LineKey {
+    /// A folder or a file.
+    Path(PathBuf),
+    /// A type heading.
+    Type(Option<DocType>),
 }
 
 /// One line on screen.
@@ -297,17 +326,24 @@ fn by_name(a: &str, b: &str) -> Ordering {
         .then_with(|| a.cmp(b))
 }
 
-/// The folder or file a line shows. Line numbers change when the list is rebuilt; this
-/// does not, so a selection can be found again.
+/// The folder or file a line shows; none for a type heading.
 pub fn line_path<'a>(tree: &'a Tree, rows: &'a [Row], line: &Line) -> Option<&'a Path> {
     match line.kind {
         LineKind::Folder { folder, .. } => Some(tree.folder_path(folder)),
         LineKind::File(row) => rows.get(row).map(|row| row.path.as_path()),
+        LineKind::Type { .. } => None,
+    }
+}
+
+pub fn line_key(tree: &Tree, rows: &[Row], line: &Line) -> Option<LineKey> {
+    match line.kind {
+        LineKind::Type { doc_type, .. } => Some(LineKey::Type(doc_type)),
+        _ => line_path(tree, rows, line).map(|path| LineKey::Path(path.to_path_buf())),
     }
 }
 
 /// The folders above the selected line, outermost first, for the top bar. A selected
-/// folder includes itself.
+/// folder includes itself. In the Types view it is the type's name.
 pub fn breadcrumb(tree: &Tree, lines: &[Line], selected: Option<usize>) -> Vec<String> {
     let Some(mut ix) = selected.filter(|&ix| ix < lines.len()) else {
         return Vec::new();
@@ -320,8 +356,10 @@ pub fn breadcrumb(tree: &Tree, lines: &[Line], selected: Option<usize>) -> Vec<S
     }
     let mut names = Vec::new();
     loop {
-        if let LineKind::Folder { folder, .. } = lines[ix].kind {
-            names.push(tree.folder_name(folder).to_string());
+        match lines[ix].kind {
+            LineKind::Folder { folder, .. } => names.push(tree.folder_name(folder).to_string()),
+            LineKind::Type { doc_type, .. } => names.push(type_heading(doc_type)),
+            LineKind::File(_) => {}
         }
         match lines[ix].parent {
             Some(parent) => ix = parent,
@@ -337,13 +375,13 @@ pub fn key_right(lines: &[Line], selected: Option<usize>) -> KeyMove {
     let Some(ix) = selected.filter(|&ix| ix < lines.len()) else {
         return KeyMove::Nothing;
     };
-    match lines[ix].kind {
-        LineKind::Folder { open: false, .. } => KeyMove::Toggle(ix),
-        LineKind::Folder { open: true, .. } => match lines.get(ix + 1) {
+    match lines[ix].kind.is_open() {
+        Some(false) => KeyMove::Toggle(ix),
+        Some(true) => match lines.get(ix + 1) {
             Some(next) if next.parent == Some(ix) => KeyMove::Select(ix + 1),
             _ => KeyMove::Nothing,
         },
-        LineKind::File(_) => KeyMove::Nothing,
+        None => KeyMove::Nothing,
     }
 }
 
@@ -352,8 +390,8 @@ pub fn key_left(lines: &[Line], selected: Option<usize>) -> KeyMove {
     let Some(ix) = selected.filter(|&ix| ix < lines.len()) else {
         return KeyMove::Nothing;
     };
-    match (lines[ix].kind, lines[ix].parent) {
-        (LineKind::Folder { open: true, .. }, _) => KeyMove::Toggle(ix),
+    match (lines[ix].kind.is_open(), lines[ix].parent) {
+        (Some(true), _) => KeyMove::Toggle(ix),
         (_, Some(parent)) => KeyMove::Select(parent),
         (_, None) => KeyMove::Nothing,
     }
@@ -425,6 +463,7 @@ mod tests {
                         format!("{indent}{}/", tree.folder_name(folder))
                     }
                     LineKind::File(row) => format!("{indent}{}", rows[row].name),
+                    LineKind::Type { .. } => panic!("no types in this view"),
                 }
             })
             .collect()

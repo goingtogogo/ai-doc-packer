@@ -12,7 +12,7 @@ use gpui_kit::{
 
 use gpui_kit::component::ActiveTheme as _;
 
-use crate::file_list::FileList;
+use crate::file_list::{FileList, ListView};
 use crate::finder;
 use crate::rows::Row;
 use crate::tree::{Line, LineKind, Tree};
@@ -80,6 +80,10 @@ impl FileList {
     /// What dragging line `ix` carries: the whole selection if the line is in it, as in
     /// Finder, or just this file.
     pub(super) fn drag_payload(&self, ix: usize) -> Option<DraggedFiles> {
+        // By type, a file's folder is not on screen, so a drop could move files unseen.
+        if self.view == ListView::Types {
+            return None;
+        }
         let LineKind::File(row) = self.lines.get(ix)?.kind else {
             return None;
         };
@@ -213,22 +217,29 @@ impl FileList {
     }
 }
 
-/// The files on lines `picked`, in list order; folder lines are skipped.
+/// The files on lines `picked`, in list order; folders and headings are skipped.
 fn files_on(lines: &[Line], rows: &[Row], picked: &[usize]) -> Vec<PathBuf> {
     picked
         .iter()
         .filter_map(|&ix| match lines.get(ix)?.kind {
             LineKind::File(row) => rows.get(row).map(|row| row.path.clone()),
-            LineKind::Folder { .. } => None,
+            LineKind::Folder { .. } | LineKind::Type { .. } => None,
         })
         .collect()
 }
 
 /// The folder a paste or drop on line `ix` goes into: the folder itself, or a file's folder.
-fn folder_of(tree: &Tree, lines: &[Line], rows: &[Row], ix: Option<usize>) -> Option<PathBuf> {
+/// A type heading has none.
+pub(super) fn folder_of(
+    tree: &Tree,
+    lines: &[Line],
+    rows: &[Row],
+    ix: Option<usize>,
+) -> Option<PathBuf> {
     match lines.get(ix?)?.kind {
         LineKind::Folder { folder, .. } => Some(tree.folder_path(folder).to_path_buf()),
         LineKind::File(row) => rows.get(row)?.path.parent().map(Path::to_path_buf),
+        LineKind::Type { .. } => None,
     }
 }
 
@@ -265,7 +276,7 @@ mod tests {
             .iter()
             .position(|line| match line.kind {
                 LineKind::File(row) => rows[row].name == name,
-                LineKind::Folder { .. } => false,
+                LineKind::Folder { .. } | LineKind::Type { .. } => false,
             })
             .unwrap()
     }
@@ -275,7 +286,7 @@ mod tests {
             .iter()
             .position(|line| match line.kind {
                 LineKind::Folder { folder, .. } => tree.folder_path(folder) == Path::new(path),
-                LineKind::File(_) => false,
+                LineKind::File(_) | LineKind::Type { .. } => false,
             })
             .unwrap()
     }

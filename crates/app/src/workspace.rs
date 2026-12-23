@@ -7,7 +7,7 @@ use std::time::Instant;
 use gpui_kit::{AppContext as _, Context, Entity, Subscription, Window};
 
 use crate::agent_panel::{AgentPanel, PanelEvent};
-use crate::file_list::{FileList, FileListEvent};
+use crate::file_list::{FileList, FileListEvent, ListView};
 use crate::library::{Library, LibraryEvent, NotReady};
 use crate::pipeline::Message;
 use crate::settings_view::{SettingsEvent, SettingsView};
@@ -301,6 +301,12 @@ impl Workspace {
         self.panel
             .update(cx, |panel, cx| panel.add_files_to_input(&names, window, cx));
         cx.notify();
+    }
+
+    /// ⌘1, ⌘2 and the switch in the top bar.
+    fn set_list_view(&mut self, view: ListView, window: &mut Window, cx: &mut Context<Self>) {
+        self.file_list
+            .update(cx, |list, cx| list.set_view(view, window, cx));
     }
 
     fn focus_agent_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {

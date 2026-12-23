@@ -2,6 +2,7 @@
 //! types, so it unit-tests without a window.
 
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use chrono::{DateTime, Local, NaiveDate};
 use doc_packer_core::classify::Classification;
@@ -74,12 +75,14 @@ pub struct Row {
     /// When the file was last changed (its mtime in the index), e.g. "Dec 15, 2025". The
     /// document's own dates are in the Plan card and in answers, not in the list.
     pub modified: String,
+    /// The time behind `modified`, to sort by.
+    pub mtime: SystemTime,
     /// "312 KB" or "1.4 MB": the size stored in the index.
     pub size: String,
     pub confidence: Confidence,
     /// The file's folder, with the home folder shown as `~`. Not a column any more (the
     /// tree shows it), but still searched, so "rent" finds everything in a rent folder.
-    folder: String,
+    pub folder: String,
     /// The full path, so a status line can count the files under one added folder.
     pub path: PathBuf,
     /// Name, type and folder in lower case, so filtering does not redo it on every key.
@@ -125,6 +128,7 @@ pub fn make_row(
         tag_group,
         type_id: classification.map(|c| c.fields.doc_type),
         modified,
+        mtime: file.mtime,
         size: size_label(file.size),
         confidence,
         folder,
@@ -136,6 +140,11 @@ pub fn make_row(
 /// "bank_statement" -> "bank statement": readable without a separate label table.
 pub fn type_label(doc_type: DocType) -> String {
     doc_type.as_str().replace('_', " ")
+}
+
+/// What the list calls a group of files with one label; `None` is the unlabelled ones.
+pub fn type_heading(doc_type: Option<DocType>) -> String {
+    doc_type.map_or_else(|| "not labelled".to_string(), type_label)
 }
 
 /// "Dec 15, 2025": easier to read at a glance than 2025-12-15. Core's, so answers match.
@@ -241,8 +250,6 @@ pub fn select_prev(current: Option<usize>, len: usize) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
-    use std::time::SystemTime;
 
     fn file(path: &str) -> IndexedFile {
         IndexedFile {

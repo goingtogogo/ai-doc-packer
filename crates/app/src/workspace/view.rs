@@ -2,11 +2,11 @@
 //! window-wide key actions.
 
 use gpui_kit::component::breadcrumb::Breadcrumb;
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonGroup};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, IconName, Sizable as _, TitleBar, h_flex, v_flex,
+    ActiveTheme as _, Icon, IconName, Selectable as _, Sizable as _, TitleBar, h_flex, v_flex,
 };
 use gpui_kit::{
     App, Context, Entity, FontWeight, InteractiveElement as _, IntoElement, ObjectFit,
@@ -19,10 +19,10 @@ use gpui_kit::assets::IconName as AssetIcon;
 use crate::agent_panel::AgentPanel;
 use crate::agent_panel::view::BUTTON_PADDING;
 use crate::assets::{BACKGROUND, GRAIN};
-use crate::file_list::FileList;
+use crate::file_list::{FileList, ListView};
 use crate::keymap::{
-    AddFolder, ApplyPlan, CloseSettings, FocusAgentInput, NewChat, ToggleFullScreen,
-    ToggleSettings, UndoApply,
+    AddFolder, ApplyPlan, CloseSettings, FocusAgentInput, NewChat, ShowFolders, ShowTypes,
+    ToggleFullScreen, ToggleSettings, UndoApply,
 };
 use crate::library::Library;
 use crate::meter::{cost_text, details_text};
@@ -71,6 +71,12 @@ impl Render for Workspace {
                 cx.listener(|this, _: &ApplyPlan, _, cx| this.request_file_op(FileOp::Apply, cx)),
             )
             .on_action(cx.listener(|this, _: &UndoApply, _, cx| this.undo(cx)))
+            .on_action(cx.listener(|this, _: &ShowFolders, window, cx| {
+                this.set_list_view(ListView::Folders, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ShowTypes, window, cx| {
+                this.set_list_view(ListView::Types, window, cx)
+            }))
             .child(self.render_top_bar(cx))
             // The file list is a white card; the chat sits on the base itself and ends
             // where the card does. The footer runs under the card only.
@@ -118,15 +124,50 @@ impl Render for Workspace {
 }
 
 impl Workspace {
+    /// Folders or Types. A click hands the keyboard to the list, so ↑/↓ work straight away.
+    fn render_view_switch(&self, current: ListView, cx: &mut Context<Self>) -> impl IntoElement {
+        let button = |id, label, tooltip, view| {
+            Button::new(id)
+                .label(label)
+                .tooltip(tooltip)
+                .selected(current == view)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.set_list_view(view, window, cx);
+                    this.file_list.update(cx, |list, cx| list.focus(window, cx));
+                }))
+        };
+        ButtonGroup::new("list-view")
+            .outline()
+            .small()
+            .flex_shrink_0()
+            .child(button(
+                "by-folder",
+                "Folders",
+                "Show by folder (⌘1)",
+                ListView::Folders,
+            ))
+            .child(button(
+                "by-type",
+                "Types",
+                "Show by document type (⌘2)",
+                ListView::Types,
+            ))
+    }
+
     /// One row with the window's traffic lights: where you are, search, then the packs.
     fn render_top_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let file_list = self.file_list.read(cx);
         let folders = file_list.breadcrumb();
         let filter = file_list.filter();
+        let view = file_list.view();
         let muted = cx.theme().muted_foreground;
+        let (place_icon, everything) = match view {
+            ListView::Folders => (Icon::new(IconName::Folder), "All folders"),
+            ListView::Types => (Icon::new(AssetIcon::Tag), "All types"),
+        };
         // "All folders" is a one-item breadcrumb, so it looks like any other place.
         let place = if folders.is_empty() {
-            Breadcrumb::new().child("All folders")
+            Breadcrumb::new().child(everything)
         } else {
             Breadcrumb::new().children(folders)
         };
@@ -158,9 +199,10 @@ impl Workspace {
                                     .gap_2()
                                     .text_lg()
                                     .font_weight(FontWeight(tokens().font.heading_weight))
-                                    .child(Icon::new(IconName::Folder).size_5().text_color(muted))
+                                    .child(place_icon.size_5().text_color(muted))
                                     .child(place),
                             )
+                            .child(self.render_view_switch(view, cx))
                             .child(
                                 div()
                                     .w(px(tokens().layout.search_width))

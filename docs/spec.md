@@ -137,6 +137,9 @@ Principles: minimal chrome, keyboard-first, instant. No branding work in MVP bey
 - **Single window, two regions:** file list (left, ~60%) + agent panel (right).
 - **File list:** virtualised; columns name, detected type, key date (issue/expiry/period),
   confidence dot, folder. Type-to-filter. `Space` = quick preview (first page / text).
+  A Folders/Types switch in the top bar groups the same files by document type instead, with
+  a count, last modified first and unlabelled files last. It uses only labels already in the
+  index. Dragging is off in Types, as the target folder is not on screen.
 - **Chat panel:** one conversation per app session (nothing kept after quit); streaming
   markdown; each tool call shown as a step; Plan card with per-item status and Apply / Undo;
   answers link to files.
@@ -146,7 +149,7 @@ Principles: minimal chrome, keyboard-first, instant. No branding work in MVP bey
   Progress (with Cancel) while indexing or classifying, and messages worth reading (an
   empty folder, an error).
 - **Keyboard:** `⌘K` focus agent input, `⌘O` add folder, `⌘↩` apply plan, `⌘Z` undo the last
-  apply, move, rename or paste, `↑/↓` list nav, `/` filter.
+  apply, move, rename or paste, `⌘1`/`⌘2` list by folder or type, `↑/↓` list nav, `/` filter.
 - **Moving files (ADR 0009):** in the list, drag a file onto a folder to move it, `⌘C`/`⌘X`
   then `⌘V` to copy or move it, `Enter` to rename it (Enter saves, Esc cancels). Only inside
   added folders; a clash gets a suffix; the index follows the file.

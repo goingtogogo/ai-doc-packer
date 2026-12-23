@@ -1,18 +1,19 @@
 //! The right-click menu on the list's lines. Each item runs one of the list's actions, so
 //! a menu item and its key share one handler, and the menu shows the key next to it.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::{Action, ClipboardItem, Context};
 
+use crate::file_list::edit::folder_of;
 use crate::file_list::{FileList, FileListEvent};
 use crate::finder;
 use crate::keymap::{
     AddToChat, CopyFiles, CopyPath, CutFiles, PasteFiles, RenameFile, RevealInFinder, ShowPreview,
 };
 use crate::rows::Row;
-use crate::tree::{Line, LineKind, Tree};
+use crate::tree::{Line, LineKind, Tree, line_path};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Entry {
@@ -66,7 +67,7 @@ pub struct MenuTarget {
     pub folders: usize,
     /// The line the keyboard is on (the clicked one) is a file, so Quick Look has one to show.
     pub head_is_file: bool,
-    /// ⌘C or ⌘X picked something to paste.
+    /// ⌘C or ⌘X picked something, and the line the keyboard is on has a folder for it.
     pub can_paste: bool,
 }
 
@@ -75,14 +76,16 @@ pub struct MenuTarget {
 pub fn menu_items(target: &MenuTarget) -> Vec<(Entry, bool)> {
     let any_file = target.files > 0;
     let one_file = target.files == 1 && target.folders == 0;
+    // False for a type heading alone: it is nowhere on disk.
+    let on_disk = any_file || target.folders > 0;
     vec![
         (Entry::AddToChat, any_file),
         (Entry::QuickLook, target.head_is_file),
-        (Entry::Reveal, true),
+        (Entry::Reveal, on_disk),
         (Entry::Copy, any_file),
         (Entry::Cut, any_file),
         (Entry::Paste, target.can_paste),
-        (Entry::CopyPath, true),
+        (Entry::CopyPath, on_disk),
         (Entry::Rename, one_file),
     ]
 }
@@ -110,21 +113,10 @@ impl FileList {
 
     fn menu_target(&self) -> MenuTarget {
         let picked = self.picked_lines();
-        let files = picked
-            .iter()
-            .filter(|&&ix| matches!(self.lines[ix].kind, LineKind::File(_)))
-            .count();
-        let head_is_file = self
-            .selection
-            .head()
-            .and_then(|ix| self.lines.get(ix))
-            .is_some_and(|line| matches!(line.kind, LineKind::File(_)));
-        MenuTarget {
-            files,
-            folders: picked.len() - files,
-            head_is_file,
-            can_paste: self.clipboard.is_some(),
-        }
+        let head = self.selection.head();
+        let paste_into = folder_of(&self.tree, &self.lines, &self.rows, head);
+        let can_paste = self.clipboard.is_some() && paste_into.is_some();
+        target_of(&self.lines, &picked, head, can_paste)
     }
 
     /// The selected lines, in list order.
@@ -160,22 +152,33 @@ impl FileList {
     }
 }
 
-/// The files and folders on lines `picked`, in list order.
+fn target_of(lines: &[Line], picked: &[usize], head: Option<usize>, can_paste: bool) -> MenuTarget {
+    let is_file = |ix: usize| matches!(lines[ix].kind, LineKind::File(_));
+    let is_folder = |ix: usize| matches!(lines[ix].kind, LineKind::Folder { .. });
+    MenuTarget {
+        files: picked.iter().filter(|&&ix| is_file(ix)).count(),
+        folders: picked.iter().filter(|&&ix| is_folder(ix)).count(),
+        head_is_file: head.is_some_and(is_file),
+        can_paste,
+    }
+}
+
+/// The files and folders on lines `picked`, in list order; type headings are skipped.
 fn paths_on(tree: &Tree, lines: &[Line], rows: &[Row], picked: &[usize]) -> Vec<PathBuf> {
     picked
         .iter()
-        .filter_map(|&ix| match lines.get(ix)?.kind {
-            LineKind::File(row) => rows.get(row).map(|row| row.path.clone()),
-            LineKind::Folder { folder, .. } => Some(tree.folder_path(folder).to_path_buf()),
-        })
+        .filter_map(|&ix| line_path(tree, rows, lines.get(ix)?))
+        .map(Path::to_path_buf)
         .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::by_type::{self, ShutTypes, TypeGroups};
     use crate::tree::OpenFolders;
     use doc_packer_core::index::IndexedFile;
+    use doc_packer_core::types::DocType;
 
     fn enabled(target: MenuTarget) -> Vec<Entry> {
         menu_items(&target)
@@ -265,6 +268,24 @@ mod tests {
         ] {
             assert!(items.contains(&entry), "{entry:?} in {items:?}");
         }
+    }
+
+    #[test]
+    fn a_type_heading_alone_has_nothing_to_act_on_but_its_files_do() {
+        let rows = [by_type::tests::row("/d/a.pdf", Some(DocType::Passport), 1)];
+        let lines = TypeGroups::build(&rows).flatten(&ShutTypes::new(), None); // passport, a.pdf
+        let tree = Tree::default();
+
+        assert_eq!(folder_of(&tree, &lines, &rows, Some(0)), None);
+        assert!(enabled(target_of(&lines, &[0], Some(0), false)).is_empty());
+        assert!(paths_on(&tree, &lines, &rows, &[0]).is_empty());
+
+        assert_eq!(target_of(&lines, &[1], Some(1), false), ONE_FILE);
+        assert_eq!(target_of(&lines, &[0, 1], Some(1), false), ONE_FILE);
+        assert_eq!(
+            paths_on(&tree, &lines, &rows, &[0, 1]),
+            [PathBuf::from("/d/a.pdf")]
+        );
     }
 
     #[test]

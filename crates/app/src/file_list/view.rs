@@ -17,10 +17,9 @@ use gpui_kit::{
 };
 
 use crate::file_kind::FileKind;
-use crate::file_list::FileList;
-use crate::file_list::FileListEvent;
 use crate::file_list::edit::DraggedFiles;
 use crate::file_list::type_menu::{TagPick, TagTrigger, type_menu};
+use crate::file_list::{FileList, FileListEvent, ListView};
 use crate::keymap::{
     AddFolder, AddToChat, CancelRename, CloseFolder, ClosePreview, CloseSettings, CopyFiles,
     CopyPath, CutFiles, FocusFilter, GrowDown, GrowUp, LIST_CONTEXT, OpenFolder, PasteFiles,
@@ -28,7 +27,7 @@ use crate::keymap::{
     ShowPreview,
 };
 use crate::quick_look::{RowClick, on_row_click};
-use crate::rows::{Confidence, TagGroup, UNCLASSIFIED};
+use crate::rows::{Confidence, TagGroup, UNCLASSIFIED, type_heading};
 use crate::theme::color;
 use crate::theme::tokens;
 use crate::tree::{Guides, LineKind};
@@ -120,11 +119,18 @@ impl FileList {
 
     fn render_line(&self, ix: usize, cx: &mut Context<Self>) -> FileLine {
         let line = self.lines[ix];
-        let is_folder = matches!(line.kind, LineKind::Folder { .. });
+        let is_heading = line.kind.is_open().is_some();
         let content = match line.kind {
             LineKind::Folder { folder, open } => LineContent::Folder {
                 name: self.tree.folder_name(folder).to_string().into(),
                 open,
+            },
+            LineKind::Type {
+                doc_type, count, ..
+            } => LineContent::Type {
+                name: type_heading(doc_type).into(),
+                tag_group: doc_type.map_or(TagGroup::Other, TagGroup::of),
+                count: count.to_string().into(),
             },
             LineKind::File(row_ix) => {
                 let row = &self.rows[row_ix];
@@ -147,8 +153,14 @@ impl FileList {
                         on_pick: Rc::new(on_pick),
                     }
                 });
+                // By type, the folder is not on screen, so hovering the name shows it.
+                let full_name = match self.view {
+                    ListView::Folders => row.name.clone(),
+                    ListView::Types => format!("{}/{}", row.folder, row.name),
+                };
                 LineContent::File {
                     name: row.name.clone().into(),
+                    full_name: full_name.into(),
                     editor,
                     kind: FileKind::of(&row.path),
                     tag_group: row.tag_group,
@@ -177,7 +189,7 @@ impl FileList {
             let modifiers = event.modifiers();
             // A plain second click on a file previews it; anything else is a normal click.
             let plain = !modifiers.shift && !modifiers.platform;
-            match on_row_click(is_folder, event.click_count()) {
+            match on_row_click(is_heading, event.click_count()) {
                 RowClick::Preview if plain => this.preview_line(ix, cx),
                 _ => this.click_line(ix, modifiers.shift, modifiers.platform, cx),
             }
@@ -504,8 +516,16 @@ enum LineContent {
         name: SharedString,
         open: bool,
     },
+    /// A document type and how many files it has.
+    Type {
+        name: SharedString,
+        tag_group: TagGroup,
+        count: SharedString,
+    },
     File {
         name: SharedString,
+        /// What hovering the name shows.
+        full_name: SharedString,
         /// The text box, while this file's name is being edited.
         editor: Option<Entity<InputState>>,
         kind: FileKind,
@@ -519,7 +539,7 @@ enum LineContent {
     },
 }
 
-/// One line of the list: a folder, or a file with its columns.
+/// One line of the list: a folder, a type, or a file with its columns.
 #[derive(IntoElement)]
 struct FileLine {
     ix: usize,
@@ -528,7 +548,7 @@ struct FileLine {
     selected: bool,
     content: LineContent,
     on_click: ClickHandler,
-    /// What dragging this line carries; `None` for a folder.
+    /// What dragging this line carries; `None` for a folder or a type.
     drag: Option<DraggedFiles>,
     on_drop: DropHandler,
     menu: MenuBuilder,
@@ -555,11 +575,29 @@ impl RenderOnce for FileLine {
                             .flex_shrink_0()
                             .text_color(icon_grey),
                         )
-                        .child(line_name(self.ix, name)),
+                        .child(line_name(self.ix, name.clone(), name)),
                 )
             }
+            LineContent::Type {
+                name,
+                tag_group,
+                count,
+            } => row_line().child(
+                name_cell
+                    .child(group_icon(tag_group).size_4())
+                    .child(line_name(self.ix, name.clone(), name))
+                    .child(
+                        div()
+                            .ml_2()
+                            .flex_shrink_0()
+                            .text_sm()
+                            .text_color(muted)
+                            .child(count),
+                    ),
+            ),
             LineContent::File {
                 name,
+                full_name,
                 editor,
                 kind,
                 tag_group,
@@ -594,7 +632,7 @@ impl RenderOnce for FileLine {
                                         .focus_bordered(false),
                                 )
                                 .into_any_element(),
-                            None => line_name(self.ix, name).into_any_element(),
+                            None => line_name(self.ix, name, full_name).into_any_element(),
                         }),
                 )
                 // A row, so the tag takes its text's width, not the column's.
@@ -738,9 +776,8 @@ fn guide_lines(guides: &Guides, depth: usize) -> Vec<Div> {
     out
 }
 
-/// The name, cut with "…" when the line is too narrow; hovering shows it whole.
-fn line_name(ix: usize, name: SharedString) -> impl IntoElement {
-    let full = name.clone();
+/// The name, cut with "…" when the line is too narrow; hovering shows `full`.
+fn line_name(ix: usize, name: SharedString, full: SharedString) -> impl IntoElement {
     div()
         .id(("line-name", ix))
         .ml_2()

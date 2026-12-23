@@ -43,6 +43,8 @@ gpui_kit::actions!(
         FocusAgentInput,
         ApplyPlan,
         UndoApply,
+        ShowFolders,
+        ShowTypes,
         Quit,
         ToggleFullScreen
     ]
@@ -77,6 +79,9 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-o", AddFolder, None),
         KeyBinding::new("cmd-n", NewChat, None),
         KeyBinding::new("cmd-,", ToggleSettings, None),
+        // ⌘1 and ⌘2 switch views, as in Finder.
+        KeyBinding::new("cmd-1", ShowFolders, None),
+        KeyBinding::new("cmd-2", ShowTypes, None),
         // ⌘Z undoes the newest Apply, move, rename or copy. A text box keeps ⌘Z for its
         // own undo and turns ⌘↩ into an event the view turns back into `ApplyPlan`.
         KeyBinding::new("cmd-enter", ApplyPlan, None),
