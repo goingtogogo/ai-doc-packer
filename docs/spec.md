@@ -266,7 +266,8 @@ change: documents are labelled up front, so search and answers are fast.
    and reported; the undo goes on. Kept files are reported with the reason (ADR 0004).
 
 ### Fallback chain
-The chain applies to classify and vision calls only. An agent turn (§7.4) is not retried and
+The chain applies to classify calls only. An image call has 60 s and no retry or fallback: if it
+fails, that file is reported as an error. An agent turn (§7.4) is not retried and
 has no secondary model. A failed, cut-off or turn-limited agent run ends with a clear error.
 For a pack request the caller then falls back to the rules-only picker (as in `docpack pack`)
 with a warning that the plan was not made by the model. A cancel or a replay miss ends the run with its own
@@ -303,8 +304,12 @@ outage falls through to the heuristic classifier.
   `max_tokens` or thinking turned off, or they spend the budget thinking.
 - An optional `[secondary]` table sets the fallback model the same way (model, `max_tokens`,
   extra fields, timeout); it defaults to `nvidia/Nemotron-3.5-Super-VL` with no extra fields.
+  A Qwen `[secondary]` needs its own thinking-off setting:
+  `extra = { chat_template_kwargs = { enable_thinking = false } }`.
   An `extra` table replaces a role's default one, so a `[vision.extra]` table must repeat
-  `reasoning_effort = "none"`.
+  `reasoning_effort = "none"`. A role set to a different model with no `extra` gets no extra
+  fields: the defaults are for the default model only. So moving `[vision]` to another DeepSeek
+  also needs `reasoning_effort = "none"` repeated under `[vision.extra]`.
 - Prompts are files in `prompts/` with a version id recorded in every trace and eval run.
 
 ## 8. Architecture

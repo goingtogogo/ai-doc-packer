@@ -1,7 +1,7 @@
 use super::*;
 use crate::provider::{
     ChatRequest, ChatResponse, ContentPart, ErrorKind, FinishReason, MockProvider, MockStep,
-    ModelRole, Usage,
+    ModelRole, ProviderConfig, Usage,
 };
 use crate::telemetry::Step;
 use base64::Engine;
@@ -496,6 +496,22 @@ fn a_png_is_transcribed_with_the_prompt_file_and_traced() {
     assert_eq!(traces[0].step, Step::Extract);
     assert_eq!(traces[0].prompt_version.as_deref(), Some("transcribe-v1"));
     assert_eq!(traces[0].error_kind, ErrorKind::Ok);
+}
+
+#[test]
+fn a_partly_set_vision_config_still_sends_thinking_off_and_60_seconds() {
+    let mut setup = Setup::new(vec![ok("PAYSLIP")]);
+    let config = ProviderConfig::from_toml("[vision]\nmax_tokens = 3000\n").unwrap();
+    setup.vision = config.vision;
+    let file = setup.user_file("payslip-scan.png", b"png bytes");
+
+    setup.extract(&file).unwrap();
+
+    let body = &setup.provider.bodies()[0];
+    assert_eq!(body["reasoning_effort"], "none");
+    assert_eq!(body["max_tokens"], 3000);
+    // Our client enforces the timeout, so it is on the request and not in the body.
+    assert_eq!(setup.provider.requests()[0].timeout_secs, Some(60));
 }
 
 #[test]
