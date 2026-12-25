@@ -53,6 +53,13 @@ both). `npm run eval:golden -- --live` (evals/README.md) calls the live model: o
 - **Rules are deterministic:** the model never overrides a rule check. Every rule takes an
   explicit `as_of` date; never read the clock inside rule code.
 - **Numbers:** never write an eval number in docs or the README unless it is in `evals/results/`.
+- **Clear UX, nothing invented:** build only what the owner asked for, the simplest way
+  that works. No extra modes, labels, options or edge-case screens nobody asked for.
+  Every message the user sees says in plain words what happened and what to do next;
+  never internal terms (cassette, replay, http_4xx).
+- **Security is checked end to end:** for any secret, check who can read it where it is
+  stored (e.g. the Keychain item's access list), not only what our code does with it, and
+  prove it with a real test (another program tries to read it and macOS must ask).
 
 ## Code style
 
