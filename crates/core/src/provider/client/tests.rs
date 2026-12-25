@@ -120,7 +120,7 @@ fn the_request_carries_model_budget_schema_and_extra_fields() {
         .mock("POST", PATH)
         .match_header("authorization", "Bearer test-key-not-real")
         .match_body(Matcher::PartialJson(json!({
-            "model": "MiniMaxAI/MiniMax-M3",
+            "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
             "max_tokens": 4000,
             "stream": true,
             "stream_options": {"include_usage": true},
@@ -134,7 +134,7 @@ fn the_request_carries_model_budget_schema_and_extra_fields() {
         .with_body(completion("{}", "stop"))
         .create();
     let mut request = ChatRequest::new(
-        "MiniMaxAI/MiniMax-M3",
+        "deepseek-ai/DeepSeek-V4.1-Flash-1017",
         vec![Message::system("rules"), Message::user("text")],
     );
     request.max_tokens = Some(4000);
