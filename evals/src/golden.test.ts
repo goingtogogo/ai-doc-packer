@@ -4,7 +4,7 @@ import { loadDataset } from "./dataset.ts";
 import type { AskCase } from "./golden.ts";
 import { citesFile, exactValue, goldenProblems, loadGolden, packFilesMatch, scoreAsk, scoreRun, shortRefusal, thrownVerdict } from "./golden.ts";
 import type { CaseResult, GoldenResult } from "./golden-results.ts";
-import { compareResults, formatTable, overallPassRate, parseGoldenResult, underCap } from "./golden-results.ts";
+import { compareResults, formatTable, median, overallPassRate, parseGoldenResult, summarizeCalls, underCap } from "./golden-results.ts";
 
 test("the golden set is valid: unique ids, owner and as_of pinned, files in the corpus", () => {
   const golden = loadGolden();
@@ -109,6 +109,24 @@ test("the table shows each case, the overall rate, cost and versions", () => {
   assert.match(table, /passport\s+ask\s+2\/3\s+0\.67/);
   assert.match(table, /overall pass rate 0\.67 over 1 cases, k=3/);
   assert.match(table, /prompts: agent-v2/);
+});
+
+test("calls are grouped by step, model, fallback level and outcome", () => {
+  const call = (model: string, fallback_level: number, error_kind: string, latency_ms: number) =>
+    ({ step: "classify", model, fallback_level, error_kind, latency_ms });
+  const calls = summarizeCalls([call("a", 0, "ok", 300), call("b", 2, "ok", 50), call("a", 0, "timeout", 20000), call("a", 0, "ok", 100)]);
+  assert.deepEqual(calls, [
+    { step: "classify", model: "a", fallback_level: 0, error_kind: "ok", calls: 2, median_ms: 200, max_ms: 300 },
+    { step: "classify", model: "a", fallback_level: 0, error_kind: "timeout", calls: 1, median_ms: 20000, max_ms: 20000 },
+    { step: "classify", model: "b", fallback_level: 2, error_kind: "ok", calls: 1, median_ms: 50, max_ms: 50 },
+  ]);
+  assert.match(formatTable({ ...result([]), calls }), /calls: classify b level 2 ok: 1, median 50 ms/);
+});
+
+test("median takes the middle value, or the mean of the middle two", () => {
+  assert.equal(median([9, 1, 5]), 5);
+  assert.equal(median([1, 2, 4, 9]), 3);
+  assert.equal(median([]), 0);
 });
 
 test("compare lists cases that got better or worse, and version changes", () => {

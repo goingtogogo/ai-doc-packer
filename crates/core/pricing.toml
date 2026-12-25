@@ -2,7 +2,9 @@
 #
 # Source: the provider's model catalogue, `GET /models?verbose=true`, whose `pricing` fields
 # are $ per token. Values from the catalogue on 2026-12-09, MiniMax-M3 on 2026-12-10
-# (docs/spikes/provider.md).
+# (docs/spikes/provider.md). Nemotron and DeepSeek are from their public model pages, read
+# 2026-12-25: https://nebius.com/models/nvidia/Nemotron-3.5-Super-VL and
+# https://nebius.com/models/deepseek-ai/DeepSeek-V4.1-Flash-1017
 # Update this file when the catalogue changes; a model missing here gets no cost in its
 # trace (stored as NULL, never as 0).
 #
@@ -21,4 +23,14 @@ image = 0.0
 [models."Qwen/Qwen3.8-27B"]
 prompt = 0.00000045
 completion = 0.000003
+image = 0.0
+
+[models."nvidia/Nemotron-3.5-Super-VL"]
+prompt = 0.0000003
+completion = 0.0000009
+image = 0.0
+
+[models."deepseek-ai/DeepSeek-V4.1-Flash-1017"]
+prompt = 0.0000003
+completion = 0.0000012
 image = 0.0

@@ -16,7 +16,9 @@ npm run eval:golden -- --live    # options: --k 3  --max-usd 2  --config <provid
 It indexes the synthetic corpus in a temp folder, classifies it once with the live model,
 then runs every case. It prints one row per case (passed runs, pass rate, cost), the
 overall pass rate, the total cost and the model and prompt versions, and writes
-`results/golden/<time>.json`. It stops starting new runs once the spend reaches
+`results/golden/<time>.json`. The file also holds the wall time of each run (`run_ms`) and a
+count of model calls by step, model, fallback level and outcome (`calls`), so an answer from
+the fallback model is not credited to the one under test. It stops starting new runs once the spend reaches
 `--max-usd`; the rest show as "not run". `npm test` never calls a model.
 
 Commit the result files you cite: `results/golden/` is tracked, not ignored, because
