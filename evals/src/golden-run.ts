@@ -64,7 +64,7 @@ async function main(): Promise<number> {
   // Read once: each read may show a macOS prompt.
   const apiKey = readNebiusKey();
   if (apiKey === null) {
-    console.error(`Couldn't read the model's API key from Keychain (${nebiusService()}). Check it is there, run this again, and click Allow when macOS asks.`);
+    console.error(`Couldn't read the model's API key from Keychain (${nebiusService()}). Check it is there, run this again, and click Allow (not Always Allow) when macOS asks.`);
     return 1;
   }
 
