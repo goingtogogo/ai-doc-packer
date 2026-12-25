@@ -35,11 +35,16 @@ repeated. Each finished run is one row, scored by the same function from `src/go
 `aidm-nebius` for the model (`docs/cli.md`) and `aidm-braintrust` for the upload. The
 runner reads the model key once, at the start: when macOS asks, click **Allow**, never
 **Always Allow**: that would let any program read the key without asking. It passes the key
-to each `docpack` call through standard input. Add the Braintrust key once:
+to each `docpack` call through standard input. Add the Braintrust key once, by hand, so macOS
+asks before any program reads it:
 
-```sh
-security add-generic-password -U -s aidm-braintrust -a "$USER" -w "$(pbpaste)"
-```
+1. Open **Keychain Access** and select the **login** keychain. Delete any old `aidm-braintrust` item.
+2. **File > New Password Item**: name `aidm-braintrust` (the runner looks it up by this name),
+   account `aidm`, password: the key. Click **Add**.
+3. Double-click the new item, open **Access Control**, tick **Ask for Keychain password** and
+   save the changes.
+
+When macOS asks during a run, enter your login password and click **Allow**, never **Always Allow**.
 
 With no Braintrust key the run still works and ends with one line: `not uploaded to Braintrust: ...`.
 A failed upload prints the same kind of line; the local file is already written.
