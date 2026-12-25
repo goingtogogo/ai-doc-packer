@@ -638,6 +638,32 @@ mod tests {
         assert!(!run.consent.is_waiting());
     }
 
+    #[test]
+    fn stop_ends_a_stalled_image_and_sends_no_more() {
+        let docs = docs(&["a.png", "b.png"]);
+        let data = TempDir::new().unwrap();
+        let db_path = data.path().join("index.sqlite");
+        run_index(&db_path, &roots(&docs), &IndexJob::default(), None).unwrap();
+        let mock = MockProvider::new(vec![MockStep::Stall]);
+        let mut run = classify_run(Backend::Mock(mock.clone()), Consent::allowed(), data.path());
+        // A stall nobody stops fails the test in seconds, not after the real 60 s.
+        run.setup.config.vision.timeout_secs = 5;
+        let job = Arc::new(IndexJob::classifying());
+        let worker = {
+            let job = job.clone();
+            std::thread::spawn(move || run_classify(&db_path, &run, &job, None))
+        };
+        while mock.requests().is_empty() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+
+        job.request_stop();
+
+        let outcome = worker.join().unwrap().unwrap();
+        assert!(matches!(outcome, ClassifyOutcome::Stopped { left: 2, .. }));
+        assert_eq!(mock.requests().len(), 1);
+    }
+
     fn sync(db_path: &Path, folders: &[PathBuf]) -> (Vec<Row>, HashSet<String>) {
         let (outcome, new) = run_sync(db_path, folders, &IndexJob::quiet(), None).unwrap();
         (finished_rows(outcome), hashes(&new))

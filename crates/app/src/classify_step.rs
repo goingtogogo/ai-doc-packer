@@ -46,7 +46,7 @@ pub fn index_and_classify(
     provider: &Provider,
     pricing: &Pricing,
     db: &mut IndexDb,
-    stop: &AtomicBool,
+    stop: &Arc<AtomicBool>,
     send: &dyn Fn(Event),
 ) -> anyhow::Result<Prepared> {
     send(Event::Status("Indexing".to_string()));
@@ -167,14 +167,18 @@ pub fn classify_files(
     pricing: &Pricing,
     db: &mut IndexDb,
     files: &[IndexedFile],
-    stop: &AtomicBool,
+    stop: &Arc<AtomicBool>,
     progress: &dyn Fn(usize, usize),
 ) -> anyhow::Result<ClassifyReport> {
     let renderer = CoreGraphicsRenderer {
         cache_dir: setup.cache_dir.clone(),
     };
+    let stop_pressed = stop.clone();
+    let image_provider = provider
+        .clone()
+        .with_stop_check(Arc::new(move || stop_pressed.load(Ordering::Relaxed)));
     let extractor = Extractor {
-        provider,
+        provider: &image_provider,
         vision: &setup.config.vision,
         converter: &SipsConverter,
         renderer: Some(&renderer),
