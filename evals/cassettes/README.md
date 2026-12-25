@@ -29,8 +29,8 @@ Real recordings are run by the owner only.
 
 ## v1
 
-`v1/` is the first real recording: 62 cassettes (50 `classify-v1`, 12 `transcribe-v1`) from
-one model, recorded with `docpack classify --provider live --record` over `fixtures/corpus/v1`.
+`v1/` is the first real recording: 62 cassettes (50 `classify-v2`, 12 `transcribe-v1`) from
+one model, `MiniMaxAI/MiniMax-M3`, recorded with `docpack classify --provider live --record` over `fixtures/corpus/v1`.
 The old planner's `plan-v1` cassettes were removed when the chat agent replaced it (#115).
 `crates/cli/tests/replay_v1.rs` replays the classify cassettes over that corpus. The test fails on any miss,
 and on any doc type that differs from `evals/datasets/v1/documents.json`.
@@ -51,18 +51,20 @@ on replay. Off macOS, those files fail before any model call: the test allows fo
 
 ### Re-record (owner only, live)
 
-`classify-v2` (#136) made the classify cassettes miss, so the v1 replay tests are ignored
-with a reason naming #136 until this is run. From the repo root, in one fresh run so the
-transcribe and classify cassettes match:
+The default model changed (#120), so the app's demo mode and a plain `--replay` miss these
+cassettes until this is run. The replay tests still pass: they read `v1/provider.toml`, the
+settings of the old recording. Deleting that file puts the tests back on the defaults. From
+the repo root, in one fresh run so the transcribe and classify cassettes match:
 
 ```sh
 cargo build -p doc-packer-cli
 rm -f /tmp/r.sqlite
 find evals/cassettes/v1 -name '*.json' -delete
+rm evals/cassettes/v1/provider.toml
 target/debug/docpack index fixtures/corpus/v1 --db /tmp/r.sqlite
-target/debug/docpack classify --db /tmp/r.sqlite --provider live --record evals/cassettes/v1
-grep -rl '(#136)"\]' crates | xargs sed -i '' '/(#136)"\]$/d'
+# The config file does not exist on purpose, so your own provider.toml is not used.
+target/debug/docpack classify --db /tmp/r.sqlite --config /tmp/no-such-provider.toml --provider live --record evals/cassettes/v1
 cargo test && cargo test -p doc-packer
 ```
 
-Then update the cassette counts in the first paragraph under `## v1`.
+Then update the model and the cassette counts in the first paragraph under `## v1`.

@@ -161,7 +161,7 @@ pub struct JsonSchema {
 /// Everything needed for one model call.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ChatRequest {
-    /// Full model id, for example `MiniMaxAI/MiniMax-M3`.
+    /// Full model id, for example `deepseek-ai/DeepSeek-V4.1-Flash-1017`.
     pub model: String,
     pub messages: Vec<Message>,
     /// Each role sets its own budget (spec §7): thinking models need room or they stop
