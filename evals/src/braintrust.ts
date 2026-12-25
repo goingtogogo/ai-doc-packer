@@ -120,11 +120,12 @@ export async function uploadGolden(
 const uploadWithSdk: Uploader = async (apiKey, golden) => {
   // Loaded here, so only a real upload pays for it.
   const { Eval, loginToState } = await import("braintrust");
-  // The key is passed in, so the SDK never looks for one in env vars or `.env.braintrust`.
-  // Its debug output is off, even if BRAINTRUST_DEBUG_LOG_LEVEL is set: it prints server replies.
   // Eval() does not fail when the server refuses the rows: only this callback is told. Its
   // error is not kept, as it holds the server's reply.
   let rowsRefused = false;
+
+  // The key is passed in, so the SDK never looks for one in env vars or `.env.braintrust`.
+  // Its debug output is off, even if BRAINTRUST_DEBUG_LOG_LEVEL is set: it prints server replies.
   const state = await loginToState({ apiKey, debugLogLevel: false, onFlushError: () => { rowsRefused = true; } });
   const { summary } = await Eval(PROJECT, {
     ...golden,
