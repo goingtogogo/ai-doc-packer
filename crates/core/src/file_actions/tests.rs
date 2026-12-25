@@ -490,3 +490,75 @@ fn an_apply_and_a_user_action_cannot_be_undone_as_each_other() {
     ));
     assert_eq!(s.db.latest_apply().unwrap(), Some(applied.operation_id));
 }
+
+/// `letter.pdf` in `elsewhere/`, which is not an added folder.
+fn outside_letter(s: &Setup) -> PathBuf {
+    let letter = s.outside.join("letter.pdf");
+    fs::write(&letter, b"letter bytes").unwrap();
+    letter
+}
+
+#[test]
+fn a_dropped_file_is_copied_in_from_anywhere_and_undo_removes_only_the_copy() {
+    let s = Setup::new();
+    let letter = outside_letter(&s);
+    fs::write(s.path("visa/letter.pdf"), b"another letter").unwrap();
+    let report = copy_dropped_files(
+        &s.db,
+        &s.roots(),
+        std::slice::from_ref(&letter),
+        &s.path("visa"),
+    )
+    .unwrap();
+
+    let copy = s.path("visa/letter-2.pdf");
+    assert_eq!(report.done[0].to, copy);
+    assert_eq!(fs::read(&copy).unwrap(), b"letter bytes");
+    assert_eq!(
+        fs::read(s.path("visa/letter.pdf")).unwrap(),
+        b"another letter"
+    );
+    assert_eq!(fs::read(&letter).unwrap(), b"letter bytes");
+
+    let undone = undo_action(&s.db, &s.roots(), report.operation_id).unwrap();
+    assert_eq!(undone.undone, vec![copy.clone()]);
+    assert!(!copy.exists());
+    assert!(letter.exists());
+}
+
+#[test]
+fn a_drop_takes_only_documents_and_only_into_an_added_folder() {
+    let s = Setup::new();
+    let letter = outside_letter(&s);
+    let notes = s.outside.join("notes.txt");
+    fs::write(&notes, b"notes").unwrap();
+    let link = s.outside.join("link.pdf");
+    std::os::unix::fs::symlink(&letter, &link).unwrap();
+    let folder = s.outside.join("scans.pdf");
+    fs::create_dir(&folder).unwrap();
+
+    let report = copy_dropped_files(&s.db, &s.roots(), &[notes, link, folder], &s.root).unwrap();
+    assert!(report.done.is_empty());
+    let reasons: Vec<&SkipReason> = report.skipped.iter().map(|skip| &skip.reason).collect();
+    assert_eq!(
+        reasons,
+        [
+            &SkipReason::NotADocument,
+            &SkipReason::NotAFile,
+            &SkipReason::NotAFile
+        ]
+    );
+    assert_eq!(names(&s.root), vec!["passport.pdf", "visa"]);
+
+    let err = copy_dropped_files(&s.db, &s.roots(), &[letter], &s.outside).unwrap_err();
+    assert!(matches!(err, ActionError::TargetOutside { .. }), "{err}");
+}
+
+#[test]
+fn copy_and_paste_still_refuses_a_file_outside_the_added_folders() {
+    let s = Setup::new();
+    let letter = outside_letter(&s);
+    let report = copy_files(&s.db, &s.roots(), &[letter], &s.root).unwrap();
+    assert_eq!(report.skipped[0].reason, SkipReason::OutsideFolders);
+    assert!(!s.path("letter.pdf").exists());
+}

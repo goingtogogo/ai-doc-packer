@@ -1,6 +1,6 @@
 //! The user's own file changes from the list (ADR 0009): ⌘C/⌘X/⌘V, Enter to rename, and
-//! dragging files onto a folder. The list only says what was asked for; the root checks
-//! the index is free and the library runs it.
+//! dragging files onto a folder, also from Finder. The list only says what was asked for;
+//! the root checks the index is free and the library runs it.
 
 use std::path::{Path, PathBuf};
 
@@ -149,6 +149,22 @@ impl FileList {
         }
         cx.emit(FileListEvent::Act(FileAction::Move {
             files: dragged.files.clone(),
+            target,
+        }));
+    }
+
+    /// Files from Finder dropped on line `ix`: copied, so the originals stay in Finder.
+    pub(super) fn drop_from_finder(
+        &mut self,
+        ix: usize,
+        files: &[PathBuf],
+        cx: &mut Context<Self>,
+    ) {
+        let Some(target) = folder_of(&self.tree, &self.lines, &self.rows, Some(ix)) else {
+            return;
+        };
+        cx.emit(FileListEvent::Act(FileAction::CopyDropped {
+            files: files.to_vec(),
             target,
         }));
     }

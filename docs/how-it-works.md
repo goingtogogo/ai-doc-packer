@@ -141,6 +141,8 @@ flowchart TD
 - Apply and the agent only **copy**. They never move, rename, delete or overwrite your files.
 - You can move, rename and paste your own files in the list (drag onto a folder, ⌘X then ⌘V,
   Enter to rename), only inside folders you added. Nothing is overwritten, and ⌘Z undoes it.
+- You can drag PDFs and photos from Finder onto a folder in the list. They are copied there and
+  labelled like any new file; the originals stay where they are.
 - If a name is already taken in the pack folder, the copy gets a suffix.
 - Copying only happens when **you** press Apply. The agent can only propose.
 - Every apply is logged. Undo removes a copy only if it is the exact same file the app

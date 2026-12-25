@@ -16,7 +16,7 @@ use crate::db::{
     DbError, IndexDb, LoggedAction, follow_move, give_back_to_apply, index_copy, log_action,
     set_undone, unindex,
 };
-use crate::index::{self, IndexedFile, file_name};
+use crate::index::{self, IndexedFile, file_name, has_supported_extension};
 
 /// What a move, rename or copy did.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,6 +47,8 @@ pub enum SkipReason {
     NotAFile,
     /// Not inside a folder the user added.
     OutsideFolders,
+    /// Dropped from Finder, but not a PDF or a photo, so the list would never show it.
+    NotADocument,
     /// Paths are stored as text in the log.
     NotUtf8,
     /// It is already in that folder with that name.
@@ -167,7 +169,35 @@ pub fn copy_files(
         ActionKind::Copy,
         &target,
         files,
-        |operation_id, file| copy_one(db, operation_id, roots, file, &target),
+        |operation_id, file| {
+            let from = check_file(file, roots)?;
+            copy_one(db, operation_id, from, &target, true)
+        },
+    )
+}
+
+/// Copy `files` the user dropped from Finder into `target_dir`. Like [`copy_files`], but a
+/// file may come from anywhere: the user picked it by hand.
+pub fn copy_dropped_files(
+    db: &IndexDb,
+    roots: &[PathBuf],
+    files: &[PathBuf],
+    target_dir: &Path,
+) -> Result<ActionReport, ActionError> {
+    let target = check_target(target_dir, roots)?;
+    run_each(
+        db,
+        ActionKind::Copy,
+        &target,
+        files,
+        |operation_id, file| {
+            let from = plain_file(file)?;
+            if !has_supported_extension(&from) {
+                return Err(SkipReason::NotADocument);
+            }
+            // Left out of the index, so the next re-index finds it as new and it gets a label.
+            copy_one(db, operation_id, from, &target, false)
+        },
     )
 }
 
@@ -282,11 +312,10 @@ fn move_one(
 fn copy_one(
     db: &IndexDb,
     operation_id: i64,
-    roots: &[PathBuf],
-    file: &Path,
+    from: PathBuf,
     folder: &Path,
+    add_to_index: bool,
 ) -> Result<DoneFile, SkipReason> {
-    let from = check_file(file, roots)?;
     let from_text = from.to_str().ok_or(SkipReason::NotUtf8)?;
     let name = file_name(&from);
     let (stem, ext) = split_name(&name);
@@ -313,8 +342,10 @@ fn copy_one(
         };
         let tx = db.transaction().map_err(|err| err.to_string())?;
         log_action(&tx, operation_id, from_text, to_text, &indexed.hash, id)
-            .and_then(|()| index_copy(&tx, &indexed, to_text))
             .map_err(|err| err.to_string())?;
+        if add_to_index {
+            index_copy(&tx, &indexed, to_text).map_err(|err| err.to_string())?;
+        }
         tx.commit().map_err(|err| err.to_string())
     });
     match logged {
@@ -493,6 +524,15 @@ fn identify(path: &Path) -> io::Result<((u64, u64), String)> {
 
 /// The file's absolute path, if it is a plain file inside an added folder.
 fn check_file(path: &Path, roots: &[PathBuf]) -> Result<PathBuf, SkipReason> {
+    let full = plain_file(path)?;
+    if !inside(&full, roots) {
+        return Err(SkipReason::OutsideFolders);
+    }
+    Ok(full)
+}
+
+/// The file's absolute path, if it is a plain file: not a folder or a link.
+fn plain_file(path: &Path) -> Result<PathBuf, SkipReason> {
     match fs::symlink_metadata(path) {
         Ok(meta) if meta.is_file() => {}
         _ => return Err(SkipReason::NotAFile),
@@ -502,9 +542,6 @@ fn check_file(path: &Path, roots: &[PathBuf]) -> Result<PathBuf, SkipReason> {
     };
     let parent = parent.canonicalize().map_err(failed)?;
     let full = parent.join(name);
-    if !inside(&full, roots) {
-        return Err(SkipReason::OutsideFolders);
-    }
     if full.to_str().is_none() {
         return Err(SkipReason::NotUtf8);
     }

@@ -149,7 +149,8 @@ Principles: minimal chrome, keyboard-first, instant. No branding work in MVP bey
   apply, move, rename or paste, `↑/↓` list nav, `/` filter.
 - **Moving files (ADR 0009):** in the list, drag a file onto a folder to move it, `⌘C`/`⌘X`
   then `⌘V` to copy or move it, `Enter` to rename it (Enter saves, Esc cancels). Only inside
-  added folders; a clash gets a suffix; the index follows the file.
+  added folders; a clash gets a suffix; the index follows the file. PDFs and photos dragged
+  in from Finder are copied, then labelled like any new file.
 - **Type tag:** click a file's type to pick the right one from the list of types. The pick
   is kept by content hash; classify never replaces it, and packs and rules use it. A file
   changed since the last index is refused until it is indexed again.

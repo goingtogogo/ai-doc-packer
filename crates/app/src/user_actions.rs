@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use anyhow::Context as _;
 use doc_packer_core::db::IndexDb;
 use doc_packer_core::file_actions::{
-    ActionKind, ActionReport, ActionUndoReport, SkipReason, UndoKeep, copy_files, move_files,
-    rename_file, undo_action,
+    ActionKind, ActionReport, ActionUndoReport, SkipReason, UndoKeep, copy_dropped_files,
+    copy_files, move_files, rename_file, undo_action,
 };
 use doc_packer_core::index::{file_name, hash_file};
 use doc_packer_core::types::DocType;
@@ -25,6 +25,11 @@ pub enum FileAction {
         files: Vec<PathBuf>,
         target: PathBuf,
     },
+    /// Dropped from Finder: copied, from any folder.
+    CopyDropped {
+        files: Vec<PathBuf>,
+        target: PathBuf,
+    },
     /// Enter, a new name, Enter.
     Rename { file: PathBuf, new_name: String },
     /// A type picked from the tag's menu. Only the index changes, never the file.
@@ -36,7 +41,7 @@ pub enum FileAction {
 pub struct ActionOutcome {
     /// Set when at least one file moved or was copied, so there is something to undo.
     pub operation_id: Option<i64>,
-    /// Every path the action read or wrote, so ⌘Z can forget it when a folder is removed.
+    /// The action's paths inside the added folders, so ⌘Z can forget it when one is removed.
     pub paths: Vec<PathBuf>,
     pub message: String,
 }
@@ -52,6 +57,13 @@ pub fn run_action(
         FileAction::SetType { file, doc_type } => return set_type(&db, file, *doc_type),
         FileAction::Move { files, target } => ("Moved", move_files(&db, roots, files, target)?),
         FileAction::Copy { files, target } => ("Copied", copy_files(&db, roots, files, target)?),
+        FileAction::CopyDropped { files, target } => {
+            let report = copy_dropped_files(&db, roots, files, target)?;
+            let mut outcome = outcome("Copied", &report);
+            // The originals may be outside the added folders, and ⌘Z must not forget those.
+            outcome.paths = report.done.into_iter().map(|done| done.to).collect();
+            return Ok(outcome);
+        }
         FileAction::Rename { file, new_name } => {
             ("Renamed", rename_file(&db, roots, file, new_name)?)
         }
@@ -130,7 +142,7 @@ fn outcome(verb: &str, report: &ActionReport) -> ActionOutcome {
         parts.push(format!(
             "{}: {}",
             file_name(&skip.path),
-            skip_text(&skip.reason)
+            skip_text(verb, &skip.reason)
         ));
     }
     if !report.done.is_empty() {
@@ -159,10 +171,14 @@ fn where_to(verb: &str, from: &Path, to: &Path) -> String {
     }
 }
 
-fn skip_text(reason: &SkipReason) -> String {
+fn skip_text(verb: &str, reason: &SkipReason) -> String {
+    let verb = verb.to_lowercase();
     match reason {
-        SkipReason::NotAFile => "not moved, only files can be moved".into(),
+        SkipReason::NotAFile => format!("not {verb}, only files can be {verb}"),
         SkipReason::OutsideFolders => "not in a folder you added".into(),
+        SkipReason::NotADocument => {
+            format!("not {verb}, only PDFs and photos (PNG, JPG, HEIC) can be added")
+        }
         SkipReason::NotUtf8 => "its path is not plain text".into(),
         SkipReason::AlreadyThere => "already there".into(),
         SkipReason::OtherDisk => "on another disk; copy it instead (⌘C, ⌘V)".into(),
@@ -383,6 +399,31 @@ mod tests {
         let done = run_action(&db, std::slice::from_ref(&root), &action).unwrap();
         assert_eq!(done.operation_id, None);
         assert_eq!(done.message, "visa: not moved, only files can be moved");
+    }
+
+    #[test]
+    fn a_drop_from_finder_says_what_was_copied_and_what_was_not() {
+        let (dir, root, db) = setup();
+        let desktop = dir.path().join("desktop");
+        fs::create_dir_all(desktop.join("scans")).unwrap();
+        fs::write(desktop.join("lease.pdf"), b"lease").unwrap();
+        fs::write(desktop.join("notes.txt"), b"notes").unwrap();
+        let action = FileAction::CopyDropped {
+            files: ["lease.pdf", "scans", "notes.txt"]
+                .map(|name| desktop.join(name))
+                .to_vec(),
+            target: root.join("visa"),
+        };
+        let done = run_action(&db, std::slice::from_ref(&root), &action).unwrap();
+        assert_eq!(
+            done.message,
+            "Copied lease.pdf to visa · scans: not copied, only files can be copied · \
+             notes.txt: not copied, only PDFs and photos (PNG, JPG, HEIC) can be added · \
+             ⌘Z undoes it"
+        );
+        // Only the copy: a path outside the added folders would make ⌘Z forget the drop.
+        assert_eq!(done.paths, vec![root.join("visa/lease.pdf")]);
+        assert!(desktop.join("lease.pdf").exists());
     }
 
     #[test]

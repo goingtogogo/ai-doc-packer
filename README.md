@@ -36,6 +36,7 @@ recorded replies, so they never spend money. The eval code has its own tests (`n
   with the name and dates on it. Scans and photos are read too (HEIC included).
 - **Follows your folders:** while the app is open, a file added, changed or deleted in Finder
   shows in the list. Up to 20 new files are labelled on their own; for more, the app asks.
+  Drag a file from Finder onto a folder in the list to copy it in.
 - **Chat to find documents** (⌘K): ask a question ("When does my passport expire?") or ask
   for a set ("photo ID and proof of address for a bank account").
 - **Ready packs:** UK visa and rental application, defined in YAML in [`packs/`](packs). You
@@ -50,7 +51,7 @@ recorded replies, so they never spend money. The eval code has its own tests (`n
 
 ## Your files and privacy
 
-- The app reads only the folders you add.
+- The app reads only the folders you add and the files you drag in.
 - The AI can search and suggest, but only you change files. Apply copies a pack into a new
   folder and Undo takes those copies back. Moving or renaming in the app's file list is
   always your own action.
