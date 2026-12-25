@@ -11,8 +11,8 @@ import { goldenEval, uploadGolden } from "./braintrust.ts";
 import { loadDataset } from "./dataset.ts";
 import type { AskRun, GoldenCase, PackRun, RunOutput } from "./golden.ts";
 import { goldenProblems, loadGolden, scoreRun, thrownVerdict } from "./golden.ts";
-import type { CaseResult, GoldenResult } from "./golden-results.ts";
-import { formatTable, underCap } from "./golden-results.ts";
+import type { CallRow, CaseResult, GoldenResult } from "./golden-results.ts";
+import { formatTable, summarizeCalls, underCap } from "./golden-results.ts";
 import type { Runner } from "./keychain.ts";
 import { nebiusService, readBraintrustKey, readNebiusKey } from "./keychain.ts";
 import { REPO_ROOT } from "./paths.ts";
@@ -124,7 +124,9 @@ export async function main(args: string[], security: Runner, resultsDir: string)
           row.not_run += 1;
           continue;
         }
+        const started = performance.now();
         const { output, verdict } = safely(() => runCase(c, corpus, providerFlags, apiKey));
+        if (c.kind !== "classify") (row.run_ms ??= []).push(Math.round(performance.now() - started));
         finished.push({ case: c, run, output, verdict });
         row.runs += 1;
         if (verdict.pass) row.passed += 1;
@@ -138,6 +140,7 @@ export async function main(args: string[], security: Runner, resultsDir: string)
     const calls = [...corpora.values()].map((corpus) => answeredCalls(corpus.ws.db));
     result.models = distinct(calls.flatMap((call) => call.models));
     result.prompt_versions = distinct(calls.flatMap((call) => call.prompt_versions));
+    result.calls = summarizeCalls([...corpora.values()].flatMap((corpus) => callRows(corpus.ws.db)));
     for (const corpus of corpora.values()) closeWorkspace(corpus.ws);
     mkdirSync(resultsDir, { recursive: true });
     file = join(resultsDir, `${result.created_at.slice(0, 19).replaceAll(":", "-")}Z.json`);
@@ -231,6 +234,11 @@ function answeredCalls(db: string): { models: string[]; prompt_versions: string[
     models: rows.map((row) => row.model),
     prompt_versions: rows.flatMap((row) => (row.prompt_version === null ? [] : [row.prompt_version])),
   };
+}
+
+/** Every traced call, failed ones too. */
+function callRows(db: string): CallRow[] {
+  return query<CallRow>(db, "SELECT step, model, fallback_level, error_kind, latency_ms FROM traces");
 }
 
 function distinct(values: string[]): string[] {

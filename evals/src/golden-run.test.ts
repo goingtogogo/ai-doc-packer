@@ -24,7 +24,7 @@ async function goldenRun(t: TestContext, nebiusKey: string | null, answer: strin
     if (args[0] === "index") {
       const { DatabaseSync } = require("node:sqlite");
       new DatabaseSync(args[args.indexOf("--db") + 1])
-        .exec("CREATE TABLE traces (cost_usd REAL, status TEXT, provider TEXT, model TEXT, prompt_version TEXT)");
+        .exec("CREATE TABLE traces (step, status, provider, model, prompt_version, fallback_level, error_kind, latency_ms, cost_usd)");
     } else {
       const stdin = fs.readFileSync(0, "utf8");
       if (args[0] === "classify") console.log(JSON.stringify({ files: [] }));
