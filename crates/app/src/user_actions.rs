@@ -522,6 +522,19 @@ mod tests {
     }
 
     #[test]
+    fn a_drop_on_its_own_folder_says_the_file_is_already_there() {
+        let (_dir, root, db) = setup();
+        let action = FileAction::CopyDropped {
+            files: vec![root.join("passport.pdf")],
+            target: root.clone(),
+        };
+        let done = run_action(&db, std::slice::from_ref(&root), &action).unwrap();
+        assert_eq!(done.message, "passport.pdf: already there");
+        assert_eq!(done.operation_id, None);
+        assert!(!root.join("passport-2.pdf").exists());
+    }
+
+    #[test]
     fn a_failed_drop_never_shows_the_raw_error_or_a_path() {
         let raw = SkipReason::Failed("I/O error at /secret/a.pdf: (os error 5)".into());
         let text = skip_text("Copied", &raw);

@@ -596,3 +596,17 @@ fn a_full_disk_has_its_own_reason() {
     assert_eq!(copy_reason(full("/a.pdf")), SkipReason::DiskFull);
     assert_eq!(create_reason(full("/a.pdf")), SkipReason::DiskFull);
 }
+
+#[test]
+fn a_file_dropped_on_its_own_folder_is_left_alone() {
+    let s = Setup::new();
+    let passport = [s.path("passport.pdf")];
+    let report = copy_dropped_files(&s.db, &s.roots(), &passport, &s.root).unwrap();
+    assert!(report.done.is_empty());
+    assert_eq!(report.skipped[0].reason, SkipReason::AlreadyThere);
+    assert_eq!(names(&s.root), vec!["passport.pdf", "visa"]);
+
+    // Another added folder is a normal copy.
+    let report = copy_dropped_files(&s.db, &s.roots(), &passport, &s.path("visa")).unwrap();
+    assert_eq!(report.done[0].to, s.path("visa/passport.pdf"));
+}

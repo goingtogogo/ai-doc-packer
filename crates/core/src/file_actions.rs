@@ -205,6 +205,9 @@ pub fn copy_dropped_files(
             if !has_supported_extension(&from) {
                 return Err(SkipReason::NotADocument);
             }
+            if from.parent() == Some(target.as_path()) {
+                return Err(SkipReason::AlreadyThere);
+            }
             // Left out of the index, so the next re-index finds it as new and it gets a label.
             copy_one(db, operation_id, from, &target, false)
         },
