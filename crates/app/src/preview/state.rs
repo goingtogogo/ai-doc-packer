@@ -342,6 +342,8 @@ impl State {
                         let content = self.give_up(&key.file, err);
                         if on_screen && let Some(shown) = &mut self.shown {
                             match &shown.content {
+                                // Asked for before an edit made the file shorter.
+                                Content::Pages(sizes) if key.page >= sizes.len() => {}
                                 Content::Pages(sizes) if sizes.len() > 1 => {
                                     shown.failed_pages.push(key.page)
                                 }
@@ -699,6 +701,25 @@ mod tests {
             ..state.look().clone()
         });
         assert!(state.wanted.iter().all(|key| key.page == 0));
+    }
+
+    #[test]
+    fn a_page_the_file_no_longer_has_is_not_an_error() {
+        let (mut state, results) = State::new();
+        select(&mut state, "passport.pdf"); // one page
+        draw(&mut state, &results, 1);
+        let file = state.shown().unwrap().file.clone().unwrap();
+        state.drawn(Done::Drawn {
+            key: PictureKey {
+                page: 4,
+                width_px: WIDTH,
+                turns: 0,
+                file,
+            },
+            result: Err(PreviewError::CantShow),
+        });
+        assert!(is_ready(&mut state));
+        assert!(state.sizes().is_some());
     }
 
     #[test]

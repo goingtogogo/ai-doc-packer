@@ -48,8 +48,15 @@ pub enum Hold {
     Middle,
     /// The top of the view, for a wider or narrower column.
     Top,
-    /// The page in the middle, shown from its top, for a turn.
-    Page,
+    /// This page, shown from its top, for a turn.
+    Page(usize),
+}
+
+/// The page the last turn kept, and where that left the view.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LastTurn {
+    pub page: usize,
+    pub offset_y: f32,
 }
 
 /// The pages under each other, all the same width.
@@ -161,6 +168,16 @@ impl Pages {
         self.page_at(self.middle(offset_y))
     }
 
+    /// The page a turn keeps: the one in the middle. If the last turn left the view where it
+    /// is now, the page of that turn, as turned pages are shorter and the next one may have
+    /// come to the middle.
+    pub fn page_to_turn(&self, offset_y: f32, last: Option<LastTurn>) -> usize {
+        match last {
+            Some(last) if (last.offset_y - offset_y).abs() < 1.0 => last.page,
+            _ => self.in_the_middle(offset_y),
+        }
+    }
+
     fn middle(&self, offset_y: f32) -> f32 {
         let (_, offset_y) = self.clamp((0.0, offset_y));
         // Pages that all fit leave empty space below them, which is not the middle of anything.
@@ -176,8 +193,9 @@ impl Pages {
     pub fn follow(&self, before: &Pages, offset: (f32, f32), hold: Hold) -> (f32, f32) {
         let (x, y) = before.clamp(offset);
         let from = match hold {
-            Hold::Middle | Hold::Page => before.middle(y),
+            Hold::Middle => before.middle(y),
             Hold::Top => -y,
+            Hold::Page(page) => -before.offset_of(page),
         };
         let page = before.page_at(from);
         let (Some(&old_top), Some(&old_height)) = (before.tops.get(page), before.heights.get(page))
@@ -192,7 +210,7 @@ impl Pages {
         let y = match hold {
             Hold::Middle => self.inner_height() / 2.0 - same_place,
             Hold::Top => -same_place,
-            Hold::Page => -top,
+            Hold::Page(_) => -top,
         };
         let share = (before.inner_width() / 2.0 - x) / before.content_width();
         let x = self.inner_width() / 2.0 - share * self.content_width();
@@ -326,8 +344,35 @@ mod tests {
             height: 150.0,
         };
         let turned = Pages::new(&[page; 12], 1, 200.0, size(222.0, 420.0), PADDING);
-        let (_, y) = turned.follow(&before, (0.0, before.offset_of(5) - 20.0), Hold::Page);
+        let start = before.offset_of(5) - 20.0;
+        let page_five = Hold::Page(before.page_to_turn(start, None));
+        let (_, y) = turned.follow(&before, (0.0, start), page_five);
         assert_eq!(y, turned.offset_of(5));
+    }
+
+    #[test]
+    fn turning_again_and_again_stays_on_the_page() {
+        let page = PageSize {
+            width: 100.0,
+            height: 150.0,
+        };
+        let turned = |turns| Pages::new(&[page; 12], turns, 200.0, size(222.0, 420.0), PADDING);
+        for start in [0, 5, 11] {
+            let mut pages = turned(0);
+            let mut y = pages.clamp((0.0, pages.offset_of(start))).1;
+            let mut last = None;
+            for turns in [1, 2, 3, 0, 1, 0] {
+                let page = pages.page_to_turn(y, last);
+                assert_eq!(page, start, "{turns} turns");
+                let next = turned(turns);
+                y = next.follow(&pages, (0.0, y), Hold::Page(page)).1;
+                last = Some(LastTurn { page, offset_y: y });
+                pages = next;
+            }
+            // After scrolling on, a turn takes the page that is in the middle then.
+            let elsewhere = pages.offset_of(3);
+            assert_eq!(pages.page_to_turn(elsewhere, last), 3);
+        }
     }
 
     #[test]

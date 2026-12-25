@@ -26,7 +26,7 @@ mod view;
 
 use cache::FileVersion;
 use drawer::Done;
-use pages::{EDGE, Hold, Pages, page_fit, pinch, zoom_in, zoom_out};
+use pages::{EDGE, Hold, LastTurn, Pages, page_fit, pinch, zoom_in, zoom_out};
 use state::{Details, Look, State, is_pdf};
 
 /// How long nothing must change before the files beside the shown one are drawn too, a pinch
@@ -64,6 +64,7 @@ pub struct Preview {
     zoom: f32,
     /// Quarter turns clockwise.
     turns: u8,
+    last_turn: Option<LastTurn>,
     /// During a pinch the picture is only stretched; drawing each step would be slow.
     pinching: bool,
     thumbs_open: bool,
@@ -93,6 +94,7 @@ impl Preview {
             scale: 1.0,
             zoom: 100.0,
             turns: 0,
+            last_turn: None,
             pinching: false,
             thumbs_open: false,
             pages: None,
@@ -176,6 +178,7 @@ impl Preview {
     fn start_at_the_top(&mut self) {
         self.zoom = 100.0;
         self.turns = 0;
+        self.last_turn = None;
         self.pinching = false;
         self.pages = None;
         self.thumbs = None;
@@ -244,6 +247,10 @@ impl Preview {
     /// Asks for the pictures of the pages on screen, if those changed since the last frame.
     fn draw_what_is_on_screen(&mut self, cx: &mut Context<Self>) {
         let Some(pages) = &self.pages else { return };
+        // An edited file is opening again: these pages are the ones from before the edit.
+        if self.state.sizes().is_none() {
+            return;
+        }
         let on_screen = pages.on_screen(offset(&self.scroll).1);
         // Zoomed in, a page can take 40 MB, so none are drawn ahead.
         let around = if self.zoom <= 100.0 {
@@ -342,11 +349,13 @@ impl Preview {
 
     /// Turns every page a quarter right (clockwise) or left. Only the view: never saved.
     pub fn rotate(&mut self, right: bool, cx: &mut Context<Self>) {
-        if self.pages.is_some() {
-            self.turns = (self.turns + if right { 1 } else { 3 }) % 4;
-            self.lay_out(Hold::Page);
-            cx.notify();
-        }
+        let Some(pages) = &self.pages else { return };
+        let page = pages.page_to_turn(offset(&self.scroll).1, self.last_turn);
+        self.turns = (self.turns + if right { 1 } else { 3 }) % 4;
+        self.lay_out(Hold::Page(page));
+        let offset_y = offset(&self.scroll).1;
+        self.last_turn = Some(LastTurn { page, offset_y });
+        cx.notify();
     }
 
     fn toggle_thumbs(&mut self, cx: &mut Context<Self>) {
