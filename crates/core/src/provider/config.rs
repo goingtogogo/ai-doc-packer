@@ -252,17 +252,23 @@ impl ProviderConfig {
     }
 }
 
-/// A file's value replaces the default. For `extra` that means the whole map: writing
-/// `[vision.extra]` drops the default `reasoning_effort = "none"` unless you repeat it.
+/// A file's value replaces the default, for `extra` the whole map. The default `extra` is
+/// for the default model only: another model may refuse or misread those fields.
 fn merge_role(file: Option<RoleFile>, defaults: RoleConfig) -> RoleConfig {
     let Some(file) = file else {
         return defaults;
     };
+    let model = file.model.unwrap_or_else(|| defaults.model.clone());
+    let default_extra = if model == defaults.model {
+        defaults.extra
+    } else {
+        Map::new()
+    };
     RoleConfig {
-        model: file.model.unwrap_or(defaults.model),
+        model,
         max_tokens: file.max_tokens.unwrap_or(defaults.max_tokens),
         timeout_secs: file.timeout_secs.unwrap_or(defaults.timeout_secs),
-        extra: file.extra.unwrap_or(defaults.extra),
+        extra: file.extra.unwrap_or(default_extra),
     }
 }
 
@@ -371,9 +377,37 @@ mod tests {
         let secondary = ProviderConfig::from_toml(text).unwrap().secondary;
         assert_eq!(secondary.model, "Example/Other-Model");
         assert_eq!(secondary.timeout_secs, 60);
-        // Not set: kept from the default, extra fields included.
+        // Not set: kept from the default.
         assert_eq!(secondary.max_tokens, 4000);
-        assert_eq!(secondary.extra, RoleConfig::default_secondary().extra);
+        assert!(secondary.extra.is_empty());
+    }
+
+    #[test]
+    fn another_model_does_not_get_the_default_models_extra_fields() {
+        let text = "[vision]\nmodel = \"nvidia/Nemotron-3.5-Super-VL\"";
+        let vision = ProviderConfig::from_toml(text).unwrap().vision;
+        assert_eq!(vision.model, "nvidia/Nemotron-3.5-Super-VL");
+        assert!(vision.extra.is_empty());
+        // Only `extra` belongs to the model; the role keeps its longer timeout.
+        assert_eq!(vision.timeout_secs, 60);
+    }
+
+    #[test]
+    fn another_model_gets_the_extra_fields_the_file_sets() {
+        let text = r#"
+            [vision]
+            model = "Example/Other-Model"
+            extra = { top_k = 5 }
+        "#;
+        let vision = ProviderConfig::from_toml(text).unwrap().vision;
+        assert_eq!(Value::Object(vision.extra), json!({"top_k": 5}));
+    }
+
+    #[test]
+    fn naming_the_default_model_keeps_its_extra_fields() {
+        let text = format!("[vision]\nmodel = \"{DEFAULT_MODEL}\"");
+        let vision = ProviderConfig::from_toml(&text).unwrap().vision;
+        assert_eq!(vision, RoleConfig::default_for(ModelRole::Vision));
     }
 
     #[test]
