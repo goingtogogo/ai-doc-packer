@@ -3,7 +3,8 @@
 import type { GoldenCase, RunOutput, Verdict } from "./golden.ts";
 import { SCORER, scoreRun } from "./golden.ts";
 import type { GoldenResult } from "./golden-results.ts";
-import { BRAINTRUST_SERVICE, readBraintrustKey } from "./keychain.ts";
+import type { KeyRead } from "./keychain.ts";
+import { BRAINTRUST_SERVICE } from "./keychain.ts";
 
 export const PROJECT = "ai-doc-manager";
 
@@ -98,10 +99,13 @@ export type Uploader = (apiKey: string, golden: GoldenEval) => Promise<string>;
 /** Uploads the run, or says in one line why it was not uploaded. Never throws. */
 export async function uploadGolden(
   golden: GoldenEval,
-  readKey: () => string | null = readBraintrustKey,
+  readKey: () => KeyRead,
   upload: Uploader = uploadWithSdk,
 ): Promise<string> {
-  const apiKey = readKey();
+  const { key: apiKey, denied } = readKey();
+  if (denied) {
+    return "not uploaded to Braintrust: the key could not be read, because access to it was denied. The results file is saved. Next time, click Allow when macOS asks.";
+  }
   if (apiKey === null) return `not uploaded to Braintrust: no key in Keychain (service ${BRAINTRUST_SERVICE})`;
   try {
     return `uploaded to Braintrust: ${(await upload(apiKey, golden)).replaceAll(apiKey, "<key hidden>")}`;
@@ -118,12 +122,16 @@ const uploadWithSdk: Uploader = async (apiKey, golden) => {
   const { Eval, loginToState } = await import("braintrust");
   // The key is passed in, so the SDK never looks for one in env vars or `.env.braintrust`.
   // Its debug output is off, even if BRAINTRUST_DEBUG_LOG_LEVEL is set: it prints server replies.
-  const state = await loginToState({ apiKey, debugLogLevel: false });
+  // Eval() does not fail when the server refuses the rows: only this callback is told. Its
+  // error is not kept, as it holds the server's reply.
+  let rowsRefused = false;
+  const state = await loginToState({ apiKey, debugLogLevel: false, onFlushError: () => { rowsRefused = true; } });
   const { summary } = await Eval(PROJECT, {
     ...golden,
     state,
     // Only the commit and branch: by default the SDK may also send the author and the diff.
     gitMetadataSettings: { collect: "some", fields: ["commit", "branch"] },
   });
+  if (rowsRefused) throw new Error("Braintrust did not take the rows");
   return summary.experimentUrl ?? summary.experimentName;
 };

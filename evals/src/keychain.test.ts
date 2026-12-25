@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { readBraintrustKey, readNebiusKey } from "./keychain.ts";
+import { readBraintrustKey, readNebiusKey, runSecurity } from "./keychain.ts";
 
 test("the key is read from Keychain service aidm-braintrust", () => {
   const calls: Array<[string, string[]]> = [];
@@ -8,14 +8,34 @@ test("the key is read from Keychain service aidm-braintrust", () => {
     calls.push([command, args]);
     return { status: 0, stdout: "test-key-not-real\n" };
   });
-  assert.equal(key, "test-key-not-real");
+  assert.deepEqual(key, { key: "test-key-not-real", denied: false });
   assert.deepEqual(calls, [["/usr/bin/security", ["find-generic-password", "-s", "aidm-braintrust", "-w"]]]);
 });
 
 test("no item, or an empty one, means no key", () => {
-  assert.equal(readBraintrustKey(() => ({ status: 44, stdout: "" })), null);
-  assert.equal(readBraintrustKey(() => ({ status: 0, stdout: "  \n" })), null);
-  assert.equal(readBraintrustKey(() => ({ status: null, stdout: "" })), null);
+  for (const result of [{ status: 44, stdout: "" }, { status: 0, stdout: "  \n" }, { status: null, stdout: "" }]) {
+    assert.deepEqual(readBraintrustKey(() => result), { key: null, denied: false });
+  }
+});
+
+test("a read macOS refuses is told apart from a missing key", () => {
+  // `security` exits with the last byte of the macOS error: 128 is "User canceled the
+  // operation" (-128), 51 "The user name or passphrase you entered is not correct" (-25293).
+  for (const status of [128, 51]) {
+    assert.deepEqual(readBraintrustKey(() => ({ status, stdout: "" })), { key: null, denied: true });
+  }
+});
+
+test("runSecurity starts the given program and returns its exit code and what it printed", () => {
+  const printed = runSecurity(process.execPath, ["-e", "console.log('x')"]);
+  assert.deepEqual(printed, { status: 0, stdout: "x\n" });
+  assert.equal(runSecurity(process.execPath, ["-e", "process.exit(44)"]).status, 44);
+});
+
+test("the key readers have no default, so a test cannot reach the real Keychain", () => {
+  // `length` counts the parameters before the first one with a default.
+  assert.equal(readBraintrustKey.length, 1);
+  assert.equal(readNebiusKey.length, 1);
 });
 
 test("the model's key is read from aidm-nebius, or the service AIDM_KEYCHAIN_SERVICE names", (t) => {
