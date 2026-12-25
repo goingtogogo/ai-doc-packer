@@ -42,3 +42,9 @@ file tree (Zed's project panel): drag a file to a folder, copy or cut and paste 
 - Moves across disks and folder moves are not covered yet. The right-click menu (#159)
   runs the same actions. ⌘C also puts the files on the macOS pasteboard for Finder and
   Mail, but ⌘V in the list pastes only what was picked in the list, not files from Finder.
+
+## Later: files dropped from Finder (#136)
+PDFs and photos can be dragged from Finder onto a folder in the list, or onto a file for its
+folder. They are copied, never moved, by the same rules, and ⌘Z removes the copy. This is the
+one case where a source may be outside the added folders: the user picked it by hand. The
+target must still be inside one. The copy is then found and labelled like any new file.

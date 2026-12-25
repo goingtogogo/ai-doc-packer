@@ -741,6 +741,28 @@ mod tests {
     }
 
     #[test]
+    fn a_file_dropped_from_finder_is_found_as_new_so_it_gets_a_label() {
+        use crate::user_actions::{FileAction, run_action};
+        let docs = docs(&["a.pdf"]);
+        let desktop = self::docs(&["letter.pdf"]);
+        let folders = roots(&docs);
+        let data = TempDir::new().unwrap();
+        let db_path = data.path().join("index.sqlite");
+        run_index(&db_path, &folders, &IndexJob::default(), None).unwrap();
+
+        let dropped = FileAction::CopyDropped {
+            files: vec![desktop.path().join("letter.pdf")],
+            target: folders[0].clone(),
+        };
+        run_action(&db_path, &folders, &dropped).unwrap();
+
+        assert!(!check_disk(&db_path, &folders).unwrap().matches);
+        let (rows, new) = sync(&db_path, &folders);
+        assert_eq!(names(&rows), vec!["a.pdf", "letter.pdf"]);
+        assert_eq!(new.len(), 1);
+    }
+
+    #[test]
     fn only_the_new_file_is_sent_not_an_older_unlabelled_one() {
         let docs = corpus_docs();
         let data = TempDir::new().unwrap();

@@ -11,8 +11,8 @@ use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMen
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity, FontWeight, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, RenderOnce,
+    AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity, ExternalPaths, FontWeight,
+    Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, RenderOnce,
     SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px, uniform_list,
 };
 
@@ -37,6 +37,8 @@ use gpui_kit::assets::IconName as AssetIcon;
 
 /// What a line does when files are dropped on it.
 type DropHandler = Box<dyn Fn(&DraggedFiles, &mut Window, &mut App)>;
+/// What a line does when files from Finder are dropped on it.
+type FinderDropHandler = Box<dyn Fn(&ExternalPaths, &mut Window, &mut App)>;
 /// Builds the right-click menu of a line.
 type MenuBuilder = Box<dyn Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu>;
 
@@ -182,6 +184,9 @@ impl FileList {
         });
         let on_drop =
             cx.listener(move |this, dragged: &DraggedFiles, _, cx| this.drop_on(ix, dragged, cx));
+        let on_finder_drop = cx.listener(move |this, dropped: &ExternalPaths, _, cx| {
+            this.drop_from_finder(ix, dropped.paths(), cx)
+        });
         // The menu is built after the press, so it sees the selection the press made.
         let list = cx.weak_entity();
         let menu: MenuBuilder = Box::new(move |menu, _, cx| match list.upgrade() {
@@ -197,6 +202,7 @@ impl FileList {
             on_click: Box::new(on_click),
             drag: if editing { None } else { self.drag_payload(ix) },
             on_drop: Box::new(on_drop),
+            on_finder_drop: Box::new(on_finder_drop),
             menu,
         }
     }
@@ -529,6 +535,7 @@ struct FileLine {
     /// What dragging this line carries; `None` for a folder.
     drag: Option<DraggedFiles>,
     on_drop: DropHandler,
+    on_finder_drop: FinderDropHandler,
     menu: MenuBuilder,
 }
 
@@ -618,6 +625,7 @@ impl RenderOnce for FileLine {
         };
         // A ListItem only takes its content's width unless told otherwise; rows must span the header.
         let on_drop = self.on_drop;
+        let on_finder_drop = self.on_finder_drop;
         // The row's padding is in `row_line`, so guide lines can run its full height.
         let mut item = ListItem::new(self.ix)
             .w_full()
@@ -626,7 +634,11 @@ impl RenderOnce for FileLine {
             .selected(self.selected)
             .on_click(self.on_click)
             .drag_over::<DraggedFiles>(|style, _, _, cx| style.bg(cx.theme().drop_target))
-            .on_drop(move |dragged: &DraggedFiles, window, cx| on_drop(dragged, window, cx));
+            .on_drop(move |dragged: &DraggedFiles, window, cx| on_drop(dragged, window, cx))
+            .drag_over::<ExternalPaths>(|style, _, _, cx| style.bg(cx.theme().drop_target))
+            .on_drop(move |dropped: &ExternalPaths, window, cx| {
+                on_finder_drop(dropped, window, cx)
+            });
         if let Some(drag) = self.drag {
             item = item.on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.label()));
         }
