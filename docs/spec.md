@@ -57,6 +57,7 @@ documents; a second person in the same folder exists in evals as a distractor.
 5. User can swap a file, drop an item, or ask follow-ups ("use the newer bank statement").
 6. User clicks **Apply** → files are copied into the target folder with normalised names
    (`01-passport.pdf`, `02-p60-2025-26.pdf`, …) plus a `README.txt` checklist.
+   Or **Export as PDF** → the same files joined into one PDF, in pack order (§7, step 7).
 7. **Undo** removes exactly what was created.
 
 ### Flow B — Ask about documents (MVP since ADR 0007)
@@ -138,7 +139,7 @@ Principles: minimal chrome, keyboard-first, instant. No branding work in MVP bey
 - **File list:** virtualised; columns name, detected type, key date (issue/expiry/period),
   confidence dot, folder. Type-to-filter. `Space` = quick preview (first page / text).
 - **Chat panel:** one conversation per app session (nothing kept after quit); streaming
-  markdown; each tool call shown as a step; Plan card with per-item status and Apply / Undo;
+  markdown; each tool call shown as a step; Plan card with per-item status and Apply / Export as PDF / Undo;
   answers link to files.
 - **Status bar:** quiet by default. Live: the session cost once a model call is made, with a
   dot when a fallback answered; model in use, fallback and last request latency on hover.
@@ -263,6 +264,11 @@ change: documents are labelled up front, so search and answers are fast.
    the one the apply made (same device and inode). Undo keeps a copy whose source is gone or
    changed, so it never removes the last copy of a document. A file it cannot delete is kept
    and reported; the undo goes on. Kept files are reported with the reason (ADR 0004).
+   - **Export as PDF** (app, macOS only) joins the plan's documents into one new PDF named after
+     the pack, in a folder the user picks; Apply is not needed first. No cover page. Photos go
+     on A4 pages. Built locally with PDFKit; no model sees it. A locked or damaged file is
+     skipped and named. It is logged and undone like an apply, and the index skips it, so it is
+     never classified or put in another pack.
 
 ### Fallback chain
 The chain applies to classify and vision calls only. An agent turn (§7.4) is not retried and

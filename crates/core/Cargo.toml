@@ -65,5 +65,10 @@ security-framework = "3"
 # identical to PDFKit, honours /Rotate, detects locked files). System frameworks only,
 # nothing bundled; core-foundation and core-graphics already come in through GPUI.
 objc2-core-foundation = "0.3"
-objc2-core-graphics = { version = "0.3", features = ["CGPDFDocument", "CGPDFPage", "CGContext", "CGBitmapContext", "CGColorSpace", "CGImage", "CGGeometry", "CGAffineTransform", "CGDataProvider"] }
+objc2-core-graphics = { version = "0.3", features = ["CGPDFDocument", "CGPDFPage", "CGContext", "CGBitmapContext", "CGColorSpace", "CGImage", "CGGeometry", "CGAffineTransform", "CGDataProvider", "CGDataConsumer", "CGPDFContext"] }
 objc2-image-io = "0.3"
+# Joins a pack into one PDF. PDFKit keeps signatures and filled form fields, which drawing
+# the pages with CoreGraphics would drop. No AppKit features: core stays free of UI.
+objc2 = "0.6.5"
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSData"] }
+objc2-pdf-kit = { version = "0.3.2", default-features = false, features = ["PDFDocument", "PDFPage"] }

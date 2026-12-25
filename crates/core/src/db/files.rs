@@ -136,6 +136,17 @@ impl IndexDb {
             }
         }
 
+        // PDFs we exported (`apply::export`) hold whole packs: indexed, one would be sent to
+        // the model and offered as a document. By hash, so one moved in Finder is known too.
+        let mut exported: HashSet<String> = HashSet::new();
+        {
+            let mut stmt =
+                tx.prepare("SELECT hash FROM operation_files WHERE source_path IS NULL")?;
+            for hash in stmt.query_map([], |row| row.get(0))? {
+                exported.insert(hash?);
+            }
+        }
+
         // Dropping `tx` without commit rolls it back, so each early `return` below undoes
         // the whole run, the `reindex_runs` marker included.
         let mut progress = ReindexProgress {
@@ -193,6 +204,9 @@ impl IndexDb {
                     continue;
                 }
             };
+            if exported.contains(&file.hash) {
+                continue;
+            }
             tx.execute(
                 "INSERT INTO files (path, size, mtime_ns, hash, indexed_at, last_seen)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)

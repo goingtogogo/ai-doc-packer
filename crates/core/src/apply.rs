@@ -8,6 +8,10 @@ use std::path::{Path, PathBuf};
 use crate::db::{DbError, IndexDb, LoggedFile, LoggedFileState};
 use crate::index::{self, file_name};
 
+pub mod export;
+#[cfg(target_os = "macos")]
+mod merge_pdf;
+
 /// The documents to copy, in order. The planner (spec §7.4) will build this; until then
 /// callers fill it in by hand.
 #[derive(Debug, Clone, PartialEq, Eq)]
