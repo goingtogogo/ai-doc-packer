@@ -377,17 +377,21 @@ fn stop_ends_the_pause_before_the_retry_and_sends_no_more() {
     let mut setup = Setup::new();
     setup.retry_backoff = Duration::from_secs(5);
     let mock = MockProvider::new(vec![MockStep::Timeout, ok(GOOD), ok(GOOD)]);
-    // Stop is pressed 0.3 s into the pause.
+    // The timeout comes back at once, so Stop is first seen in the pause.
+    let sent = mock.clone();
+    let provider =
+        Provider::mock(&mock).with_stop_check(Arc::new(move || !sent.bodies().is_empty()));
     let started = Instant::now();
-    let provider = Provider::mock(&mock).with_stop_check(Arc::new(move || {
-        started.elapsed() > Duration::from_millis(300)
-    }));
 
     let result = setup.run_with(&provider, &mut |_| ControlFlow::Continue(()));
 
     assert!(matches!(result, Err(ClassifyError::Cancelled)));
     assert!(started.elapsed() < Duration::from_secs(3));
     assert_eq!(mock.bodies().len(), 1);
+    assert_eq!(
+        setup.hops(),
+        [(0, ErrorKind::Timeout), (1, ErrorKind::Cancelled)]
+    );
     assert_eq!(setup.db.classification("h1").unwrap(), None);
 }
 
