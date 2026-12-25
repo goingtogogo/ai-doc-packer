@@ -1,6 +1,7 @@
 //! `docpack classify`: extract and classify every file the latest `docpack index` run found, and
 //! report each file's document type and fields. Output contract: `docs/cli.md`.
 
+use std::io::Read;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -16,8 +17,8 @@ use doc_packer_core::extract::{
 use doc_packer_core::index::{IndexedFile, file_name};
 use doc_packer_core::pricing::Pricing;
 use doc_packer_core::provider::{
-    KeySource, KeychainKeySource, MockProvider, Provider, ProviderConfig, RecordingProvider,
-    ReplayProvider,
+    ApiKey, KeySource, KeychainKeySource, MockProvider, Provider, ProviderConfig,
+    RecordingProvider, ReplayProvider,
 };
 use doc_packer_core::telemetry::{Step, TraceContext};
 use serde::Serialize;
@@ -38,7 +39,7 @@ pub const SHOW_PROVIDER_ERRORS_ENV: &str = "AIDM_SHOW_PROVIDER_ERRORS";
 pub enum ProviderChoice {
     /// Scripted replies from `--mock-script`, no network.
     Mock,
-    /// The OpenAI-compatible provider from the config file, key from Keychain. Costs money.
+    /// The OpenAI-compatible provider from the config file. Costs money.
     Live,
 }
 
@@ -48,6 +49,7 @@ pub struct ClassifyArgs {
     pub config: Option<PathBuf>,
     pub provider: Option<ProviderChoice>,
     pub mock_script: Option<PathBuf>,
+    pub key_from_stdin: bool,
     pub record: Option<PathBuf>,
     pub replay: Option<PathBuf>,
     pub json: bool,
@@ -146,6 +148,7 @@ pub fn run(args: ClassifyArgs) -> anyhow::Result<()> {
     let backend = make_backend(
         args.provider,
         args.mock_script.as_deref(),
+        args.key_from_stdin,
         args.record,
         args.replay,
         &config,
@@ -282,6 +285,7 @@ fn start_line(file_count: usize, provider_label: &str) -> String {
 pub(crate) fn make_backend(
     provider: Option<ProviderChoice>,
     mock_script: Option<&Path>,
+    key_from_stdin: bool,
     record: Option<PathBuf>,
     replay: Option<PathBuf>,
     config: &ProviderConfig,
@@ -303,7 +307,11 @@ pub(crate) fn make_backend(
             Provider::mock(&MockProvider::from_file(script)?)
         }
         Some(ProviderChoice::Live) => {
-            let key = live_key_source().api_key()?;
+            let key = if key_from_stdin {
+                key_from(std::io::stdin())?
+            } else {
+                live_key_source().api_key()?
+            };
             if let Some(warning) = key.warning() {
                 eprintln!("warning: {warning}");
             }
@@ -329,8 +337,19 @@ pub(crate) fn make_backend(
     }
 }
 
-/// Where `--provider live` reads its key. Tests point it at an empty service, so a stray
-/// live call fails at the key read instead of spending the owner's money.
+/// The key a caller such as the eval runner sends for `--key-from-stdin`.
+fn key_from(mut input: impl Read) -> anyhow::Result<ApiKey> {
+    let mut text = String::new();
+    // Core's own errors are dropped: they talk about Keychain.
+    input
+        .read_to_string(&mut text)
+        .ok()
+        .and_then(|_| ApiKey::new(text).ok())
+        .context("no usable API key on standard input; with --key-from-stdin, send the key and nothing else")
+}
+
+/// The Keychain item `--provider live` reads. Tests point it at an empty service, so a
+/// stray live call fails at the key read instead of spending the owner's money.
 fn live_key_source() -> KeychainKeySource {
     match std::env::var(KEYCHAIN_SERVICE_ENV) {
         Ok(service) if !service.is_empty() => KeychainKeySource::new(service),
@@ -426,6 +445,23 @@ mod tests {
             start_line(52, "live"),
             "classify: 52 files, provider live, this may take a few minutes"
         );
+    }
+
+    #[test]
+    fn a_key_from_stdin_loses_its_newline() {
+        assert_eq!(
+            key_from(&b"made-up-key\n"[..]).unwrap().secret(),
+            "made-up-key"
+        );
+    }
+
+    #[test]
+    fn a_bad_key_from_stdin_is_never_quoted() {
+        for bad in [&b""[..], b" \n", b"made-up key", b"made-up\xff"] {
+            let error = format!("{:?}", key_from(bad).unwrap_err());
+            assert!(error.contains("on standard input"), "{error}");
+            assert!(!error.contains("made-up"), "{error}");
+        }
     }
 
     #[test]

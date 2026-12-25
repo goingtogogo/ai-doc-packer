@@ -64,6 +64,7 @@ pub struct PlannerArgs {
     pub config: Option<PathBuf>,
     pub provider: Option<ProviderChoice>,
     pub mock_script: Option<PathBuf>,
+    pub key_from_stdin: bool,
     pub record: Option<PathBuf>,
     pub replay: Option<PathBuf>,
 }
@@ -102,6 +103,7 @@ pub fn run(args: PackArgs) -> anyhow::Result<()> {
             let run_backend = make_backend(
                 planner_args.provider,
                 planner_args.mock_script.as_deref(),
+                planner_args.key_from_stdin,
                 planner_args.record,
                 planner_args.replay,
                 &config,
