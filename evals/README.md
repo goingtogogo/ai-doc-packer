@@ -29,8 +29,10 @@ with `Eval()`, as one experiment named after the results file, so runs and their
 comparisons show in its dashboard. It sends the runs already made: no model call is
 repeated. Each finished run is one row, scored by the same function from `src/golden.ts`.
 
-**Key:** both keys live in macOS Keychain only, never in a file, an env var or a log:
-`aidm-nebius` for the model (`docs/cli.md`) and `aidm-braintrust` for the upload. Add it once:
+**Keys:** both keys live in macOS Keychain only, never in a file, an env var or a log:
+`aidm-nebius` for the model (`docs/cli.md`) and `aidm-braintrust` for the upload. The
+runner reads the model key once, at the start: when macOS asks, click **Allow**. It passes
+the key to each `docpack` call through standard input. Add the Braintrust key once:
 
 ```sh
 security add-generic-password -U -s aidm-braintrust -a "$USER" -w "$(pbpaste)"
