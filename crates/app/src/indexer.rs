@@ -650,7 +650,7 @@ mod tests {
         run.setup.config.vision.timeout_secs = 5;
         let job = Arc::new(IndexJob::classifying());
         let worker = {
-            let job = job.clone();
+            let (job, db_path) = (job.clone(), db_path.clone());
             std::thread::spawn(move || run_classify(&db_path, &run, &job, None))
         };
         while mock.requests().is_empty() {
@@ -662,6 +662,10 @@ mod tests {
         let outcome = worker.join().unwrap().unwrap();
         assert!(matches!(outcome, ClassifyOutcome::Stopped { left: 2, .. }));
         assert_eq!(mock.requests().len(), 1);
+        // Ended by Stop, not by the time limit.
+        let traces = IndexDb::open(&db_path).unwrap().traces().unwrap().traces;
+        let statuses: Vec<&str> = traces.iter().map(|trace| trace.status()).collect();
+        assert_eq!(statuses, ["cancelled"]);
     }
 
     fn sync(db_path: &Path, folders: &[PathBuf]) -> (Vec<Row>, HashSet<String>) {
