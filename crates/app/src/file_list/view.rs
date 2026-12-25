@@ -23,9 +23,8 @@ use crate::file_list::edit::DraggedFiles;
 use crate::file_list::type_menu::{TagPick, TagTrigger, type_menu};
 use crate::keymap::{
     AddFolder, AddToChat, CancelRename, CloseFolder, ClosePreview, CloseSettings, CopyFiles,
-    CopyPath, CutFiles, FocusFilter, GrowDown, GrowUp, LIST_CONTEXT, OpenFolder, PasteFiles,
-    Preview, RENAMING_CONTEXT, RenameFile, RevealInFinder, SelectAll, SelectNext, SelectPrev,
-    ShowPreview,
+    CopyPath, CutFiles, FocusFilter, GrowDown, GrowUp, LIST_CONTEXT, OpenFolder, OpenInQuickLook,
+    PasteFiles, RENAMING_CONTEXT, RenameFile, RevealInFinder, SelectAll, SelectNext, SelectPrev,
 };
 use crate::quick_look::{RowClick, on_row_click};
 use crate::rows::{Confidence, TagGroup, UNCLASSIFIED};
@@ -77,9 +76,8 @@ impl Render for FileList {
                 this.collapse_selection(cx);
                 cx.propagate();
             }))
-            .on_action(cx.listener(|this, _: &Preview, _, _| this.toggle_preview()))
-            .on_action(cx.listener(|this, _: &ShowPreview, _, _| this.show_preview()))
-            .on_action(cx.listener(|this, _: &ClosePreview, _, cx| this.close_preview(cx)))
+            .on_action(cx.listener(|this, _: &OpenInQuickLook, _, _| this.quick_look_selected()))
+            .on_action(cx.listener(|this, _: &ClosePreview, _, cx| this.close_quick_look(cx)))
             .on_action(cx.listener(|this, _: &CopyFiles, _, cx| this.copy_selection(false, cx)))
             .on_action(cx.listener(|this, _: &CutFiles, _, cx| this.copy_selection(true, cx)))
             .on_action(cx.listener(|this, _: &PasteFiles, _, cx| this.paste(cx)))

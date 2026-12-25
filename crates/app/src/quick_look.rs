@@ -9,7 +9,7 @@ use objc2_core_graphics::{
     CGWindowListCopyWindowInfo, CGWindowListOption, kCGNullWindowID, kCGWindowOwnerPID,
 };
 
-/// At most one preview window, so a second Space or double-click never stacks them.
+/// At most one preview window, so a second ⌘Y never stacks them.
 #[derive(Default)]
 pub struct QuickLook {
     child: Option<Child>,
@@ -17,7 +17,7 @@ pub struct QuickLook {
 
 impl QuickLook {
     /// True while the preview window is on screen. The user may have shut it
-    /// themselves; then the process is stopped, so the next Space opens a new preview.
+    /// themselves; then the process is stopped, so the next ⌘Y opens a new preview.
     pub fn is_open(&mut self) -> bool {
         let Some(child) = self.child.as_mut() else {
             return false;
@@ -128,7 +128,7 @@ mod tests {
             child: Command::new("/bin/sleep").arg("30").spawn().ok(),
         };
         assert!(!quick_look.is_open());
-        // It was stopped, so the next Space starts afresh instead of killing it.
+        // It was stopped, so the next ⌘Y starts afresh instead of killing it.
         assert!(quick_look.child.is_none());
     }
 

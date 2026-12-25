@@ -20,6 +20,8 @@ CLI indexed from other folders are dropped on the app's next run.
 - `src/indexer.rs`: runs core's re-index on a background thread with progress and stop.
 - `src/rows.rs`: what each row shows (type, date, size, and a dot for a low-confidence
   type), filtering and selection.
+- `src/preview.rs` and `src/preview/`: the preview column, its drawing threads and the cache of
+  drawn pages. Core's `preview` module does the drawing.
 - `src/settings.rs`: `app.toml` (folders, owner name and aliases).
 - `src/agent_panel.rs`: step indicators, streamed text, the image notice and the Plan
   card. Its pack buttons are drawn in the top bar.
