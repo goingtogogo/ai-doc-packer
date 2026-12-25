@@ -56,6 +56,8 @@ recorded replies, so they never spend money. The eval code has its own tests (`n
   always your own action.
 - Document text and pictures go to the AI provider ([Nebius](https://nebius.com) only for now) only after
   you agree. The model sees short ids, not file names or paths.
+- Nebius may keep what is sent unless zero data retention is on for your account; it keeps request
+  metadata either way. Details and open questions: [what Nebius does with our data](docs/spikes/nebius-data.md).
 - Your index, your name and the API key (in macOS Keychain) stay on your Mac. Traces hold no
   document text, names or paths.
 
