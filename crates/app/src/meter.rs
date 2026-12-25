@@ -10,7 +10,7 @@ use doc_packer_core::provider::{ChatRequest, ContentPart, Provider};
 /// the session's cost and the last request's latency.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct MeterStats {
-    /// The model of the last request that got a reply.
+    /// The model of the last request that got a reply or was stopped by the user.
     pub model: Option<String>,
     pub last_latency_ms: Option<u64>,
     /// The sum of every call whose model has a price.
@@ -34,7 +34,7 @@ impl SessionMeter {
         self.lock().clone()
     }
 
-    /// One call that got a reply. `cost_usd` is `None` when the model has no price.
+    /// One call that got a reply or was stopped by the user. `cost_usd` is `None` when the model has no price.
     pub fn record_call(&self, model: &str, cost_usd: Option<f64>, latency_ms: u64) {
         let mut stats = self.lock();
         stats.model = Some(model.to_string());
@@ -82,18 +82,18 @@ pub fn details_text(stats: &MeterStats) -> Option<String> {
     Some(parts.join(" · "))
 }
 
-/// `provider`, recording each reply's model, cost and latency in the meter.
+/// `provider`, recording the model, cost and latency of each reply and each stopped call.
 pub fn metered(provider: &Provider, meter: Arc<SessionMeter>, pricing: Arc<Pricing>) -> Provider {
     provider
         .clone()
-        .with_after_reply(Arc::new(move |request, response| {
+        .with_after_call(Arc::new(move |request, usage, latency_ms| {
             let cost = pricing.cost_usd(
                 &request.model,
-                response.usage.input_tokens,
-                response.usage.output_tokens,
+                usage.input_tokens,
+                usage.output_tokens,
                 image_count(request),
             );
-            meter.record_call(&request.model, cost, response.latency_ms);
+            meter.record_call(&request.model, cost, latency_ms);
         }))
 }
 
@@ -167,6 +167,25 @@ mod tests {
             details_text(&stats),
             Some(format!("priced · last call {latency} ms"))
         );
+    }
+
+    #[test]
+    fn a_stopped_call_is_counted() {
+        let pricing =
+            Pricing::from_toml("[models.\"org/priced\"]\nprompt = 0.001\ncompletion = 0.002\n")
+                .unwrap();
+        let meter = Arc::new(SessionMeter::default());
+        let mock = MockProvider::new(vec![MockStep::Stall]);
+        let sent = mock.clone();
+        let provider =
+            Provider::mock(&mock).with_stop_check(Arc::new(move || !sent.bodies().is_empty()));
+        let metered = metered(&provider, meter.clone(), Arc::new(pricing));
+
+        // Eight characters: about two tokens at 0.001.
+        let request = ChatRequest::new("org/priced", vec![Message::user("eight ch")]);
+        assert!(metered.chat(&request, &mut no_tokens()).is_err());
+
+        assert_eq!(cost_text(&meter.stats()).as_deref(), Some("$0.0020"));
     }
 
     #[test]

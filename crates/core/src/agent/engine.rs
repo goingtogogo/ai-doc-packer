@@ -8,12 +8,12 @@ use std::time::{Duration, Instant};
 use futures_util::StreamExt;
 use rig_agent::AgentBuilder;
 use rig_agent::agent::{
-    AgentHook, CompletionCallAction, CompletionCallEvent, HookContext, MultiTurnStreamItem,
-    OutcomeAction, OutcomeEvent,
+    AgentHook, CompletionCallAction, CompletionCallEvent, DispatchAction, DispatchEvent,
+    HookContext, MultiTurnStreamItem, OutcomeAction, OutcomeEvent,
 };
 use rig_agent::completion::PromptError;
 use rig_agent::run::{InvalidToolCallAction, InvalidToolCallContext, InvalidToolCallReason};
-use rig_core::completion::CompletionResponse;
+use rig_core::completion::{CompletionRequest, CompletionResponse};
 use rig_core::effect::{Answered, EffectKind};
 use rig_core::error::{ErrorKind as RigErrorKind, ErrorReport};
 use rig_core::message::Message;
@@ -23,7 +23,7 @@ use crate::db::{DbError, IndexDb};
 use crate::pricing::Pricing;
 use crate::provider::{
     CallTag, ChatRequest, ErrorKind, Provider, ProviderError, RoleConfig, Usage, chat_response,
-    map_error,
+    map_error, tokens_for,
 };
 use crate::telemetry::{TraceContext, call_record, elapsed_ms, step_span};
 
@@ -97,6 +97,9 @@ struct Turn {
     started: Instant,
     ttft_ms: Option<u64>,
     latency_ms: u64,
+    /// What was sent and how much text came back, to estimate a stopped turn's usage.
+    request: Option<Arc<CompletionRequest>>,
+    text_chars: usize,
     outcome: Option<Result<Arc<CompletionResponse>, ErrorReport>>,
 }
 
@@ -108,8 +111,8 @@ fn lock(turns: &Turns) -> std::sync::MutexGuard<'_, Vec<Turn>> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// Notes each turn's start and answer for its trace row, and holds a turn the user has
-/// not yet agreed to send (the provider's `before_send`).
+/// Notes each turn's start, request and answer for its trace row. Holds a turn the user has
+/// not yet agreed to send, and sends none after Stop (the provider's `may_send`).
 struct TraceHook {
     provider: Provider,
     turns: Turns,
@@ -128,9 +131,20 @@ impl AgentHook for TraceHook {
             started: Instant::now(),
             ttft_ms: None,
             latency_ms: 0,
+            request: None,
+            text_chars: 0,
             outcome: None,
         });
         CompletionCallAction::continue_run()
+    }
+
+    async fn on_dispatch(&self, _ctx: &HookContext, event: DispatchEvent<'_>) -> DispatchAction {
+        if let EffectKind::Completion { request, .. } = event.kind
+            && let Some(turn) = lock(&self.turns).last_mut()
+        {
+            turn.request = Some(request.clone());
+        }
+        DispatchAction::proceed()
     }
 
     async fn on_outcome(&self, _ctx: &HookContext, event: OutcomeEvent<'_>) -> OutcomeAction {
@@ -185,8 +199,17 @@ impl Engine<'_> {
             .build()
             .map_err(|_| AgentError::Loop("cannot start the runtime"))?;
         let ended = runtime.block_on(self.drive(message, history, add_tools, on_event, &turns));
-        // Dropped here, so a stopped run's connection closes before the rows are written.
-        drop(runtime);
+        // Either way a stopped run's connection closes before the rows are written.
+        if lock(&turns)
+            .last()
+            .is_some_and(|turn| turn.outcome.is_none())
+        {
+            // Ended during a model call: dropping would wait for a slow name lookup.
+            runtime.shutdown_background();
+        } else {
+            // A tool may still be running: wait, so it never works on after the run.
+            drop(runtime);
+        }
         self.store_traces(&turns, &ended)?;
         match ended {
             Ended::Done(text) => {
@@ -235,10 +258,12 @@ impl Engine<'_> {
         let idle = Duration::from_secs(self.role.timeout_secs);
 
         loop {
-            let item = match tokio::time::timeout(idle, stream.next()).await {
-                Err(_elapsed) => return failed_call(ProviderError::Timeout),
-                Ok(None) => return Ended::Failed(AgentError::Loop("no final answer")),
-                Ok(Some(item)) => item,
+            let next = tokio::time::timeout(idle, stream.next());
+            let item = match self.provider.unless_stopped(next).await {
+                None => return Ended::Failed(AgentError::Cancelled),
+                Some(Err(_elapsed)) => return failed_call(ProviderError::Timeout),
+                Some(Ok(None)) => return Ended::Failed(AgentError::Loop("no final answer")),
+                Some(Ok(Some(item))) => item,
             };
             let tool_name;
             let text;
@@ -271,10 +296,13 @@ impl Engine<'_> {
                 Ok(_) => continue,
                 Err(error) => return Ended::Failed(run_error(error)),
             };
-            if let Some(turn) = lock(turns).last_mut()
-                && turn.ttft_ms.is_none()
-            {
-                turn.ttft_ms = Some(elapsed_ms(turn.started));
+            if let Some(turn) = lock(turns).last_mut() {
+                if turn.ttft_ms.is_none() {
+                    turn.ttft_ms = Some(elapsed_ms(turn.started));
+                }
+                if let AgentEvent::Text(piece) = event {
+                    turn.text_chars += piece.chars().count();
+                }
             }
             if on_event(event).is_break() {
                 // Dropping the stream (when this returns) closes the connection.
@@ -295,9 +323,7 @@ impl Engine<'_> {
                 Some(Err(report)) => Err(report_error(report, ended)),
                 None => Err(unanswered_error(turn, ended)),
             };
-            if let Ok(response) = &outcome {
-                self.provider.tell_after_reply(&request, response);
-            }
+            self.provider.tell_after_call(&request, &outcome);
             let measured_ms = elapsed_ms(turn.started);
             let record = call_record(
                 self.provider.name(),
@@ -404,10 +430,24 @@ fn unanswered_error(turn: &Turn, ended: &Ended) -> ProviderError {
         Ended::Failed(AgentError::ReplayMiss(error)) => error.clone(),
         Ended::Failed(AgentError::Provider { source, .. }) => source.clone(),
         Ended::Failed(AgentError::Cancelled) => ProviderError::Cancelled {
-            usage: Usage::default(),
+            usage: estimated_usage(turn),
             latency_ms: elapsed_ms(turn.started),
         },
         _ => ProviderError::Network("the agent run ended during this call".to_string()),
+    }
+}
+
+/// A rough guess, as the server sends no usage for a stopped turn: the size of the messages
+/// and tools that were sent, and of the text that came back.
+fn estimated_usage(turn: &Turn) -> Usage {
+    let Some(request) = &turn.request else {
+        return Usage::default();
+    };
+    let sent = serde_json::to_string(&(&request.chat_history, &request.tools)).unwrap_or_default();
+    Usage {
+        input_tokens: tokens_for(sent.chars().count()),
+        output_tokens: tokens_for(turn.text_chars),
+        estimated: true,
     }
 }
 

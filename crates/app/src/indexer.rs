@@ -638,22 +638,24 @@ mod tests {
         assert!(!run.consent.is_waiting());
     }
 
-    #[test]
-    fn stop_ends_a_stalled_image_and_sends_no_more() {
-        let docs = docs(&["a.png", "b.png"]);
+    /// Labels two new files with a model that goes silent, and presses Stop.
+    fn stop_while_stalled(docs: &TempDir) {
         let data = TempDir::new().unwrap();
         let db_path = data.path().join("index.sqlite");
-        run_index(&db_path, &roots(&docs), &IndexJob::default(), None).unwrap();
+        run_index(&db_path, &roots(docs), &IndexJob::default(), None).unwrap();
         let mock = MockProvider::new(vec![MockStep::Stall]);
         let mut run = classify_run(Backend::Mock(mock.clone()), Consent::allowed(), data.path());
         // A stall nobody stops fails the test in seconds, not after the real 60 s.
         run.setup.config.vision.timeout_secs = 5;
+        run.setup.config.classify.timeout_secs = 5;
+        let meter = run.setup.meter.clone();
         let job = Arc::new(IndexJob::classifying());
         let worker = {
             let (job, db_path) = (job.clone(), db_path.clone());
             std::thread::spawn(move || run_classify(&db_path, &run, &job, None))
         };
-        while mock.requests().is_empty() {
+        // The body is logged once the call is with the server, so Stop comes after that.
+        while mock.bodies().is_empty() {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
 
@@ -661,11 +663,24 @@ mod tests {
 
         let outcome = worker.join().unwrap().unwrap();
         assert!(matches!(outcome, ClassifyOutcome::Stopped { left: 2, .. }));
-        assert_eq!(mock.requests().len(), 1);
+        assert_eq!(mock.bodies().len(), 1);
         // Ended by Stop, not by the time limit.
         let traces = IndexDb::open(&db_path).unwrap().traces().unwrap().traces;
         let statuses: Vec<&str> = traces.iter().map(|trace| trace.status()).collect();
         assert_eq!(statuses, ["cancelled"]);
+        // The status bar's cost is the one in the trace.
+        assert!(meter.stats().cost_usd > 0.0);
+        assert_eq!(Some(meter.stats().cost_usd), traces[0].cost_usd);
+    }
+
+    #[test]
+    fn stop_ends_a_stalled_image_and_sends_no_more() {
+        stop_while_stalled(&docs(&["a.png", "b.png"]));
+    }
+
+    #[test]
+    fn stop_ends_a_stalled_label_and_sends_no_more() {
+        stop_while_stalled(&corpus_docs());
     }
 
     fn sync(db_path: &Path, folders: &[PathBuf]) -> (Vec<Row>, HashSet<String>) {

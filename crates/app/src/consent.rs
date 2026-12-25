@@ -91,11 +91,13 @@ impl Consent {
 }
 
 /// Holds each call until the user has seen the first-run notice, so nothing leaves the
-/// Mac before that. A "no" fails the call as cancelled.
+/// Mac before that. A "no" fails the call as cancelled, and Stop ends it at any point.
 pub fn notice_gate(provider: &Provider, consent: Arc<Consent>, stop: Arc<AtomicBool>) -> Provider {
+    let stop_pressed = stop.clone();
     provider
         .clone()
         .with_before_send(Arc::new(move || consent.wait_for_answer(&stop)))
+        .with_stop_check(Arc::new(move || stop_pressed.load(Ordering::Relaxed)))
 }
 
 #[cfg(test)]

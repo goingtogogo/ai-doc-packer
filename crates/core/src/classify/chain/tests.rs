@@ -5,6 +5,7 @@ use crate::provider::{
     ReplayProvider, Role, Usage,
 };
 use crate::telemetry::{HEURISTIC, Step, TraceRecord};
+use std::sync::Arc;
 
 const P60_TEXT: &str = "P60 End of Year Certificate\nTax year to 5 April 2025\n\
         Employee: Alex Example\nEmployer: Example Ltd";
@@ -46,6 +47,7 @@ struct Setup {
     primary: RoleConfig,
     secondary: RoleConfig,
     pricing: Pricing,
+    retry_backoff: Duration,
 }
 
 impl Setup {
@@ -55,6 +57,7 @@ impl Setup {
             primary: RoleConfig::default_for(ModelRole::Classify),
             secondary: RoleConfig::default_secondary(),
             pricing: Pricing::bundled().unwrap(),
+            retry_backoff: Duration::ZERO,
         }
     }
 
@@ -68,7 +71,7 @@ impl Setup {
             primary: &self.primary,
             secondary: &self.secondary,
             pricing: &self.pricing,
-            retry_backoff: Duration::ZERO,
+            retry_backoff: self.retry_backoff,
         };
         let trace = TraceContext::new_run(Step::Classify);
         classifier.classify(&self.db, "h1", "p60-2025.pdf", P60_TEXT, &trace, on_token)
@@ -366,6 +369,25 @@ fn a_cancel_never_retries_or_falls_back() {
     assert_eq!(provider.requests().len(), 1);
     assert_eq!(provider.remaining(), 2);
     assert_eq!(setup.hops(), [(0, ErrorKind::Cancelled)]);
+    assert_eq!(setup.db.classification("h1").unwrap(), None);
+}
+
+#[test]
+fn stop_ends_the_pause_before_the_retry_and_sends_no_more() {
+    let mut setup = Setup::new();
+    setup.retry_backoff = Duration::from_secs(5);
+    let mock = MockProvider::new(vec![MockStep::Timeout, ok(GOOD), ok(GOOD)]);
+    // Stop is pressed 0.3 s into the pause.
+    let started = Instant::now();
+    let provider = Provider::mock(&mock).with_stop_check(Arc::new(move || {
+        started.elapsed() > Duration::from_millis(300)
+    }));
+
+    let result = setup.run_with(&provider, &mut |_| ControlFlow::Continue(()));
+
+    assert!(matches!(result, Err(ClassifyError::Cancelled)));
+    assert!(started.elapsed() < Duration::from_secs(3));
+    assert_eq!(mock.bodies().len(), 1);
     assert_eq!(setup.db.classification("h1").unwrap(), None);
 }
 

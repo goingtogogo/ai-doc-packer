@@ -2,7 +2,6 @@
 //! heuristic. A cancel or a replay miss stops it, so CI notices a stale cassette.
 
 use std::ops::ControlFlow;
-use std::thread;
 use std::time::{Duration, Instant};
 
 use chrono::NaiveDate;
@@ -130,7 +129,8 @@ impl Classifier<'_> {
             (ErrorKind::InvalidJson, _) => Some(messages.clone()),
             // Timeout, HTTP or network: the same request, after a pause.
             _ => {
-                thread::sleep(self.retry_backoff);
+                // Stop ends the pause; the retry is then refused as cancelled, not sent.
+                self.provider.sleep_unless_stopped(self.retry_backoff);
                 Some(messages.clone())
             }
         };
