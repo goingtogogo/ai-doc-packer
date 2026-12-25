@@ -313,7 +313,12 @@ pub(crate) fn make_backend(
                 live_key_source().api_key()?
             };
             if let Some(warning) = key.warning() {
-                eprintln!("warning: {warning}");
+                // Core's warning says how to store a key in Keychain, but this one came from a caller.
+                if key_from_stdin {
+                    eprintln!("warning: the API key on standard input looks cut off");
+                } else {
+                    eprintln!("warning: {warning}");
+                }
             }
             Provider::live(&config.base_url, &key)
         }

@@ -552,6 +552,34 @@ fn a_stream_that_stalls_times_out_and_closes_the_connection() {
 }
 
 #[test]
+fn a_reply_with_pauses_longer_than_the_stop_poll_arrives_whole() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        read_request(&mut socket);
+        let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\
+                    connection: close\r\n\r\n";
+        let first = chunk(json!({"role": "assistant", "content": "slow "}), None);
+        for part in [
+            head.to_string(),
+            format!("data: {first}\n\n"),
+            completion("reply", "stop"),
+        ] {
+            std::thread::sleep(STOP_POLL * 5 / 2);
+            socket.write_all(part.as_bytes()).unwrap();
+        }
+    });
+    let provider = Provider::live(&base_url, &key()).with_stop_check(Arc::new(|| false));
+
+    let reply = chat(&provider, &request()).unwrap();
+
+    server.join().unwrap();
+    assert_eq!(reply.content, "slow reply");
+    assert_eq!(reply.finish_reason, FinishReason::Stop);
+}
+
+#[test]
 fn debug_output_never_shows_the_key() {
     let provider = Provider::live("http://localhost/v1", &key());
     assert!(!format!("{provider:?}").contains("test-key-not-real"));
@@ -590,6 +618,33 @@ fn the_error_probe_hears_the_status_and_the_servers_own_text() {
         "{heard:?}"
     );
     assert!(heard.iter().all(|h| h.contains("Unknown field: title")));
+}
+
+#[test]
+fn the_error_probe_never_hears_the_key_even_where_the_text_is_cut() {
+    // In the second body the 4000-character cut falls inside the key.
+    for before in ["bad key ".to_string(), "x".repeat(3975)] {
+        let heard = Arc::new(std::sync::Mutex::new(String::new()));
+        let mut server = Server::new();
+        server
+            .mock("POST", PATH)
+            .with_status(400)
+            .with_body(format!("{before}test-key-not-real, try again"))
+            .create();
+        let probe = {
+            let heard = heard.clone();
+            provider(&server).with_error_probe(Arc::new(move |detail| {
+                *heard.lock().unwrap() = detail.to_string();
+            }))
+        };
+        assert!(chat(&probe, &request()).is_err());
+        let heard = heard.lock().unwrap().clone();
+        assert!(heard.contains(&before), "{heard}");
+        assert!(!heard.contains("tes"), "{heard}");
+        if before.starts_with("bad") {
+            assert!(heard.contains("bad key <key hidden>, try again"), "{heard}");
+        }
+    }
 }
 
 #[test]

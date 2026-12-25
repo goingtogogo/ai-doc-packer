@@ -156,7 +156,8 @@ Principles: minimal chrome, keyboard-first, instant. No branding work in MVP bey
   `⌘+`/`⌘−`/`⌘0` zoom, `⌘L`/`⌘R` rotate the view.
 - **Moving files (ADR 0009):** in the list, drag a file onto a folder to move it, `⌘C`/`⌘X`
   then `⌘V` to copy or move it, `Enter` to rename it (Enter saves, Esc cancels). Only inside
-  added folders; a clash gets a suffix; the index follows the file.
+  added folders; a clash gets a suffix; the index follows the file. PDFs and photos dragged
+  in from Finder are copied, then labelled like any new file.
 - **Type tag:** click a file's type to pick the right one from the list of types. The pick
   is kept by content hash; classify never replaces it, and packs and rules use it. A file
   changed since the last index is refused until it is indexed again.
@@ -420,7 +421,8 @@ direct image classify; small vs large model for classify).
 
 ## 11. Privacy and safety
 
-- Only folders the user adds are read. They are watched for changes only while the app is open.
+- Only folders the user adds are read, and files the user drags in from Finder. The folders
+  are watched for changes only while the app is open.
 - New files found this way are sent for labelling only if the user has accepted the first-run
   notice. For more than 20 at once, the app asks first.
 - Document content goes to the configured model provider; the app says so on first run and
@@ -435,7 +437,8 @@ direct image classify; small vs large model for classify).
 - Telemetry stays local and never includes content, names, paths or filenames.
 - API keys in Keychain, never in plain files or logs.
 - File operations: Apply and the agent copy only; the user may move, rename and paste in the
-  list, inside added folders (ADR 0009). No overwrite, operations log, hash-checked undo.
+  list and drag files in from Finder, only into added folders (ADR 0009). No overwrite,
+  operations log, hash-checked undo.
 - Repo contains synthetic data only.
 
 ## 12. Quality: tests and CI

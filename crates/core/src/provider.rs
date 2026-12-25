@@ -18,7 +18,7 @@ pub(crate) mod old_wire;
 mod transport;
 
 pub use cassette::{CassetteError, CassetteKey, RecordingProvider, ReplayDefaults, ReplayProvider};
-pub use client::{AfterReply, BeforeSend, ErrorProbe, Provider};
+pub use client::{AfterReply, BeforeSend, ErrorProbe, Provider, StopCheck};
 pub(crate) use client::{chat_response, map_error};
 pub use config::{ConfigError, ModelRole, ProviderConfig, RoleConfig};
 pub use key::{ApiKey, KeyError, KeySource, KeychainKeySource};
@@ -175,7 +175,7 @@ pub struct ChatRequest {
     #[serde(default)]
     pub extra: Map<String, Value>,
     /// How long to wait for the whole reply. Each role sets its own (spec §7); `None`
-    /// means the provider's default. The mock provider ignores it.
+    /// means the provider's default.
     #[serde(default)]
     pub timeout_secs: Option<u64>,
     /// The prompt file's version id, e.g. `classify-v1`. Never sent: it goes into the

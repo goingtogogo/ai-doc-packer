@@ -638,6 +638,36 @@ mod tests {
         assert!(!run.consent.is_waiting());
     }
 
+    #[test]
+    fn stop_ends_a_stalled_image_and_sends_no_more() {
+        let docs = docs(&["a.png", "b.png"]);
+        let data = TempDir::new().unwrap();
+        let db_path = data.path().join("index.sqlite");
+        run_index(&db_path, &roots(&docs), &IndexJob::default(), None).unwrap();
+        let mock = MockProvider::new(vec![MockStep::Stall]);
+        let mut run = classify_run(Backend::Mock(mock.clone()), Consent::allowed(), data.path());
+        // A stall nobody stops fails the test in seconds, not after the real 60 s.
+        run.setup.config.vision.timeout_secs = 5;
+        let job = Arc::new(IndexJob::classifying());
+        let worker = {
+            let (job, db_path) = (job.clone(), db_path.clone());
+            std::thread::spawn(move || run_classify(&db_path, &run, &job, None))
+        };
+        while mock.requests().is_empty() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+
+        job.request_stop();
+
+        let outcome = worker.join().unwrap().unwrap();
+        assert!(matches!(outcome, ClassifyOutcome::Stopped { left: 2, .. }));
+        assert_eq!(mock.requests().len(), 1);
+        // Ended by Stop, not by the time limit.
+        let traces = IndexDb::open(&db_path).unwrap().traces().unwrap().traces;
+        let statuses: Vec<&str> = traces.iter().map(|trace| trace.status()).collect();
+        assert_eq!(statuses, ["cancelled"]);
+    }
+
     fn sync(db_path: &Path, folders: &[PathBuf]) -> (Vec<Row>, HashSet<String>) {
         let (outcome, new) = run_sync(db_path, folders, &IndexJob::quiet(), None).unwrap();
         (finished_rows(outcome), hashes(&new))
@@ -708,6 +738,28 @@ mod tests {
         assert!(matches());
         undo(&db_path, &folders, outcome.operation_id.unwrap()).unwrap();
         assert!(matches());
+    }
+
+    #[test]
+    fn a_file_dropped_from_finder_is_found_as_new_so_it_gets_a_label() {
+        use crate::user_actions::{FileAction, run_action};
+        let docs = docs(&["a.pdf"]);
+        let desktop = self::docs(&["letter.pdf"]);
+        let folders = roots(&docs);
+        let data = TempDir::new().unwrap();
+        let db_path = data.path().join("index.sqlite");
+        run_index(&db_path, &folders, &IndexJob::default(), None).unwrap();
+
+        let dropped = FileAction::CopyDropped {
+            files: vec![desktop.path().join("letter.pdf")],
+            target: folders[0].clone(),
+        };
+        run_action(&db_path, &folders, &dropped).unwrap();
+
+        assert!(!check_disk(&db_path, &folders).unwrap().matches);
+        let (rows, new) = sync(&db_path, &folders);
+        assert_eq!(names(&rows), vec!["a.pdf", "letter.pdf"]);
+        assert_eq!(new.len(), 1);
     }
 
     #[test]

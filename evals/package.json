@@ -10,7 +10,7 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "tsx --test src/*.test.ts",
-    "eval:golden": "tsx src/golden-run.ts",
+    "eval:golden": "tsx src/golden-cli.ts",
     "eval:compare": "tsx src/golden-compare.ts"
   },
   "devDependencies": {

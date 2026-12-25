@@ -104,17 +104,21 @@ export async function uploadGolden(
   const apiKey = readKey();
   if (apiKey === null) return `not uploaded to Braintrust: no key in Keychain (service ${BRAINTRUST_SERVICE})`;
   try {
-    return `uploaded to Braintrust: ${await upload(apiKey, golden)}`;
+    return `uploaded to Braintrust: ${(await upload(apiKey, golden)).replaceAll(apiKey, "<key hidden>")}`;
   } catch (error) {
-    return `not uploaded to Braintrust: ${error instanceof Error ? error.message.split("\n")[0] : "unknown error"}`;
+    // Never the error's message: it holds the server's whole reply, which may quote the key.
+    const status = (error as { status?: unknown } | null)?.status;
+    const why = typeof status === "number" ? `its server answered with status ${status}` : "the upload failed";
+    return `not uploaded to Braintrust: ${why}. The results file is saved.`;
   }
 }
 
 const uploadWithSdk: Uploader = async (apiKey, golden) => {
-  // Loaded here, so tests never import the SDK.
+  // Loaded here, so only a real upload pays for it.
   const { Eval, loginToState } = await import("braintrust");
   // The key is passed in, so the SDK never looks for one in env vars or `.env.braintrust`.
-  const state = await loginToState({ apiKey });
+  // Its debug output is off, even if BRAINTRUST_DEBUG_LOG_LEVEL is set: it prints server replies.
+  const state = await loginToState({ apiKey, debugLogLevel: false });
   const { summary } = await Eval(PROJECT, {
     ...golden,
     state,
