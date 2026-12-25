@@ -68,12 +68,21 @@ export function runDocpack(args: string[], apiKey: string): unknown {
   });
   if (run.error) throw new Error(`cannot run ${docpackBinary()}: build it with \`cargo build -p doc-packer-cli\``);
   if (run.status !== 0 || run.stdout.trim() === "") return `docpack ${args[0]} exited ${run.status}`;
+  const notJson = `docpack ${args[0]} did not print a JSON object`;
+  let out: unknown;
   try {
-    return JSON.parse(run.stdout);
+    out = JSON.parse(run.stdout);
   } catch {
     // The parse error quotes what docpack printed, and its message would reach the console.
-    return `docpack ${args[0]} did not print JSON`;
+    return notJson;
   }
+  // A string here would be taken for a failure reason, and saved.
+  if (typeof out !== "object" || out === null || Array.isArray(out)) return notJson;
+  // Compared as JSON text after parsing, so an escaped key is found too.
+  if (JSON.stringify(out).includes(JSON.stringify(apiKey).slice(1, -1))) {
+    return `docpack ${args[0]} printed the API key, so its output was dropped`;
+  }
+  return out;
 }
 
 /**

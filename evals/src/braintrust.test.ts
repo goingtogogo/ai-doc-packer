@@ -1,9 +1,14 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { test, type TestContext } from "node:test";
 import type { GoldenEval, GoldenRun } from "./braintrust.ts";
 import { goldenEval, uploadGolden } from "./braintrust.ts";
 import type { AskCase, ClassifyCase, RefuseCase } from "./golden.ts";
 import type { GoldenResult } from "./golden-results.ts";
+import { runChild } from "./test-helpers.ts";
+
+const KEY = "test-key-not-real";
 
 const classify: ClassifyCase = { id: "c1", kind: "classify", owner: "Priya", as_of: "2026-12-10", file: "priya/p60.pdf", expected: { doc_type: "p60" } };
 const ask: AskCase = {
@@ -111,10 +116,71 @@ test("with a key, the run is uploaded once with that key", async () => {
   assert.equal(calls[0][1], golden);
 });
 
-test("a failed upload is one line without the key, and does not throw", async () => {
-  const line = await uploadGolden(golden, () => "test-key-not-real", async () => {
-    throw new Error("network down\nstack...");
+test("a failed upload is one line with the status and never the server's reply", async () => {
+  const failWith = (error: unknown) => uploadGolden(golden, () => KEY, async () => {
+    throw error;
   });
-  assert.equal(line, "not uploaded to Braintrust: network down");
-  assert.ok(!line.includes("test-key-not-real"));
+  assert.equal(
+    await failWith(Object.assign(new Error(`401: Unauthorized (bad key Bearer ${KEY})`), { status: 401 })),
+    "not uploaded to Braintrust: its server answered with status 401. The results file is saved.",
+  );
+  assert.equal(await failWith(new Error(`${KEY} refused`)), "not uploaded to Braintrust: the upload failed. The results file is saved.");
+});
+
+test("a key in the experiment's address is hidden", async () => {
+  const line = await uploadGolden(golden, () => KEY, async () => `https://braintrust.example/${KEY}/1`);
+  assert.equal(line, "uploaded to Braintrust: https://braintrust.example/<key hidden>/1");
+});
+
+/** Uploads with the real SDK to a server on this machine, which quotes the key back in every
+ * refusal. `refuse` says which paths it refuses. */
+async function uploadToEchoingServer(t: TestContext, refuse: (path: string) => boolean) {
+  const refused: string[] = [];
+  const server = createServer((request, response) => {
+    request.resume();
+    const url = `http://${request.headers.host}`;
+    const path = (request.url ?? "").split("?")[0];
+    const replies: Record<string, unknown> = {
+      "/api/apikey/login": { org_info: [{ id: "o", name: "org", api_url: url, proxy_url: url }] },
+      "/api/experiment/register": { project: { id: "p", name: "p" }, experiment: { id: "e", name: "e" } },
+    };
+    if (!refuse(path)) {
+      response.setHeader("content-type", "application/json");
+      response.end(JSON.stringify(replies[path] ?? {}));
+      return;
+    }
+    refused.push(path);
+    response.statusCode = 401;
+    response.end(`bad key ${request.headers.authorization}`);
+  });
+  await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready));
+  t.after(() => server.close());
+  const { port } = server.address() as AddressInfo;
+  const code = `
+    import { goldenEval, uploadGolden } from "./src/braintrust.ts";
+    const [result, runs] = ${JSON.stringify([result, runs])};
+    console.log(await uploadGolden(goldenEval(result, runs, "r.json"), () => "${KEY}"));`;
+  const url = `http://127.0.0.1:${port}`;
+  const run = await runChild(code, {
+    BRAINTRUST_APP_URL: url,
+    BRAINTRUST_API_URL: url,
+    BRAINTRUST_NUM_RETRIES: "0",
+    // Makes the SDK print all it can.
+    BRAINTRUST_DEBUG_LOG_LEVEL: "debug",
+  });
+  return { ...run, refused };
+}
+
+test("a server that quotes the key back at login does not get it printed", async (t) => {
+  const run = await uploadToEchoingServer(t, () => true);
+  assert.ok(run.refused.includes("/api/apikey/login"), run.printed);
+  assert.match(run.printed, /not uploaded to Braintrust: its server answered with status 401/);
+  assert.ok(!run.printed.includes(KEY), run.printed);
+});
+
+test("the SDK's own debug output about a refused request is not shown", async (t) => {
+  const run = await uploadToEchoingServer(t, (path) => path === "/logs3" || path === "/experiment-comparison2");
+  assert.deepEqual([...new Set(run.refused)].sort(), ["/experiment-comparison2", "/logs3"], run.printed);
+  assert.match(run.printed, /uploaded to Braintrust/);
+  assert.ok(!run.printed.includes(KEY), run.printed);
 });

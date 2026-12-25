@@ -41,8 +41,11 @@ asks before any program reads it:
 1. Open **Keychain Access** and select the **login** keychain. Delete any old `aidm-braintrust` item.
 2. **File > New Password Item**: name `aidm-braintrust` (the runner looks it up by this name),
    account `aidm`, password: the key. Click **Add**.
-3. Double-click the new item, open **Access Control**, tick **Ask for Keychain password** and
-   save the changes.
+3. Double-click the new item and open **Access Control**. Choose **Confirm before allowing
+   access**, not "Allow all applications to access this item".
+4. Tick **Ask for Keychain password**.
+5. Check that the list "Always allow access by these applications" is empty: select anything in
+   it and click **-**. Then click **Save Changes**.
 
 When macOS asks during a run, enter your login password and click **Allow**, never **Always Allow**.
 
@@ -54,7 +57,7 @@ question or file (relative to the corpus), owner, `as_of`, expected value, what 
 returned (the classified fields, the answer and cited files, or the pack's files per slot)
 and the score with its failure reason. Per experiment: `k`, the spend cap and spend, models,
 prompt versions and the results file name; from git only the commit and branch. File paths
-are relative to the corpus; no key and no real documents are sent. `npm test` never uploads: the upload is faked.
+are relative to the corpus; no key and no real documents are sent. `npm test` never uploads: it sends made-up runs to a fake server on this machine.
 
 ## See what got better or worse
 
