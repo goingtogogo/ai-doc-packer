@@ -125,7 +125,7 @@ fn setup() -> Setup {
             config: ProviderConfig::default(),
             meter: Arc::new(SessionMeter::default()),
         },
-        files: crate::indexer::FilesToLabel::AllExcept(Default::default()),
+        files: crate::follow::Follower::default().within_limit(),
     };
     Setup {
         _docs: docs,
@@ -574,7 +574,10 @@ fn a_message_never_sends_the_files_the_user_has_not_agreed_to() {
     let files = db.files().unwrap();
     input.request = Request::Question("When does my passport expire?".into());
     // The P60 waits for a yes; the passport may be labelled.
-    input.files = FilesToLabel::AllExcept([files[1].hash.clone()].into());
+    input.files = FilesToLabel::WithinLimit {
+        held: [files[1].hash.clone()].into(),
+        agreed: Default::default(),
+    };
     let mock = MockProvider::new(vec![
         classified("passport", Some("2031-05-01")),
         turn("In 2031.", Vec::new()),
@@ -608,7 +611,7 @@ fn a_message_after_a_folder_was_classified_goes_straight_to_the_agent() {
             meter: input.classify.meter.clone(),
         },
         keychain_service: None,
-        files: crate::indexer::FilesToLabel::AllExcept(Default::default()),
+        files: crate::follow::Follower::default().within_limit(),
     };
     run_classify(&input.db_path, &on_add_run, &IndexJob::classifying(), None).unwrap();
     // Agent turns only: a classify request here would get a plan and fail the run.

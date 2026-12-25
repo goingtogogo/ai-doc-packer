@@ -42,7 +42,8 @@ There are two halves:
   While the app is open it also watches those folders, so the list follows what you do in
   Finder. If you agreed to sending before, new files are labelled once the folders have been
   quiet for 2 seconds. With more than 20 new files, the line under the list asks first,
-  and a message does not send those files until you say yes.
+  and a message does not send those files until you say yes. That holds after a restart too:
+  unlabelled files left from before are counted again.
 - **Step 4 is the chat agent.** It is an AI model with a few tools. It chooses which tools
   to use and in what order. We decide which tools exist and how far it can go.
 

@@ -45,6 +45,8 @@ impl Workspace {
         let folders = library.settings().folders.clone();
         if folders.is_empty() {
             self.watcher = None;
+            // The last folder may have just been removed, with a question about its files.
+            let _ = self.changed.try_send(());
             return;
         }
         let own_dirs = library.own_dirs();
@@ -87,9 +89,8 @@ impl Workspace {
         let library = self.library.read(cx);
         let Some(db) = library.db_path() else { return };
         let folders = library.settings().folders.clone();
-        let new_files = self.follower.new_files().clone();
         self.follower.check_started();
-        let work = cx.background_spawn(async move { check_disk(&db, &folders, &new_files) });
+        let work = cx.background_spawn(async move { check_disk(&db, &folders) });
         self._check = cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |workspace, cx| workspace.disk_checked(result, cx));
@@ -97,15 +98,14 @@ impl Workspace {
     }
 
     fn disk_checked(&mut self, result: anyhow::Result<DiskCheck>, cx: &mut Context<Self>) {
-        self.follower.check_ended();
         let check = match result {
             Ok(check) => check,
             Err(err) => {
-                // Not tried again until the next change, or it would fail in a loop.
-                self.follower.drop_batch();
+                self.follower.check_failed();
                 return self.set_status(&format!("{err:#}"), cx);
             }
         };
+        self.follower.check_ended();
         let now = Instant::now();
         if self.index_in_use(cx) {
             // Started during the check, so the answer may be out of date.
@@ -114,7 +114,7 @@ impl Workspace {
             self.follower.found_difference(now);
             self.library
                 .update(cx, |library, cx| library.start_sync(cx));
-        } else if self.follower.batch_ready(now) {
+        } else if self.follower.may_decide(now) {
             self.label_batch(check.unlabelled, cx);
         }
         cx.notify();
@@ -126,7 +126,7 @@ impl Workspace {
         if !self.may_send(cx) {
             return self.follower.drop_batch();
         }
-        if let Some(files) = self.follower.take_batch(unlabelled) {
+        if let Some(files) = self.follower.take_batch(&unlabelled) {
             self.label_new_files(files, cx);
         }
     }

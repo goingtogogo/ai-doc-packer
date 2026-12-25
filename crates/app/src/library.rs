@@ -7,14 +7,15 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use doc_packer_core::index::IndexedFile;
 use gpui_kit::{AppContext as _, Context, EventEmitter, PathPromptOptions, Task};
 
 use crate::agent_panel::RunSettings;
 use crate::backend::key_problem_text;
 use crate::folders::{AddedFolder, added_message, plan_add, without};
 use crate::indexer::{
-    ClassifyOutcome, ClassifyRun, IndexJob, IndexOutcome, canonical_folders, read_rows,
-    run_classify, run_index, run_sync,
+    ClassifyOutcome, ClassifyRun, IndexJob, IndexOutcome, canonical_folders, files_of_added,
+    hashes, read_rows, run_classify, run_sync,
 };
 use crate::rows::{ListGeneration, Row};
 use crate::settings::{self, Settings};
@@ -69,7 +70,8 @@ pub enum LibraryEvent {
         keep_scroll: bool,
     },
     /// An index run finished: the root starts classifying what is new (spec §7, steps 1–3).
-    Indexed,
+    /// `agreed` are the hashes of the files in the folders the user just added.
+    Indexed { agreed: HashSet<String> },
     /// The index caught up with a change on disk; `new_files` are the hashes to label.
     Synced { new_files: HashSet<String> },
 }
@@ -396,7 +398,7 @@ impl Library {
         let home = self.home.clone();
         let run_folders = folders.clone();
         let work =
-            cx.background_spawn(async move { run_index(&db, &run_folders, &job, home.as_deref()) });
+            cx.background_spawn(async move { run_sync(&db, &run_folders, &job, home.as_deref()) });
         self._index = cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |library, cx| {
@@ -427,7 +429,7 @@ impl Library {
 
     fn sync_finished(
         &mut self,
-        result: anyhow::Result<(IndexOutcome, HashSet<String>)>,
+        result: anyhow::Result<(IndexOutcome, Vec<IndexedFile>)>,
         cx: &mut Context<Self>,
     ) {
         self.job = None;
@@ -438,7 +440,9 @@ impl Library {
                 if *self.rows != *rows {
                     self.set_rows(rows, true, cx);
                 }
-                cx.emit(LibraryEvent::Synced { new_files });
+                cx.emit(LibraryEvent::Synced {
+                    new_files: hashes(&new_files),
+                });
             }
             Ok((IndexOutcome::Cancelled, _)) => self.replace_status(
                 "Indexing cancelled; the list may not match your folders.".to_string(),
@@ -467,14 +471,21 @@ impl Library {
 
     fn index_finished(
         &mut self,
-        result: anyhow::Result<IndexOutcome>,
+        result: anyhow::Result<(IndexOutcome, Vec<IndexedFile>)>,
         folders: Vec<PathBuf>,
         change: Change,
         cx: &mut Context<Self>,
     ) {
         self.job = None;
         match result {
-            Ok(IndexOutcome::Finished { rows, unreadable }) => {
+            Ok((IndexOutcome::Finished { rows, unreadable }, new_files)) => {
+                let added = match &change {
+                    Change::Added { added, .. } => {
+                        added.iter().map(|item| item.folder.clone()).collect()
+                    }
+                    Change::Removed => Vec::new(),
+                };
+                let agreed = files_of_added(new_files, &added, &self.settings.folders);
                 let mut messages = match change {
                     Change::Added { added, skipped } => {
                         let mut messages = added_message(&added, &rows);
@@ -496,9 +507,11 @@ impl Library {
                 // Makes any read still in flight stale.
                 self.generation.next();
                 self.set_rows(rows, false, cx);
-                cx.emit(LibraryEvent::Indexed);
+                cx.emit(LibraryEvent::Indexed {
+                    agreed: hashes(&agreed),
+                });
             }
-            Ok(IndexOutcome::Cancelled) => {
+            Ok((IndexOutcome::Cancelled, _)) => {
                 self.replace_status("Indexing cancelled; nothing changed.".to_string());
             }
             Err(err) => self.replace_status(format!("{err:#}")),

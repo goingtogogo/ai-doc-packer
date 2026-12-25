@@ -123,7 +123,11 @@ impl Workspace {
                     .update(cx, |library, cx| library.save_owner(name, cx));
             }
             // The run classified files: show their types in the list.
-            PanelEvent::RunFinished => self.library.update(cx, |library, cx| library.load_rows(cx)),
+            PanelEvent::RunFinished => {
+                self.library.update(cx, |library, cx| library.load_rows(cx));
+                // It may have indexed new files that need a yes first: let the footer ask.
+                let _ = self.changed.try_send(());
+            }
             PanelEvent::NoticeAcknowledged => self
                 .library
                 .update(cx, |library, cx| library.acknowledge_notice(cx)),
@@ -148,7 +152,7 @@ impl Workspace {
     ) {
         match self.library.read(cx).run_settings() {
             Ok(settings) => {
-                let files = FilesToLabel::AllExcept(self.follower.held_from_chat());
+                let files = self.follower.within_limit();
                 self.follower.ask_declined_again();
                 panel.update(cx, |panel, cx| {
                     panel.start(message, settings, files, window, cx)
@@ -171,10 +175,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match event {
-            LibraryEvent::Indexed => {
-                self.classify_unheld(&library, cx);
-                // An open question may count files of a folder just removed: ask again.
-                self.follower.found_difference(Instant::now());
+            LibraryEvent::Indexed { agreed } => {
+                self.follower.agree(agreed.clone());
+                self.classify_within_limit(&library, cx);
                 self.watch_folders(cx);
             }
             LibraryEvent::Synced { new_files } => self
@@ -186,8 +189,8 @@ impl Workspace {
 
     /// After a folder is added or removed and after a key is saved in Settings: labels what
     /// has no label yet, but not the new files the user has not said yes to.
-    fn classify_unheld(&mut self, library: &Entity<Library>, cx: &mut Context<Self>) {
-        let files = FilesToLabel::AllExcept(self.follower.held());
+    fn classify_within_limit(&mut self, library: &Entity<Library>, cx: &mut Context<Self>) {
+        let files = self.follower.within_limit();
         self.classify_unlabelled(library, files, cx);
     }
 
@@ -277,7 +280,7 @@ impl Workspace {
                 // Drops the stale "No API key" line; the run's own result replaces this.
                 self.library.update(cx, |library, cx| library.key_saved(cx));
                 let library = self.library.clone();
-                self.classify_unheld(&library, cx);
+                self.classify_within_limit(&library, cx);
             }
         }
     }

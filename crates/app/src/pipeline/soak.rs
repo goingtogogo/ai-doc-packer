@@ -113,7 +113,7 @@ fn soak_a_long_session() {
                 config: ProviderConfig::default(),
                 meter: Arc::new(SessionMeter::default()),
             },
-            files: crate::indexer::FilesToLabel::AllExcept(Default::default()),
+            files: crate::follow::Follower::default().within_limit(),
         };
         transcript.user("When does my passport expire?");
         let (tx, rx) = mpsc::channel();
