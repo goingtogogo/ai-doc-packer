@@ -307,7 +307,8 @@ outage falls through to the heuristic classifier.
   `extra = { chat_template_kwargs = { enable_thinking = false } }`.
   An `extra` table replaces a role's default one, so a `[vision.extra]` table must repeat
   `reasoning_effort = "none"`. A role set to a different model with no `extra` gets no extra
-  fields: the defaults are for the default model only.
+  fields: the defaults are for the default model only. So moving `[vision]` to another DeepSeek
+  also needs `reasoning_effort = "none"` repeated under `[vision.extra]`.
 - Prompts are files in `prompts/` with a version id recorded in every trace and eval run.
 
 ## 8. Architecture
