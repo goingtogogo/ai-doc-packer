@@ -93,8 +93,14 @@ pub struct Layout {
     /// The window's size when the app opens, shrunk to fit a smaller screen.
     pub window_width: f32,
     pub window_height: f32,
-    /// The preview column between them, when open, and the space around its page.
+    /// A narrower window grows to this when the preview opens.
+    pub window_width_with_preview: f32,
+    /// The file list gets no narrower while the preview is open.
+    pub list_min_width: f32,
+    /// The preview column between them, when open: its first and its smallest width, and the
+    /// space around its page.
     pub preview_width: f32,
+    pub preview_min_width: f32,
     pub preview_padding: f32,
     /// Space at the chat's left and right.
     pub chat_padding_x: f32,
@@ -108,6 +114,10 @@ pub struct Layout {
     pub type_width: f32,
     pub date_width: f32,
     pub size_width: f32,
+    /// A list narrower than these gives up that column, so names stay readable.
+    pub hide_type_below: f32,
+    pub hide_date_below: f32,
+    pub hide_size_below: f32,
     /// Space between the file-list columns.
     pub column_gap: f32,
     /// One fixed height for every file-list line, so a long name can never make it taller.

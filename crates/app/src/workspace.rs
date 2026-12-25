@@ -12,15 +12,21 @@ use crate::agent_panel::{AgentPanel, PanelEvent};
 use crate::file_list::{FileList, FileListEvent};
 use crate::follow::Follower;
 use crate::indexer::FilesToLabel;
+use crate::keymap::OpenInQuickLook;
 use crate::library::{Library, LibraryEvent, NotReady};
 use crate::pipeline::Message;
 use crate::preview::{Preview, PreviewEvent};
 use crate::settings_view::{SettingsEvent, SettingsView};
-use crate::theme::Appearance;
+use crate::theme::{Appearance, tokens};
 use crate::watch;
 
+mod columns;
 mod disk;
 mod view;
+mod window_size;
+
+use columns::{Columns, Mode};
+use window_size::Widened;
 
 /// Which of the Plan card's file actions was asked for.
 enum FileOp {
@@ -33,6 +39,10 @@ pub struct Workspace {
     library: Entity<Library>,
     file_list: Entity<FileList>,
     preview: Entity<Preview>,
+    /// The width the user gave the preview column; kept while it is closed, until they quit.
+    preview_width: f32,
+    /// Set while the preview keeps the window wider than it was.
+    widened: Option<Widened>,
     panel: Entity<AgentPanel>,
     settings: Entity<SettingsView>,
     settings_open: bool,
@@ -71,11 +81,12 @@ impl Workspace {
             // The status lines show the library, the list's counts and the panel's meter.
             cx.observe_in(&library, window, |workspace, _, window, cx| {
                 // A folder's classify run may be waiting for the panel's first-run notice,
-                // which Settings would hide.
+                // which Settings or an expanded preview would hide.
                 workspace
                     .panel
                     .update(cx, |panel, cx| panel.redraw_notice(cx));
                 if workspace.panel.read(cx).notice_waiting() {
+                    workspace.leave_expanded(cx);
                     workspace.close_settings(window, cx);
                 }
                 cx.notify()
@@ -100,6 +111,8 @@ impl Workspace {
             library,
             file_list,
             preview,
+            preview_width: tokens().layout.preview_width,
+            widened: None,
             panel,
             settings,
             settings_open: false,
@@ -245,17 +258,67 @@ impl Workspace {
             .update(cx, |library, cx| library.run_file_action(action, cx));
     }
 
+    /// The columns' widths in the window as it is now.
+    fn columns(&self, window: &Window, cx: &Context<Self>) -> Columns {
+        let preview = self.preview.read(cx);
+        let mode = if preview.is_expanded() {
+            Mode::Expanded
+        } else if preview.is_open() {
+            Mode::Open
+        } else {
+            Mode::Closed
+        };
+        let width = f32::from(window.viewport_size().width);
+        Columns::fit(width, mode, self.preview_width, &tokens().layout)
+    }
+
     fn open_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A double-click while the column is open: it already follows the list.
+        if self.preview.read(cx).is_open() {
+            return;
+        }
         let list = self.file_list.clone();
         self.preview.update(cx, |preview, cx| {
             preview.open(&list, window.scale_factor(), cx)
         });
+        self.fit_window_to_preview(cx);
         cx.notify();
+    }
+
+    /// ⤢: the document fills the window, or goes back to its column.
+    fn toggle_expanded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.preview.read(cx).is_expanded() {
+            self.leave_expanded(cx);
+        } else {
+            self.preview
+                .update(cx, |preview, cx| preview.set_expanded(true, cx));
+            // The chat may have had the keyboard, and it is hidden now.
+            self.file_list.update(cx, |list, cx| list.focus(window, cx));
+            cx.notify();
+        }
+    }
+
+    /// ↑/↓ while the list is hidden: the preview follows the list's selection.
+    fn select_file(&mut self, down: bool, cx: &mut Context<Self>) {
+        self.file_list
+            .update(cx, |list, cx| list.select_file_beside(down, cx));
+    }
+
+    /// True if the document filled the window until now.
+    fn leave_expanded(&mut self, cx: &mut Context<Self>) -> bool {
+        let expanded = self.preview.read(cx).is_expanded();
+        if expanded {
+            self.preview
+                .update(cx, |preview, cx| preview.set_expanded(false, cx));
+            cx.notify();
+        }
+        expanded
     }
 
     /// The keyboard stays where it is: the user may be typing in the chat.
     fn close_preview(&mut self, cx: &mut Context<Self>) {
         self.preview.update(cx, |preview, cx| preview.close(cx));
+        self.fit_window_to_preview(cx);
         cx.notify();
     }
 
@@ -268,8 +331,12 @@ impl Workspace {
         }
     }
 
-    /// Esc in the list. With the column closed the key goes on, so it still shuts Settings.
+    /// Esc in the list: back from the whole window, then closes the column. With the column
+    /// closed the key goes on, so it still shuts Settings.
     fn escape_preview(&mut self, cx: &mut Context<Self>) {
+        if self.leave_expanded(cx) {
+            return;
+        }
         if self.preview.read(cx).is_open() {
             self.close_preview(cx);
         } else {
@@ -285,6 +352,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match event {
+            PreviewEvent::ToggleExpanded => self.toggle_expanded(window, cx),
             PreviewEvent::Close { by_keyboard } => {
                 self.close_preview(cx);
                 // The × had the keyboard, and it is gone now.
@@ -292,9 +360,7 @@ impl Workspace {
                     self.file_list.update(cx, |list, cx| list.focus(window, cx));
                 }
             }
-            PreviewEvent::OpenInQuickLook(path) => self
-                .file_list
-                .update(cx, |list, _| list.open_quick_look(path)),
+            PreviewEvent::OpenInQuickLook(path) => window.preview_file(path, &OpenInQuickLook),
         }
     }
 
@@ -395,7 +461,9 @@ impl Workspace {
     }
 
     fn toggle_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.settings_open {
+        // Settings needs the chat's place. If it was open behind the document, it shows again.
+        let was_expanded = self.leave_expanded(cx);
+        if self.settings_open && !was_expanded {
             self.close_settings(window, cx);
         } else {
             self.settings_open = true;
@@ -429,6 +497,7 @@ impl Workspace {
     }
 
     fn focus_agent_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_expanded(cx);
         self.settings_open = false;
         self.panel
             .update(cx, |panel, cx| panel.focus_input(window, cx));

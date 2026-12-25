@@ -59,7 +59,11 @@ impl Render for Preview {
             .border_color(cx.theme().border)
             .rounded(cx.theme().radius_lg)
             .overflow_hidden()
-            .child(strip(shown.map(|shown| &shown.details), cx))
+            .child(strip(
+                shown.map(|shown| &shown.details),
+                self.is_expanded(),
+                cx,
+            ))
             .child(
                 v_flex()
                     .id(ElementId::Name(SharedString::from(id)))
@@ -72,8 +76,17 @@ impl Render for Preview {
     }
 }
 
-/// The file's name and the close button, with its type under them.
-fn strip(details: Option<&Details>, cx: &mut Context<Preview>) -> Div {
+/// The file's name and the expand and close buttons, with its type under them.
+fn strip(details: Option<&Details>, expanded: bool, cx: &mut Context<Preview>) -> Div {
+    let expand = Button::new("expand-preview")
+        .ghost()
+        .small()
+        .icon(if expanded {
+            IconName::Minimize
+        } else {
+            IconName::Maximize
+        })
+        .on_click(cx.listener(|_, _, _, cx| cx.emit(PreviewEvent::ToggleExpanded)));
     let close = Button::new("close-preview")
         .ghost()
         .small()
@@ -109,7 +122,7 @@ fn strip(details: Option<&Details>, cx: &mut Context<Preview>) -> Div {
             h_flex()
                 .gap_2()
                 .child(div().flex_1().min_w_0().children(name))
-                .child(close),
+                .child(h_flex().flex_shrink_0().child(expand).child(close)),
         )
         .children(doc_type)
 }

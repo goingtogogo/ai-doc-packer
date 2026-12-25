@@ -25,12 +25,18 @@ use state::{Details, State};
 const REST: Duration = Duration::from_millis(150);
 
 pub enum PreviewEvent {
-    Close { by_keyboard: bool },
+    /// The ⤢ button: fill the window, or go back.
+    ToggleExpanded,
+    Close {
+        by_keyboard: bool,
+    },
     OpenInQuickLook(PathBuf),
 }
 
 pub struct Preview {
     open: bool,
+    /// The document fills the window.
+    expanded: bool,
     state: State,
     /// The user has stayed on this file for [`REST`].
     rested: bool,
@@ -46,6 +52,7 @@ impl Preview {
         let (state, results) = State::new();
         Self {
             open: false,
+            expanded: false,
             state,
             rested: false,
             _rest: Task::ready(()),
@@ -55,6 +62,20 @@ impl Preview {
 
     pub fn is_open(&self) -> bool {
         self.open
+    }
+
+    pub fn is_expanded(&self) -> bool {
+        self.expanded
+    }
+
+    pub fn set_expanded(&mut self, expanded: bool, cx: &mut Context<Self>) {
+        self.expanded = expanded;
+        cx.notify();
+    }
+
+    /// The file on screen.
+    pub fn path(&self) -> Option<&Path> {
+        self.state.path()
     }
 
     /// Opens the column on the list's file. `scale` is the screen's pixels per point.
@@ -67,6 +88,7 @@ impl Preview {
     /// Closes the column and forgets every picture.
     pub fn close(&mut self, cx: &mut Context<Self>) {
         self.open = false;
+        self.expanded = false;
         self._rest = Task::ready(());
         self.state.clear();
         cx.notify();
