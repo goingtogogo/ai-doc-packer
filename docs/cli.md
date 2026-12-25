@@ -102,6 +102,7 @@ prompt or model always takes effect.
 | `--config <path>` | Provider config (`provider.toml`). Default: `provider.toml` in the app data folder. A missing file means the built-in defaults. |
 | `--provider mock\|live` | Who answers the model calls. Required unless `--replay` is given; there is no default, so a forgotten flag never starts paid calls. `live` reads the API key from Keychain and **costs money**: tests and CI never use it. |
 | `--mock-script <path>` | With `--provider mock` (required there): scripted replies as JSON (format: `MockProvider::from_json`): either one array used by every model call in order, or an object with one array per role, `{"classify": [...], "agent": [...]}`, so classify calls never use up the agent's replies. |
+| `--key-from-stdin` | With `--provider live`: read the API key from standard input instead of Keychain. Cannot be combined with `--replay` or `--mock-script` (exit `2`). |
 | `--record <dir>` | Save every model reply as a cassette in `<dir>`. An existing cassette is never overwritten. |
 | `--replay <dir>` | Serve replies from the cassettes in `<dir>`, with no network. Cannot be combined with `--record`, `--provider` or `--mock-script` (exit `2`). |
 | `--json` | Print the result as JSON (shape below) instead of one line per file. |
@@ -109,6 +110,9 @@ prompt or model always takes effect.
 **API key:** `live` reads the key from the Keychain item with service `aidm-nebius`. The
 environment variable `AIDM_KEYCHAIN_SERVICE` names another service instead; tests set it
 to a service that holds no key, so a test can never read the real key.
+With `--key-from-stdin` Keychain is not read at all: the key is everything on standard
+input, without surrounding whitespace. No usable key there is exit `1`. The eval runner
+uses this, so a run of many `docpack` calls shows one macOS prompt.
 
 **Start line:** when the run starts, stderr gets one line such as
 `classify: 52 files, provider live, this may take a few minutes` (provider is `mock`,
@@ -210,8 +214,8 @@ called.
 | `--owner <name>` | The owner's name, for `name_matches_owner`. Required, unless `--replay` is given and the cassette folder's `defaults.toml` has an `[owner]` (then its `name` and `aliases` are used; `--owner-alias` applies only with `--owner`). Never sent to the model. |
 | `--owner-alias <name>` | Another spelling of the owner's name (maiden name, short first name). Repeat for more. |
 | `--db <path>` | Index database file, as for `docpack index`. It must exist, or the command fails with exit `1`. |
-| `--no-planner` | Rules only; call no model. Cannot be combined with the five provider flags below (exit `2`). |
-| `--provider mock\|live`, `--mock-script <path>`, `--record <dir>`, `--replay <dir>`, `--config <path>` | Who answers the agent's model calls, exactly as for `docpack classify` (same rules, same Keychain key, same exit `2` combinations). One of `--provider`, `--replay` or `--no-planner` is required, so a forgotten flag never starts paid calls. A `--mock-script` holds the agent's turns only: `docpack pack` classifies nothing. |
+| `--no-planner` | Rules only; call no model. Cannot be combined with the six provider flags below (exit `2`). |
+| `--provider mock\|live`, `--mock-script <path>`, `--key-from-stdin`, `--record <dir>`, `--replay <dir>`, `--config <path>` | Who answers the agent's model calls, exactly as for `docpack classify` (same rules, same API key, same exit `2` combinations). One of `--provider`, `--replay` or `--no-planner` is required, so a forgotten flag never starts paid calls. A `--mock-script` holds the agent's turns only: `docpack pack` classifies nothing. |
 | `--json` | Print the result as JSON (shape below) instead of a short report. |
 
 **When the agent fails** (the model call fails, its reply is cut off at `max_tokens`,
