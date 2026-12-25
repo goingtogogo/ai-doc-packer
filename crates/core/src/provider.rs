@@ -175,7 +175,7 @@ pub struct ChatRequest {
     #[serde(default)]
     pub extra: Map<String, Value>,
     /// How long to wait for the whole reply. Each role sets its own (spec §7); `None`
-    /// means the provider's default. The mock provider ignores it.
+    /// means the provider's default.
     #[serde(default)]
     pub timeout_secs: Option<u64>,
     /// The prompt file's version id, e.g. `classify-v1`. Never sent: it goes into the
