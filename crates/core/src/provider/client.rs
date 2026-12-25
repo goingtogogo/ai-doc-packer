@@ -52,6 +52,7 @@ pub type AfterReply = Arc<dyn Fn(&ChatRequest, &ChatResponse) + Send + Sync>;
 
 /// Told the HTTP status and the server's own error text when a call fails. Only for the
 /// owner's live probe: that text may quote the request, so it must never reach logs or traces.
+/// The API key is already hidden in it.
 pub type ErrorProbe = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// Sends model calls through rig. Cheap to clone: clones share the mock script, the
@@ -281,7 +282,7 @@ async fn read_stream(
 ) -> Result<ChatResponse, ProviderError> {
     let map_error = |error: rig_core::ProviderError| {
         if let Some(probe) = &provider.error_probe {
-            probe(&error_detail(&error));
+            probe(&error_detail(&error, &provider.key));
         }
         map_error(error)
     };

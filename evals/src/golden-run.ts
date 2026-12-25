@@ -1,8 +1,7 @@
-// `npm run eval:golden -- --live [--k 3] [--max-usd 2] [--config <provider.toml>]`
 // Runs the golden set live against the configured model, then sends it to Braintrust.
 // Costs money: the owner runs it.
 import { mkdirSync, writeFileSync } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import { basename, join, relative, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { parseArgs } from "node:util";
 import type { Workspace } from "./docpack.ts";
@@ -14,8 +13,9 @@ import type { AskRun, GoldenCase, PackRun, RunOutput } from "./golden.ts";
 import { goldenProblems, loadGolden, scoreRun, thrownVerdict } from "./golden.ts";
 import type { CallRow, CaseResult, GoldenResult } from "./golden-results.ts";
 import { formatTable, summarizeCalls, underCap } from "./golden-results.ts";
-import { nebiusService, readNebiusKey } from "./keychain.ts";
-import { REPO_ROOT, RESULTS_DIR } from "./paths.ts";
+import type { Runner } from "./keychain.ts";
+import { nebiusService, readBraintrustKey, readNebiusKey } from "./keychain.ts";
+import { REPO_ROOT } from "./paths.ts";
 
 const DEFAULT_K = 3;
 const DEFAULT_MAX_USD = 2;
@@ -29,8 +29,11 @@ interface Corpus {
 /** One run's output for the scorer (null when docpack gave none) and its verdict. */
 type Outcome = Pick<GoldenRun, "output" | "verdict">;
 
-async function main(): Promise<number> {
+/** `security` reads both keys and `resultsDir` gets the results file. Neither has a default,
+ * so a test cannot reach the real Keychain or `evals/results/` by leaving one out. */
+export async function main(args: string[], security: Runner, resultsDir: string): Promise<number> {
   const { values } = parseArgs({
+    args,
     options: {
       live: { type: "boolean" },
       k: { type: "string" },
@@ -62,7 +65,7 @@ async function main(): Promise<number> {
   const providerFlags = ["--provider", "live", ...(values.config === undefined ? [] : ["--config", resolve(values.config)])];
 
   // Read once: each read may show a macOS prompt.
-  const apiKey = readNebiusKey();
+  const apiKey = readNebiusKey(security);
   if (apiKey === null) {
     console.error(`Couldn't read the model's API key from Keychain (${nebiusService()}). Check it is there, run this again, and click Allow (not Always Allow) when macOS asks.`);
     return 1;
@@ -139,15 +142,14 @@ async function main(): Promise<number> {
     result.prompt_versions = distinct(calls.flatMap((call) => call.prompt_versions));
     result.calls = summarizeCalls([...corpora.values()].flatMap((corpus) => callRows(corpus.ws.db)));
     for (const corpus of corpora.values()) closeWorkspace(corpus.ws);
-    const dir = join(RESULTS_DIR, "golden");
-    mkdirSync(dir, { recursive: true });
-    file = join(dir, `${result.created_at.slice(0, 19).replaceAll(":", "-")}Z.json`);
+    mkdirSync(resultsDir, { recursive: true });
+    file = join(resultsDir, `${result.created_at.slice(0, 19).replaceAll(":", "-")}Z.json`);
     writeFileSync(file, `${JSON.stringify(result, null, 2)}\n`);
     console.log(formatTable(result));
-    console.log(`\nwrote ${relativeTo(REPO_ROOT, file)}`);
+    console.log(`\nwrote ${relative(REPO_ROOT, file)}`);
   }
   // After the local file is written, so a failed upload loses nothing.
-  console.log(await uploadGolden(goldenEval(result, finished, basename(file))));
+  console.log(await uploadGolden(goldenEval(result, finished, basename(file)), () => readBraintrustKey(security)));
   return 0;
 }
 
@@ -246,5 +248,3 @@ function distinct(values: string[]): string[] {
 function round6(value: number): number {
   return Math.round(value * 1e6) / 1e6;
 }
-
-process.exitCode = await main();

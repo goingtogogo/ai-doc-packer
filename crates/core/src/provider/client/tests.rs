@@ -621,6 +621,33 @@ fn the_error_probe_hears_the_status_and_the_servers_own_text() {
 }
 
 #[test]
+fn the_error_probe_never_hears_the_key_even_where_the_text_is_cut() {
+    // In the second body the 4000-character cut falls inside the key.
+    for before in ["bad key ".to_string(), "x".repeat(3975)] {
+        let heard = Arc::new(std::sync::Mutex::new(String::new()));
+        let mut server = Server::new();
+        server
+            .mock("POST", PATH)
+            .with_status(400)
+            .with_body(format!("{before}test-key-not-real, try again"))
+            .create();
+        let probe = {
+            let heard = heard.clone();
+            provider(&server).with_error_probe(Arc::new(move |detail| {
+                *heard.lock().unwrap() = detail.to_string();
+            }))
+        };
+        assert!(chat(&probe, &request()).is_err());
+        let heard = heard.lock().unwrap().clone();
+        assert!(heard.contains(&before), "{heard}");
+        assert!(!heard.contains("tes"), "{heard}");
+        if before.starts_with("bad") {
+            assert!(heard.contains("bad key <key hidden>, try again"), "{heard}");
+        }
+    }
+}
+
+#[test]
 fn a_refused_notice_sends_nothing_and_a_reply_is_reported() {
     let mut server = Server::new();
     let mock = stream_mock(&mut server, &completion("ok", "stop")).expect(1);
