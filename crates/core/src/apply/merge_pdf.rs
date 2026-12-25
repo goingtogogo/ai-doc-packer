@@ -44,7 +44,7 @@ pub fn merge(documents: &[(FileKind, Vec<u8>)]) -> Result<Merged, ExportError> {
             let opened = match kind {
                 FileKind::Pdf => open_pdf(bytes),
                 FileKind::Png | FileKind::Jpeg => image_as_pdf(bytes),
-                FileKind::Heic => heic_to_jpeg(bytes)
+                FileKind::Heic => convert_image(bytes, "public.jpeg")
                     .ok_or(ExportSkip::Unreadable)
                     .and_then(|jpeg| image_as_pdf(&jpeg)),
             };
@@ -174,18 +174,19 @@ fn draw_on_a4(image: &CGImage) -> Option<Vec<u8>> {
     Some(data.to_vec())
 }
 
-/// PDF has no HEIC images, and the plain pixels would be many times larger than a JPEG.
-pub(super) fn heic_to_jpeg(bytes: &[u8]) -> Option<Vec<u8>> {
+/// The image in another format, e.g. "public.jpeg". For HEIC: PDF cannot hold it, and its
+/// plain pixels would be many times larger than a JPEG.
+pub(super) fn convert_image(bytes: &[u8], format: &str) -> Option<Vec<u8>> {
     let data = CFData::from_bytes(bytes);
-    let jpeg = CFMutableData::new(None, 0)?;
+    let converted = CFMutableData::new(None, 0)?;
     // SAFETY: valid arguments and no option dictionaries.
     let written = unsafe {
         let source = CGImageSource::with_data(&data, None)?;
-        let kind = CFString::from_static_str("public.jpeg");
-        let destination = CGImageDestination::with_data(&jpeg, &kind, 1, None)?;
+        let kind = CFString::from_str(format);
+        let destination = CGImageDestination::with_data(&converted, &kind, 1, None)?;
         // From the source, not the image, so the orientation comes along.
         destination.add_image_from_source(&source, 0, None);
         destination.finalize()
     };
-    written.then(|| jpeg.to_vec())
+    written.then(|| converted.to_vec())
 }

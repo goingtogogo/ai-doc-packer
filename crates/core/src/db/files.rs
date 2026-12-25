@@ -137,13 +137,22 @@ impl IndexDb {
         }
 
         // PDFs we exported (`apply::export`) hold whole packs: indexed, one would be sent to
-        // the model and offered as a document. By hash, so one moved in Finder is known too.
-        let mut exported: HashSet<String> = HashSet::new();
+        // the model and offered as a document. By hash for one moved in Finder, by path for
+        // one signed in Preview.
+        let mut exported_hashes: HashSet<String> = HashSet::new();
+        let mut exported_paths: HashSet<String> = HashSet::new();
         {
-            let mut stmt =
-                tx.prepare("SELECT hash FROM operation_files WHERE source_path IS NULL")?;
-            for hash in stmt.query_map([], |row| row.get(0))? {
-                exported.insert(hash?);
+            let mut stmt = tx.prepare(
+                "SELECT hash, path, state = 'created' FROM operation_files
+                 WHERE source_path IS NULL",
+            )?;
+            let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+            for row in rows {
+                let (hash, path, still_there): (String, String, bool) = row?;
+                exported_hashes.insert(hash);
+                if still_there {
+                    exported_paths.insert(path);
+                }
             }
         }
 
@@ -173,7 +182,7 @@ impl IndexDb {
             let path_text = path_text.to_owned();
             // Mark it seen before hashing, so the old row survives a failed hash. Overlapping roots
             // can find a file twice: hash it once.
-            if !seen.insert(path_text.clone()) {
+            if !seen.insert(path_text.clone()) || exported_paths.contains(&path_text) {
                 continue;
             }
 
@@ -204,7 +213,7 @@ impl IndexDb {
                     continue;
                 }
             };
-            if exported.contains(&file.hash) {
+            if exported_hashes.contains(&file.hash) {
                 continue;
             }
             tx.execute(

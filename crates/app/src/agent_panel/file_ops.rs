@@ -94,7 +94,7 @@ impl AgentPanel {
         }
         let Some(operation_id) = operation.or(self.last_apply()) else {
             self.file_note = Some(FileNote {
-                lines: vec!["Nothing to undo: no apply in this session.".to_string()],
+                lines: vec!["Nothing to undo: no apply or export in this session.".to_string()],
                 failed: false,
             });
             cx.notify();

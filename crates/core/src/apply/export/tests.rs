@@ -96,6 +96,8 @@ fn an_exported_pdf_in_an_added_folder_is_never_indexed() {
     // Also after the user renames it in Finder.
     let renamed = s.docs.join("for the upload form.pdf");
     fs::copy(&file.path, &renamed).unwrap();
+    // And after the user signs it in Preview, which changes its hash.
+    fs::write(&file.path, b"merged and signed").unwrap();
 
     s.db.reindex(&[&s.docs]).unwrap();
 
@@ -138,7 +140,7 @@ fn off_macos_the_export_is_refused_and_writes_nothing() {
 #[cfg(target_os = "macos")]
 mod macos {
     use super::*;
-    use crate::apply::merge_pdf::heic_to_jpeg;
+    use crate::apply::merge_pdf::convert_image;
     use crate::extract::pdf::tests::{build_pdf, save as pdf_bytes};
     use crate::extract::render::tests::Pixels;
     use crate::extract::{CoreGraphicsRenderer, Page, PdfRenderer as _, pdf_pages};
@@ -203,7 +205,7 @@ mod macos {
                 bmp.extend([if x < width / 2 { 0 } else { 255 }; 3]);
             }
         }
-        heic_to_jpeg(&bmp).unwrap()
+        convert_image(&bmp, "public.jpeg").unwrap()
     }
 
     /// `jpeg` with an EXIF block that holds only the orientation, as a phone writes it.
@@ -275,10 +277,17 @@ mod macos {
     #[test]
     fn a_photo_stored_sideways_comes_out_upright() {
         let s = setup();
-        let jpeg = half_black_jpeg();
         // Orientation 6: the stored left edge is the top. 8: it is the bottom.
-        for (orientation, dark_at_top) in [(6, true), (8, false)] {
-            let plan = s.plan(&[("photo.jpg", with_orientation(&jpeg, orientation))]);
+        let left_is_top = with_orientation(&half_black_jpeg(), 6);
+        let left_is_bottom = with_orientation(&half_black_jpeg(), 8);
+        // As an iPhone stores a portrait photo.
+        let heic = convert_image(&left_is_top, "public.heic").unwrap();
+        for (name, photo, dark_at_top) in [
+            ("a.jpg", left_is_top, true),
+            ("b.jpg", left_is_bottom, false),
+            ("c.heic", heic, true),
+        ] {
+            let plan = s.plan(&[(name, photo)]);
             let report = export_pdf(&s.db, &plan, &s.out).unwrap();
 
             let pixels = render(&report, 1);
