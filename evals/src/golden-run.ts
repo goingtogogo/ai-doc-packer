@@ -1,13 +1,12 @@
 // `npm run eval:golden -- --live [--k 3] [--max-usd 2] [--config <provider.toml>]`
 // Runs the golden set live against the configured model, then sends it to Braintrust.
 // Costs money: the owner runs it.
-import { spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { parseArgs } from "node:util";
 import type { Workspace } from "./docpack.ts";
-import { closeWorkspace, indexCorpus, openWorkspace, relativeTo } from "./docpack.ts";
+import { closeWorkspace, indexCorpus, openWorkspace, relativeTo, runDocpack } from "./docpack.ts";
 import type { GoldenRun } from "./braintrust.ts";
 import { goldenEval, uploadGolden } from "./braintrust.ts";
 import { loadDataset } from "./dataset.ts";
@@ -15,7 +14,8 @@ import type { AskRun, GoldenCase, PackRun, RunOutput } from "./golden.ts";
 import { goldenProblems, loadGolden, scoreRun, thrownVerdict } from "./golden.ts";
 import type { CallRow, CaseResult, GoldenResult } from "./golden-results.ts";
 import { formatTable, summarizeCalls, underCap } from "./golden-results.ts";
-import { docpackBinary, REPO_ROOT, RESULTS_DIR } from "./paths.ts";
+import { nebiusService, readNebiusKey } from "./keychain.ts";
+import { REPO_ROOT, RESULTS_DIR } from "./paths.ts";
 
 const DEFAULT_K = 3;
 const DEFAULT_MAX_USD = 2;
@@ -61,6 +61,13 @@ async function main(): Promise<number> {
   const corpusRoot = join(REPO_ROOT, golden.corpus);
   const providerFlags = ["--provider", "live", ...(values.config === undefined ? [] : ["--config", resolve(values.config)])];
 
+  // Read once: each read may show a macOS prompt.
+  const apiKey = readNebiusKey();
+  if (apiKey === null) {
+    console.error(`Couldn't read the model's API key from Keychain (${nebiusService()}). Check it is there, run this again, and click Allow (not Always Allow) when macOS asks.`);
+    return 1;
+  }
+
   const corpora = new Map<string, Corpus>();
   const result: GoldenResult = {
     kind: "golden",
@@ -96,7 +103,7 @@ async function main(): Promise<number> {
     corpora.set(key, corpus);
     indexCorpus(ws);
     console.error(`classifying ${files === undefined ? "the corpus" : `${files.length} files`} live...`);
-    corpus.classified = classifyLive(ws, providerFlags);
+    corpus.classified = classifyLive(ws, providerFlags, apiKey);
     return corpus;
   };
 
@@ -115,7 +122,7 @@ async function main(): Promise<number> {
           continue;
         }
         const started = performance.now();
-        const { output, verdict } = safely(() => runCase(c, corpus, providerFlags));
+        const { output, verdict } = safely(() => runCase(c, corpus, providerFlags, apiKey));
         if (c.kind !== "classify") (row.run_ms ??= []).push(Math.round(performance.now() - started));
         finished.push({ case: c, run, output, verdict });
         row.runs += 1;
@@ -144,15 +151,15 @@ async function main(): Promise<number> {
   return 0;
 }
 
-function runCase(c: GoldenCase, corpus: Corpus, providerFlags: string[]): Outcome {
+function runCase(c: GoldenCase, corpus: Corpus, providerFlags: string[], apiKey: string): Outcome {
   if (c.kind === "classify") return scored(c, corpus.classified.get(c.file));
   const common = ["--owner", c.owner, "--as-of", c.as_of, "--packs-dir", join(REPO_ROOT, "packs"), "--db", corpus.ws.db, "--json", ...providerFlags];
   if (c.kind === "pack") {
     const target = c.types === undefined ? [c.pack ?? ""] : ["--types", c.types.join(",")];
-    const out = runDocpack(["pack", ...target, ...common]);
+    const out = runDocpack(["pack", ...target, ...common], apiKey);
     return typeof out === "string" ? failed(out) : scored(c, packRun(corpus.ws, out));
   }
-  const out = runDocpack(["ask", c.question, ...common]);
+  const out = runDocpack(["ask", c.question, ...common], apiKey);
   return typeof out === "string" ? failed(out) : scored(c, askRun(corpus.ws, out));
 }
 
@@ -175,16 +182,8 @@ function safely(score: () => Outcome): Outcome {
   }
 }
 
-/** The JSON `docpack` printed, or why it failed (exit code only: stderr may quote the provider). */
-function runDocpack(args: string[]): unknown {
-  const run = spawnSync(docpackBinary(), args, { env: process.env, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
-  if (run.error) throw new Error(`cannot run ${docpackBinary()}: build it with \`cargo build -p doc-packer-cli\``);
-  if (run.status !== 0 || run.stdout.trim() === "") return `docpack ${args[0]} exited ${run.status}`;
-  return JSON.parse(run.stdout);
-}
-
-function classifyLive(ws: Workspace, providerFlags: string[]): Map<string, Record<string, unknown>> {
-  const out = runDocpack(["classify", "--db", ws.db, "--json", ...providerFlags]);
+function classifyLive(ws: Workspace, providerFlags: string[], apiKey: string): Map<string, Record<string, unknown>> {
+  const out = runDocpack(["classify", "--db", ws.db, "--json", ...providerFlags], apiKey);
   if (typeof out === "string") throw new Error(out);
   const files = (out as { files: Array<Record<string, unknown> & { path: string }> }).files;
   // Relative paths only: the absolute temp path holds the user's name, and runs go to Braintrust.

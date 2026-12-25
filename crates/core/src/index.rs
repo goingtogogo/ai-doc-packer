@@ -255,7 +255,8 @@ fn has_hidden_flag(_entry: &DirEntry) -> bool {
     false
 }
 
-fn has_supported_extension(path: &Path) -> bool {
+/// True if the pipeline can extract this type of file, judged by its name alone.
+pub fn has_supported_extension(path: &Path) -> bool {
     match path.extension().and_then(|ext| ext.to_str()) {
         Some(ext) => SUPPORTED_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()),
         None => false,

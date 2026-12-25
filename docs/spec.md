@@ -406,7 +406,9 @@ direct image classify; small vs large model for classify).
 
 ## 11. Privacy and safety
 
-- Only folders the user adds are read. No background scanning.
+- Only folders the user adds are read. They are watched for changes only while the app is open.
+- New files found this way are sent for labelling only if the user has accepted the first-run
+  notice. For more than 20 at once, the app asks first.
 - Document content goes to the configured model provider; the app says so on first run and
   shows the provider in the status bar. Text is preferred over images where a text layer exists.
 - **Retention:** Nebius keeps inputs and outputs by default (for speculative decoding);

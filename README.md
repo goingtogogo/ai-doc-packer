@@ -34,6 +34,8 @@ recorded replies, so they never spend money. The eval code has its own tests (`n
 
 - **Reads your folders, labels each file:** passport, payslip, bank statement, bill and more,
   with the name and dates on it. Scans and photos are read too (HEIC included).
+- **Follows your folders:** while the app is open, a file added, changed or deleted in Finder
+  shows in the list. Up to 20 new files are labelled on their own; for more, the app asks.
 - **Chat to find documents** (⌘K): ask a question ("When does my passport expire?") or ask
   for a set ("photo ID and proof of address for a bank account").
 - **Ready packs:** UK visa and rental application, defined in YAML in [`packs/`](packs). You

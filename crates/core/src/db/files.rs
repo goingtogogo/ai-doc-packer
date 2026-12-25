@@ -223,24 +223,9 @@ impl IndexDb {
             return Err(DbError::Stopped);
         }
 
-        // Paths we could not read this time. Rows at or under them are kept: we cannot
-        // tell "deleted" from "temporarily unreadable".
-        let mut protected: Vec<&Path> = Vec::new();
-        let mut unknown_failure = false;
-        for error in &report.errors {
-            match error {
-                ScanError::Io { path, .. } => protected.push(path),
-                ScanError::Walk {
-                    path: Some(path), ..
-                } => protected.push(path),
-                // The walker failed somewhere it cannot name: keep every row this time.
-                ScanError::Walk { path: None, .. } => unknown_failure = true,
-                // Never stored, so nothing to protect.
-                ScanError::NotUtf8 { .. } => {}
-            }
-        }
-
-        if !unknown_failure {
+        // Rows at or under a path we could not read are kept: we cannot tell "deleted" from
+        // "temporarily unreadable".
+        if let Some(protected) = unreadable_paths(&report.errors) {
             for path_text in known.keys() {
                 if seen.contains(path_text) {
                     continue;
@@ -256,6 +241,39 @@ impl IndexDb {
 
         tx.commit()?;
         Ok(report)
+    }
+
+    /// True if a re-index of `roots` would change nothing. Reads names, sizes and times only,
+    /// no content, and writes nothing, so it is cheap to ask after every change on disk.
+    pub fn matches_disk<P: AsRef<Path>>(&self, roots: &[P]) -> Result<bool, DbError> {
+        let walked = index::walk(roots);
+        let mut on_disk: HashMap<PathBuf, (u64, i64)> = walked
+            .files
+            .into_iter()
+            // Never stored, see `ScanError::NotUtf8`.
+            .filter(|file| file.path.to_str().is_some())
+            .map(|file| (file.path, (file.size, unix_nanos(file.mtime))))
+            .collect();
+        for file in self.current_files()? {
+            if on_disk.remove(&file.path) != Some((file.size, unix_nanos(file.mtime))) {
+                return Ok(false);
+            }
+        }
+        // What is left is new, or a file that can't be opened: a re-index can't store that one.
+        if on_disk
+            .keys()
+            .any(|path| index::open_no_follow(path).is_ok())
+        {
+            return Ok(false);
+        }
+        let Some(protected) = unreadable_paths(&walked.errors) else {
+            return Ok(true);
+        };
+        // A stale row stays only while its file or folder can't be read.
+        let all_kept = self.stale_files()?.iter().all(|file| {
+            on_disk.contains_key(&file.path) || protected.iter().any(|p| file.path.starts_with(p))
+        });
+        Ok(all_kept)
     }
 
     /// Every indexed file, sorted by path, stale rows included.
@@ -324,4 +342,19 @@ impl IndexDb {
         }
         Ok(groups)
     }
+}
+
+/// The paths a scan could not read; `None` if it failed somewhere it cannot name, so any
+/// indexed file may still exist.
+fn unreadable_paths(errors: &[ScanError]) -> Option<Vec<&Path>> {
+    let mut paths: Vec<&Path> = Vec::new();
+    for error in errors {
+        match error {
+            ScanError::Io { path, .. } => paths.push(path),
+            ScanError::Walk { path, .. } => paths.push(path.as_deref()?),
+            // Never stored, so nothing to protect.
+            ScanError::NotUtf8 { .. } => {}
+        }
+    }
+    Some(paths)
 }

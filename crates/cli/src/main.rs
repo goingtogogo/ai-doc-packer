@@ -57,6 +57,9 @@ enum Command {
         /// JSON file of scripted replies for `--provider mock`.
         #[arg(long, required_if_eq("provider", "mock"))]
         mock_script: Option<PathBuf>,
+        /// With `--provider live`: read the API key from standard input, not Keychain.
+        #[arg(long, conflicts_with_all = ["replay", "mock_script"])]
+        key_from_stdin: bool,
         /// Save every model reply as a cassette in this folder.
         #[arg(long, conflicts_with = "replay")]
         record: Option<PathBuf>,
@@ -95,7 +98,7 @@ enum Command {
         #[arg(long)]
         db: Option<PathBuf>,
         /// Pick with the rules only; call no model.
-        #[arg(long, conflicts_with_all = ["config", "provider", "mock_script", "record", "replay"])]
+        #[arg(long, conflicts_with_all = ["config", "provider", "mock_script", "key_from_stdin", "record", "replay"])]
         no_planner: bool,
         /// Provider config file. Default: `provider.toml` in the app data folder.
         #[arg(long)]
@@ -106,6 +109,9 @@ enum Command {
         /// JSON file of scripted replies for `--provider mock`.
         #[arg(long, required_if_eq("provider", "mock"))]
         mock_script: Option<PathBuf>,
+        /// With `--provider live`: read the API key from standard input, not Keychain.
+        #[arg(long, conflicts_with_all = ["replay", "mock_script"])]
+        key_from_stdin: bool,
         /// Save every model reply as a cassette in this folder.
         #[arg(long, conflicts_with = "replay")]
         record: Option<PathBuf>,
@@ -147,6 +153,9 @@ enum Command {
         /// JSON file of scripted replies for `--provider mock`.
         #[arg(long, required_if_eq("provider", "mock"))]
         mock_script: Option<PathBuf>,
+        /// With `--provider live`: read the API key from standard input, not Keychain.
+        #[arg(long, conflicts_with_all = ["replay", "mock_script"])]
+        key_from_stdin: bool,
         /// Save every model reply as a cassette in this folder.
         #[arg(long, conflicts_with = "replay")]
         record: Option<PathBuf>,
@@ -209,6 +218,7 @@ fn main() -> anyhow::Result<()> {
             config,
             provider,
             mock_script,
+            key_from_stdin,
             record,
             replay,
             json,
@@ -217,6 +227,7 @@ fn main() -> anyhow::Result<()> {
             config,
             provider,
             mock_script,
+            key_from_stdin,
             record,
             replay,
             json,
@@ -233,6 +244,7 @@ fn main() -> anyhow::Result<()> {
             config,
             provider,
             mock_script,
+            key_from_stdin,
             record,
             replay,
             json,
@@ -257,6 +269,7 @@ fn main() -> anyhow::Result<()> {
                     config,
                     provider,
                     mock_script,
+                    key_from_stdin,
                     record,
                     replay,
                 }),
@@ -273,6 +286,7 @@ fn main() -> anyhow::Result<()> {
             config,
             provider,
             mock_script,
+            key_from_stdin,
             record,
             replay,
             json,
@@ -290,6 +304,7 @@ fn main() -> anyhow::Result<()> {
                     config,
                     provider,
                     mock_script,
+                    key_from_stdin,
                     record,
                     replay,
                 },

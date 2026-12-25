@@ -4,15 +4,21 @@
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use gpui_kit::{AppContext as _, Context, Entity, Subscription, Window};
+use async_channel::Sender;
+use gpui_kit::{AppContext as _, Context, Entity, Subscription, Task, Window};
+use notify::RecommendedWatcher;
 
 use crate::agent_panel::{AgentPanel, PanelEvent};
 use crate::file_list::{FileList, FileListEvent};
+use crate::follow::Follower;
+use crate::indexer::FilesToLabel;
 use crate::library::{Library, LibraryEvent, NotReady};
 use crate::pipeline::Message;
 use crate::settings_view::{SettingsEvent, SettingsView};
 use crate::theme::Appearance;
+use crate::watch;
 
+mod disk;
 mod view;
 
 /// Which of the Plan card's file actions was asked for.
@@ -30,6 +36,15 @@ pub struct Workspace {
     settings_open: bool,
     /// When `main` started; taken once to report the time to the first frame.
     started: Option<Instant>,
+    follower: Follower,
+    /// Wakes the follower; the watcher holds a copy.
+    changed: Sender<()>,
+    /// `None` until the first one is up, and with no folders added.
+    watcher: Option<RecommendedWatcher>,
+    // GPUI cancels a task when it is dropped, so running tasks are kept here.
+    _follow: Task<()>,
+    _watch: Task<()>,
+    _check: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -63,18 +78,32 @@ impl Workspace {
             }),
             cx.observe(&file_list, |_, _, cx| cx.notify()),
             cx.observe(&panel, |_, _, cx| cx.notify()),
+            cx.observe_window_activation(window, |workspace, window, cx| {
+                if window.is_window_active() {
+                    workspace.watch_folders(cx);
+                }
+            }),
         ];
         // With nothing focused the menu bar finds no handler and greys every item out.
         file_list.update(cx, |list, cx| list.focus(window, cx));
-        Self {
+        let (changed, on_change) = watch::signal();
+        let mut workspace = Self {
             library,
             file_list,
             panel,
             settings,
             settings_open: false,
             started: Some(started),
+            follower: Follower::default(),
+            changed,
+            watcher: None,
+            _follow: Self::follow_disk(on_change, cx),
+            _watch: Task::ready(()),
+            _check: Task::ready(()),
             _subscriptions: subscriptions,
-        }
+        };
+        workspace.watch_folders(cx);
+        workspace
     }
 
     fn on_panel_event(
@@ -94,7 +123,11 @@ impl Workspace {
                     .update(cx, |library, cx| library.save_owner(name, cx));
             }
             // The run classified files: show their types in the list.
-            PanelEvent::RunFinished => self.library.update(cx, |library, cx| library.load_rows(cx)),
+            PanelEvent::RunFinished => {
+                self.library.update(cx, |library, cx| library.load_rows(cx));
+                // It may have indexed new files that need a yes first: let the footer ask.
+                let _ = self.changed.try_send(());
+            }
             PanelEvent::NoticeAcknowledged => self
                 .library
                 .update(cx, |library, cx| library.acknowledge_notice(cx)),
@@ -119,7 +152,11 @@ impl Workspace {
     ) {
         match self.library.read(cx).run_settings() {
             Ok(settings) => {
-                panel.update(cx, |panel, cx| panel.start(message, settings, window, cx))
+                let files = self.follower.within_limit();
+                self.follower.ask_declined_again();
+                panel.update(cx, |panel, cx| {
+                    panel.start(message, settings, files, window, cx)
+                })
             }
             Err(NotReady::Wait(text)) => panel.update(cx, |panel, cx| panel.show_notice(&text, cx)),
             Err(NotReady::Broken(text)) => {
@@ -137,18 +174,38 @@ impl Workspace {
         event: &LibraryEvent,
         cx: &mut Context<Self>,
     ) {
-        let LibraryEvent::Indexed = event else { return };
-        self.classify_unlabelled(&library, cx);
+        match event {
+            LibraryEvent::Indexed { agreed } => {
+                self.follower.agree(agreed.clone());
+                self.classify_within_limit(&library, cx);
+                self.watch_folders(cx);
+            }
+            LibraryEvent::Synced { new_files } => self
+                .follower
+                .add_new_files(new_files.clone(), Instant::now()),
+            LibraryEvent::RowsChanged { .. } => {}
+        }
     }
 
-    /// After indexing and after a key is saved in Settings: labels what has no label yet.
-    fn classify_unlabelled(&mut self, library: &Entity<Library>, cx: &mut Context<Self>) {
+    /// After a folder is added or removed and after a key is saved in Settings: labels what
+    /// has no label yet, but not the new files the user has not said yes to.
+    fn classify_within_limit(&mut self, library: &Entity<Library>, cx: &mut Context<Self>) {
+        let files = self.follower.within_limit();
+        self.classify_unlabelled(library, files, cx);
+    }
+
+    fn classify_unlabelled(
+        &mut self,
+        library: &Entity<Library>,
+        files: FilesToLabel,
+        cx: &mut Context<Self>,
+    ) {
         let Some((app_dir, acknowledged)) = library.read(cx).classify_settings() else {
             return;
         };
-        let run = self
-            .panel
-            .update(cx, |panel, _| panel.classify_run(&app_dir, acknowledged));
+        let run = self.panel.update(cx, |panel, _| {
+            panel.classify_run(&app_dir, acknowledged, files)
+        });
         library.update(cx, |library, cx| library.start_classify(run, cx));
     }
 
@@ -223,7 +280,7 @@ impl Workspace {
                 // Drops the stale "No API key" line; the run's own result replaces this.
                 self.library.update(cx, |library, cx| library.key_saved(cx));
                 let library = self.library.clone();
-                self.classify_unlabelled(&library, cx);
+                self.classify_within_limit(&library, cx);
             }
         }
     }

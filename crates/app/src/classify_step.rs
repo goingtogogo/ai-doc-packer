@@ -64,7 +64,7 @@ pub fn index_and_classify(
     }
     // Core's classifier always asks the model, so skipping stored ones keeps a second
     // message free.
-    let to_classify = unclassified_files(db)?;
+    let to_classify = input.files.pick(db)?;
     // Usually so: files are classified when their folder is added.
     if to_classify.is_empty() {
         return Ok(Prepared::Ready(None));

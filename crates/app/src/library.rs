@@ -1,19 +1,21 @@
 //! The user's library: settings, the indexed rows and the running index job. A plain
 //! entity with no view; the file list, Settings and the status line read it.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use doc_packer_core::index::IndexedFile;
 use gpui_kit::{AppContext as _, Context, EventEmitter, PathPromptOptions, Task};
 
 use crate::agent_panel::RunSettings;
 use crate::backend::key_problem_text;
 use crate::folders::{AddedFolder, added_message, plan_add, without};
 use crate::indexer::{
-    ClassifyOutcome, ClassifyRun, IndexJob, IndexOutcome, canonical_folders, read_rows,
-    run_classify, run_index,
+    ClassifyOutcome, ClassifyRun, IndexJob, IndexOutcome, canonical_folders, files_of_added,
+    hashes, read_rows, run_classify, run_sync,
 };
 use crate::rows::{ListGeneration, Row};
 use crate::settings::{self, Settings};
@@ -63,9 +65,15 @@ enum Change {
 pub enum LibraryEvent {
     /// The rows were replaced. Not on every notify: the progress tick notifies ten times
     /// a second, and the file list must not rebuild its tree that often.
-    RowsChanged,
+    RowsChanged {
+        /// The user did not ask for this change, so the list must not scroll away.
+        keep_scroll: bool,
+    },
     /// An index run finished: the root starts classifying what is new (spec §7, steps 1–3).
-    Indexed,
+    /// `agreed` are the hashes of the files in the folders the user just added.
+    Indexed { agreed: HashSet<String> },
+    /// The index caught up with a change on disk; `new_files` are the hashes to label.
+    Synced { new_files: HashSet<String> },
 }
 
 pub struct Library {
@@ -86,6 +94,8 @@ pub struct Library {
     actions: Vec<UndoStep>,
     /// A move, rename, copy or its undo is running; only one at a time.
     acting: bool,
+    /// The add-folder dialog is open; its answer starts an index run.
+    choosing: bool,
     // GPUI cancels a task when it is dropped, so running tasks are kept here.
     _load: Task<()>,
     _index: Task<()>,
@@ -127,6 +137,7 @@ impl Library {
             generation: ListGeneration::default(),
             actions: Vec::new(),
             acting: false,
+            choosing: false,
             _load: Task::ready(()),
             _index: Task::ready(()),
             _ticker: Task::ready(()),
@@ -160,6 +171,18 @@ impl Library {
         self.job.as_deref()
     }
 
+    /// A run the footer shows; a short one after a change on disk stays silent.
+    pub fn shows_progress(&self) -> bool {
+        self.job().is_some_and(IndexJob::shows_progress)
+    }
+
+    /// The app's own data and cache folders, which are never worth watching.
+    pub fn own_dirs(&self) -> Vec<PathBuf> {
+        let data = self.paths.as_ref().map(|paths| paths.dir.clone());
+        let cache = dirs::cache_dir().map(|dir| dir.join(doc_packer_core::app_dir::APP_DIR_NAME));
+        data.into_iter().chain(cache).collect()
+    }
+
     /// Indexing or classifying: either writes the index database.
     pub fn is_indexing(&self) -> bool {
         self.job.is_some()
@@ -178,6 +201,11 @@ impl Library {
     /// A move, rename or copy (or its undo) is writing the index database.
     pub fn is_acting(&self) -> bool {
         self.acting
+    }
+
+    /// Anything here that uses the index database, or is about to.
+    pub fn is_busy(&self) -> bool {
+        self.job.is_some() || self.acting || self.choosing
     }
 
     /// The newest move, rename or copy of this session that ⌘Z can still undo.
@@ -287,24 +315,25 @@ impl Library {
             let _ = this.update(cx, |library, cx| match result {
                 // An index run finished while this read was slow: its list is newer.
                 Ok(_) if !library.generation.is_current(tag) => {}
-                Ok(rows) => library.set_rows(rows, cx),
+                Ok(rows) => library.set_rows(rows, false, cx),
                 Err(err) => library.set_status(&format!("{err:#}"), cx),
             });
         });
     }
 
-    fn set_rows(&mut self, rows: Vec<Row>, cx: &mut Context<Self>) {
+    fn set_rows(&mut self, rows: Vec<Row>, keep_scroll: bool, cx: &mut Context<Self>) {
         self.rows = rows.into();
-        cx.emit(LibraryEvent::RowsChanged);
+        cx.emit(LibraryEvent::RowsChanged { keep_scroll });
         cx.notify();
     }
 
     /// ⌘O: asks for one or more folders, then indexes them with the ones already added.
     /// The caller has checked that nothing else uses the index.
     pub fn add_folder(&mut self, cx: &mut Context<Self>) {
-        if self.job.is_some() {
+        if self.job.is_some() || self.choosing {
             return;
         }
+        self.choosing = true;
         let chosen = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -312,7 +341,9 @@ impl Library {
             prompt: Some("Add folder".into()),
         });
         cx.spawn(async move |this, cx| {
-            match chosen.await {
+            let answer = chosen.await;
+            let _ = this.update(cx, |library, _| library.choosing = false);
+            match answer {
                 Ok(Ok(Some(chosen))) => {
                     let _ = this.update(cx, |library, cx| library.add_chosen(&chosen, cx));
                 }
@@ -367,7 +398,7 @@ impl Library {
         let home = self.home.clone();
         let run_folders = folders.clone();
         let work =
-            cx.background_spawn(async move { run_index(&db, &run_folders, &job, home.as_deref()) });
+            cx.background_spawn(async move { run_sync(&db, &run_folders, &job, home.as_deref()) });
         self._index = cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |library, cx| {
@@ -375,6 +406,50 @@ impl Library {
             });
         });
         self.start_ticker(cx);
+    }
+
+    /// Brings the index in line with the folders after a change on disk. The caller has
+    /// checked that nothing else uses the index. The status line stays as it is.
+    pub fn start_sync(&mut self, cx: &mut Context<Self>) {
+        let Some(paths) = &self.paths else { return };
+        let job = Arc::new(IndexJob::quiet());
+        self.job = Some(job.clone());
+
+        let db = paths.db.clone();
+        let home = self.home.clone();
+        let folders = self.settings.folders.clone();
+        let work =
+            cx.background_spawn(async move { run_sync(&db, &folders, &job, home.as_deref()) });
+        self._index = cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |library, cx| library.sync_finished(result, cx));
+        });
+        self.start_ticker(cx);
+    }
+
+    fn sync_finished(
+        &mut self,
+        result: anyhow::Result<(IndexOutcome, Vec<IndexedFile>)>,
+        cx: &mut Context<Self>,
+    ) {
+        self.job = None;
+        match result {
+            // Files that can't be read are not reported: one still being copied often can't.
+            Ok((IndexOutcome::Finished { rows, .. }, new_files)) => {
+                self.generation.next();
+                if *self.rows != *rows {
+                    self.set_rows(rows, true, cx);
+                }
+                cx.emit(LibraryEvent::Synced {
+                    new_files: hashes(&new_files),
+                });
+            }
+            Ok((IndexOutcome::Cancelled, _)) => self.replace_status(
+                "Indexing cancelled; the list may not match your folders.".to_string(),
+            ),
+            Err(err) => self.replace_status(format!("{err:#}")),
+        }
+        cx.notify();
     }
 
     /// Redraws the progress line while a run lasts; the job holds the numbers.
@@ -396,14 +471,21 @@ impl Library {
 
     fn index_finished(
         &mut self,
-        result: anyhow::Result<IndexOutcome>,
+        result: anyhow::Result<(IndexOutcome, Vec<IndexedFile>)>,
         folders: Vec<PathBuf>,
         change: Change,
         cx: &mut Context<Self>,
     ) {
         self.job = None;
         match result {
-            Ok(IndexOutcome::Finished { rows, unreadable }) => {
+            Ok((IndexOutcome::Finished { rows, unreadable }, new_files)) => {
+                let added = match &change {
+                    Change::Added { added, .. } => {
+                        added.iter().map(|item| item.folder.clone()).collect()
+                    }
+                    Change::Removed => Vec::new(),
+                };
+                let agreed = files_of_added(new_files, &added, &self.settings.folders);
                 let mut messages = match change {
                     Change::Added { added, skipped } => {
                         let mut messages = added_message(&added, &rows);
@@ -424,10 +506,12 @@ impl Library {
                 self.save_settings();
                 // Makes any read still in flight stale.
                 self.generation.next();
-                self.set_rows(rows, cx);
-                cx.emit(LibraryEvent::Indexed);
+                self.set_rows(rows, false, cx);
+                cx.emit(LibraryEvent::Indexed {
+                    agreed: hashes(&agreed),
+                });
             }
-            Ok(IndexOutcome::Cancelled) => {
+            Ok((IndexOutcome::Cancelled, _)) => {
                 self.replace_status("Indexing cancelled; nothing changed.".to_string());
             }
             Err(err) => self.replace_status(format!("{err:#}")),
@@ -483,7 +567,8 @@ impl Library {
             self.add_status(&message, cx);
         }
         self.generation.next();
-        self.set_rows(rows, cx);
+        // Labels add no lines, and a run after a change on disk was not asked for.
+        self.set_rows(rows, true, cx);
     }
 
     /// Keeps what the index run said, so both show.
@@ -656,6 +741,7 @@ mod tests {
             generation: ListGeneration::default(),
             actions: Vec::new(),
             acting: false,
+            choosing: false,
             _load: Task::ready(()),
             _index: Task::ready(()),
             _ticker: Task::ready(()),

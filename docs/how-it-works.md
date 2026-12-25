@@ -39,6 +39,11 @@ There are two halves:
   Labels are stored, so a message never waits for files you added before. If you send a
   message while files are still being labelled, the app asks you to wait. A message only
   labels files that are new since then: changed on disk, or left over after a Cancel.
+  While the app is open it also watches those folders, so the list follows what you do in
+  Finder. If you agreed to sending before, new files are labelled once the folders have been
+  quiet for 2 seconds. With more than 20 new files, the line under the list asks first,
+  and a message does not send those files until you say yes. That holds after a restart too:
+  unlabelled files left from before are counted again.
 - **Step 4 is the chat agent.** It is an AI model with a few tools. It chooses which tools
   to use and in what order. We decide which tools exist and how far it can go.
 

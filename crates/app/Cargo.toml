@@ -18,6 +18,9 @@ doc-packer-core = { path = "../core" }
 anyhow.workspace = true
 # The as-of date for the rules: read once per run, at the UI edge (spec §7.5).
 chrono = { workspace = true, features = ["clock"] }
+# Watches the added folders (FSEvents) and wakes the UI. Both already come in through GPUI.
+async-channel = "2.5.0"
+notify = "9.0.0"
 # Same data folder lookup as the CLI, so app and CLI share one index database.
 dirs = "7.0.0"
 # Asks macOS whether the Quick Look window is still on screen. Both already come in
