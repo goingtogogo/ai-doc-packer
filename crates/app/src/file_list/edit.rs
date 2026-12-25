@@ -25,6 +25,8 @@ pub enum FileListEvent {
     Act(FileAction),
     /// Put these files into the chat's input.
     AddToChat(Vec<PathBuf>),
+    /// A double-click: show the file in the preview column.
+    OpenPreview,
 }
 
 /// What ⌘C or ⌘X picked, waiting for ⌘V. A copy also goes on the macOS pasteboard for

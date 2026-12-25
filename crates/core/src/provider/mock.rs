@@ -9,7 +9,7 @@ use rig_core::http_client::{self, HeaderMap, StatusCode, StreamingResponse};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::transport::{MockTimeout, event_stream};
+use super::transport::{MockTimeout, event_stream, silent_stream};
 use super::{ChatRequest, ChatResponse, FinishReason};
 
 /// What the next call returns. Bad JSON and cut-off replies are `Reply`s, as a real
@@ -19,8 +19,15 @@ use super::{ChatRequest, ChatResponse, FinishReason};
 pub enum MockStep {
     Reply(ChatResponse),
     Timeout,
-    Http { status: u16, message: String },
-    Network { message: String },
+    Http {
+        status: u16,
+        message: String,
+    },
+    Network {
+        message: String,
+    },
+    /// The server accepts the call and then sends nothing.
+    Stall,
 }
 
 /// Why a script file could not be loaded.
@@ -223,6 +230,7 @@ impl MockProvider {
             MockStep::Network { message } => Err(http_client::Error::transient(
                 std::io::Error::other(message),
             )),
+            MockStep::Stall => Ok(silent_stream()),
         }
     }
 }

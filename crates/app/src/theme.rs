@@ -93,6 +93,9 @@ pub struct Layout {
     /// The window's size when the app opens, shrunk to fit a smaller screen.
     pub window_width: f32,
     pub window_height: f32,
+    /// The preview column between them, when open, and the space around its page.
+    pub preview_width: f32,
+    pub preview_padding: f32,
     /// Space at the chat's left and right.
     pub chat_padding_x: f32,
     /// The app icon in an empty chat.

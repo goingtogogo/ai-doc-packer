@@ -33,6 +33,8 @@ objc2-core-graphics = { version = "0.3.2", default-features = false, features = 
 objc2 = "0.6.5"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSApplication", "NSImage", "NSPasteboard", "NSResponder", "NSWorkspace"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSArray", "NSData", "NSString", "NSURL"] }
+# Wraps the preview's pixels for GPUI, which takes this crate's frames. The version GPUI uses.
+image = { version = "0.25", default-features = false }
 serde.workspace = true
 # Reads design-tokens.json, the one place for the app's sizes and colours.
 serde_json.workspace = true

@@ -1,12 +1,13 @@
 use super::*;
 use crate::provider::{
     ChatRequest, ChatResponse, ContentPart, ErrorKind, FinishReason, MockProvider, MockStep,
-    ModelRole, Usage,
+    ModelRole, ProviderConfig, Usage,
 };
 use crate::telemetry::Step;
 use base64::Engine;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use tempfile::TempDir;
 
 fn reply(content: &str, finish_reason: FinishReason) -> MockStep {
@@ -499,6 +500,22 @@ fn a_png_is_transcribed_with_the_prompt_file_and_traced() {
 }
 
 #[test]
+fn a_partly_set_vision_config_still_sends_thinking_off_and_60_seconds() {
+    let mut setup = Setup::new(vec![ok("PAYSLIP")]);
+    let config = ProviderConfig::from_toml("[vision]\nmax_tokens = 3000\n").unwrap();
+    setup.vision = config.vision;
+    let file = setup.user_file("payslip-scan.png", b"png bytes");
+
+    setup.extract(&file).unwrap();
+
+    let body = &setup.provider.bodies()[0];
+    assert_eq!(body["reasoning_effort"], "none");
+    assert_eq!(body["max_tokens"], 3000);
+    // Our client enforces the timeout, so it is on the request and not in the body.
+    assert_eq!(setup.provider.requests()[0].timeout_secs, Some(60));
+}
+
+#[test]
 fn the_vision_body_is_the_one_nebius_accepted_before_rig() {
     let mut setup = Setup::new(vec![ok("PAYSLIP")]);
     let file = setup.user_file("payslip-scan.png", b"png bytes");
@@ -644,4 +661,85 @@ fn pages_join_without_scanned_pages() {
     ];
     assert_eq!(joined_text(&pages), "one\n\ntwo");
     assert_eq!(joined_text(&[Page::NoTextLayer, Page::NoTextLayer]), "");
+}
+
+/// Extracts a two-page scan with `provider`, which the test gives a stop check.
+fn extract_two_page_scan(
+    setup: &mut Setup,
+    provider: &Provider,
+    renderer: &dyn PdfRenderer,
+) -> (IndexedFile, Result<Extraction, ExtractError>) {
+    use pdf::tests::{build_pdf, save};
+    let file = setup.user_file("scan.pdf", &save(&mut build_pdf(&[None, None])));
+    // A stall nobody stops fails the test in seconds, not after the real 60 s.
+    setup.vision.timeout_secs = 5;
+    let cache_dir = setup.cache_dir();
+    let extractor = Extractor {
+        provider,
+        vision: &setup.vision,
+        converter: &setup.converter,
+        renderer: Some(renderer),
+        cache_dir: &cache_dir,
+        pricing: &setup.pricing,
+    };
+    let result = extractor.extract(&mut setup.db, &file, &trace());
+    (file, result)
+}
+
+#[test]
+fn stop_ends_a_stalled_page_and_sends_no_more() {
+    let mut setup = Setup::new(vec![MockStep::Stall, ok("never sent")]);
+    let mock = setup.provider.clone();
+    // Stop is pressed once the first page is with the server.
+    let provider = Provider::mock(&setup.provider)
+        .with_stop_check(Arc::new(move || !mock.bodies().is_empty()));
+    let renderer = FakeRenderer {
+        pages: Mutex::new(Vec::new()),
+    };
+
+    let (file, result) = extract_two_page_scan(&mut setup, &provider, &renderer);
+
+    assert!(
+        matches!(
+            result,
+            Err(ExtractError::Provider(ProviderError::Cancelled { .. }))
+        ),
+        "{result:?}"
+    );
+    assert_eq!(setup.provider.requests().len(), 1);
+    assert_eq!(*renderer.pages.lock().unwrap(), [1]);
+    assert_eq!(setup.error_kinds(), [ErrorKind::Cancelled]);
+    // Nothing is cached, so the next run reads the whole file.
+    assert_eq!(setup.cached(&file), None);
+}
+
+#[test]
+fn stop_between_pages_sends_no_more() {
+    /// The user presses Stop while page 2 is being rendered.
+    struct StopAtPageTwo(Arc<AtomicBool>);
+    impl PdfRenderer for StopAtPageTwo {
+        fn render_page(&self, _pdf: &[u8], page: u32) -> Result<Vec<u8>, RenderError> {
+            if page == 2 {
+                self.0.store(true, Ordering::Relaxed);
+            }
+            Ok(b"png".to_vec())
+        }
+    }
+    let mut setup = Setup::new(vec![ok("page 1"), ok("never sent")]);
+    let stop = Arc::new(AtomicBool::new(false));
+    let pressed = stop.clone();
+    let provider = Provider::mock(&setup.provider)
+        .with_stop_check(Arc::new(move || pressed.load(Ordering::Relaxed)));
+
+    let (file, result) = extract_two_page_scan(&mut setup, &provider, &StopAtPageTwo(stop));
+
+    assert!(
+        matches!(
+            result,
+            Err(ExtractError::Provider(ProviderError::Cancelled { .. }))
+        ),
+        "{result:?}"
+    );
+    assert_eq!(setup.provider.requests().len(), 1);
+    assert_eq!(setup.cached(&file), None);
 }
