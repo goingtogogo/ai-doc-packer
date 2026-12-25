@@ -154,7 +154,7 @@ partial result. With any other exit `1`, stdout is empty.
       "evidence": "Title 'P60 End of Year Certificate'",
       "source": "model",
       "fallback_level": 0,
-      "model": "MiniMaxAI/MiniMax-M3",
+      "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       "prompt_version": "classify-v1"
     }
   ],

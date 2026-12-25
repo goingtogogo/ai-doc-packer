@@ -35,7 +35,10 @@ fn call(step: MockStep, request: &ChatRequest) -> TraceRecord {
 }
 
 fn request() -> ChatRequest {
-    let mut request = ChatRequest::new("MiniMaxAI/MiniMax-M3", vec![Message::user("hello")]);
+    let mut request = ChatRequest::new(
+        "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+        vec![Message::user("hello")],
+    );
     request.prompt_version = Some("classify-v1".into());
     request
 }
@@ -60,7 +63,7 @@ fn an_ok_call_records_usage_cost_and_timings() {
     assert_eq!(record.error_kind, ErrorKind::Ok);
     assert_eq!(record.status(), "ok");
     assert_eq!(record.provider, "mock");
-    assert_eq!(record.model, "MiniMaxAI/MiniMax-M3");
+    assert_eq!(record.model, "deepseek-ai/DeepSeek-V4.1-Flash-1017");
     assert_eq!(record.prompt_version.as_deref(), Some("classify-v1"));
     assert_eq!(record.input_tokens, Some(1_000_000));
     // Timings are measured, so only their order can be checked.

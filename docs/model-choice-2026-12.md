@@ -2,7 +2,7 @@
 
 Issue [#122](https://github.com/goingtogogo/ai-doc-packer/issues/122), follow-up to
 [#120](https://github.com/goingtogogo/ai-doc-packer/issues/120).
-**Status: recommendation. The default model has not changed; the owner decides.**
+**Status: this setup is the app's default since #120.**
 
 ## Short version
 
@@ -224,9 +224,9 @@ reasoning_effort = "none"
 model = "nvidia/Nemotron-3.5-Super-VL"
 ```
 
-The `[secondary]` fallback was never called. As written, it also keeps the setting made for Qwen
-that turns thinking off, which our Nemotron run did not use. So Nemotron's scores above don't
-describe it in this role, and the change that makes this the default should set it on purpose.
+The `[secondary]` fallback was never called. In that run it also kept the setting made for Qwen
+that turns thinking off, which our Nemotron run did not use. The app's default now sends
+Nemotron no thinking field, as in its own run.
 
 One limit to know: an A4 page at 150 dpi is slightly over DeepSeek's image cap, so it is shrunk
 by about 9% per side. Large phone photos shrink more. Very small print could suffer.
@@ -327,9 +327,6 @@ only classify has an automatic fallback. That is why the monthly check matters.
 We did not choose Nemotron alone, even though it is safer from removal, because it passed 42 of
 55 runs against DeepSeek's 54. GLM-5.3-Flash is half the price and worth testing next time, but
 nothing yet shows it is better for us.
-
-**Next, if the owner agrees:** a separate change makes this setup the app's default. Until then
-the app still asks for MiniMax-M3, which no longer exists.
 
 ## Test plan and outcome
 

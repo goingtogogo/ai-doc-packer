@@ -358,3 +358,9 @@ stops working, check the catalogue first.
 
 Owner decision: `classify`, `plan` and `vision` all use `MiniMaxAI/MiniMax-M3`. The
 secondary stays `Qwen/Qwen3.8-27B` with thinking off. `pricing.toml` holds the new price.
+
+## Addendum, 2026-12-25: MiniMax-M3 removed too
+
+Nebius removed `MiniMaxAI/MiniMax-M3` on 21 December. The defaults are now
+`deepseek-ai/DeepSeek-V4.1-Flash-1017`, with `nvidia/Nemotron-3.5-Super-VL` as the secondary:
+see [the model choice](../model-choice-2026-12.md).

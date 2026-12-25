@@ -89,10 +89,9 @@ fn index_and_replay() -> Replayed {
         .arg("classify")
         .arg("--db")
         .arg(&db)
-        // A config that does not exist: the built-in defaults, which name the model the
-        // cassettes were recorded with.
+        // The settings the cassettes were recorded with. Without this file: the defaults.
         .arg("--config")
-        .arg(tmp.path().join("provider.toml"))
+        .arg(cassettes.join("provider.toml"))
         .arg("--replay")
         .arg(&cassettes)
         .arg("--json")
