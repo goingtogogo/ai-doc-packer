@@ -24,7 +24,7 @@ use crate::file_list::FileList;
 use crate::keymap::{
     AddFolder, ApplyPlan, ClosePreview, CloseSettings, FocusAgentInput, LIST_CONTEXT, NewChat,
     OpenInQuickLook, SelectNext, SelectPrev, ToggleFullScreen, TogglePreview, ToggleSettings,
-    UndoApply, WINDOW_CONTEXT,
+    UndoApply,
 };
 use crate::library::Library;
 use crate::meter::{cost_text, details_text};
@@ -61,7 +61,6 @@ impl Render for Workspace {
         v_flex()
             .size_full()
             .relative()
-            .key_context(WINDOW_CONTEXT)
             // The soft background first, so everything else draws over it.
             .children(background(window, cx))
             // On the root, so these work whether the list or a text box has focus.
