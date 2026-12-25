@@ -17,6 +17,7 @@ use gpui_kit::{
 use gpui_kit::assets::IconName as AssetIcon;
 
 use crate::agent_panel::AgentPanel;
+use crate::agent_panel::file_ops::PlanOutput;
 use crate::agent_panel::view::BUTTON_PADDING;
 use crate::assets::{BACKGROUND, GRAIN};
 use crate::file_list::FileList;
@@ -67,9 +68,9 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|this, _: &CloseSettings, window, cx| this.close_settings(window, cx)),
             )
-            .on_action(
-                cx.listener(|this, _: &ApplyPlan, _, cx| this.request_file_op(FileOp::Apply, cx)),
-            )
+            .on_action(cx.listener(|this, _: &ApplyPlan, _, cx| {
+                this.request_file_op(FileOp::Save(PlanOutput::Copies), cx)
+            }))
             .on_action(cx.listener(|this, _: &UndoApply, _, cx| this.undo(cx)))
             .child(self.render_top_bar(cx))
             // The file list is a white card; the chat sits on the base itself and ends

@@ -1,21 +1,22 @@
-//! Apply and Undo for the Plan card. The safety rules live in core's `apply` (ADR 0004);
+//! Apply, Export and Undo for the Plan card. The safety rules live in core's `apply` (ADR 0004);
 //! no GPUI types here, so it unit-tests without a window. Both calls block.
 
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, bail};
+use doc_packer_core::apply::export::{ExportReport, ExportSkip, export_pdf};
 use doc_packer_core::apply::{
     ApplyError, ApplyPlan, KeepReason, PlanItem, UndoReport, apply, undo,
 };
 use doc_packer_core::db::IndexDb;
-use doc_packer_core::index::hash_file;
+use doc_packer_core::index::{file_name, hash_file};
 use doc_packer_core::packs::Pack;
 use doc_packer_core::picker::preferred_file_paths;
 use doc_packer_core::verify::{ItemStatus, files_to_copy};
 
 use crate::user_actions::count_text;
 
-/// What an apply did, for the panel.
+/// What an apply or an export did, for the panel.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ApplyOutcome {
     /// The operation to undo. Also set when the apply stopped part-way: its copies are
@@ -23,7 +24,7 @@ pub struct ApplyOutcome {
     pub operation_id: Option<i64>,
     /// Lines to show under the Plan card.
     pub lines: Vec<String>,
-    /// True if the apply failed (the lines then say why).
+    /// True if it failed (the lines then say why).
     pub failed: bool,
 }
 
@@ -56,12 +57,8 @@ pub fn apply_saved_plan(db_path: &Path, plan_id: i64, pack: &Pack, target: &Path
                 files_and_readme(copies, readme.map(|file| file.path.as_path())),
                 target.display()
             )];
-            if not_ok > 0 {
-                // Copied anyway, as the CLI does: the user may want what there is.
-                lines.push(format!(
-                    "{not_ok} items of the plan are not ok; the Plan card lists them."
-                ));
-            }
+            // Copied anyway, as the CLI does: the user may want what there is.
+            lines.extend(not_ok_line(not_ok));
             ApplyOutcome {
                 operation_id: Some(report.operation_id),
                 lines,
@@ -77,6 +74,67 @@ pub fn apply_saved_plan(db_path: &Path, plan_id: i64, pack: &Pack, target: &Path
         ),
         Err(err) => failed(format!("Nothing was copied: {err}"), None),
     }
+}
+
+/// Joins plan `plan_id`'s files into one new PDF in `target`. Like [`apply_saved_plan`], a
+/// failure is an outcome, not an error.
+pub fn export_saved_plan(db_path: &Path, plan_id: i64, pack: &Pack, target: &Path) -> ApplyOutcome {
+    let exported = IndexDb::open(db_path)
+        .context("cannot open the index")
+        .and_then(|db| {
+            let (plan, not_ok) = build_apply_plan(&db, plan_id, pack)?;
+            Ok((export_pdf(&db, &plan, target)?, not_ok))
+        });
+    match exported {
+        Ok((report, not_ok)) => ApplyOutcome {
+            operation_id: Some(report.operation_id),
+            lines: export_lines(&report, not_ok),
+            failed: false,
+        },
+        Err(err) => ApplyOutcome {
+            operation_id: None,
+            lines: vec![format!("No PDF was made: {err:#}")],
+            failed: true,
+        },
+    }
+}
+
+fn export_lines(report: &ExportReport, not_ok: usize) -> Vec<String> {
+    let pages = match report.pages {
+        1 => "1 page".to_string(),
+        n => format!("{n} pages"),
+    };
+    let mut lines = vec![format!(
+        "Saved {} ({pages}, {}). Undo (⌘Z) removes it.",
+        report.file.path.display(),
+        size_text(report.size)
+    )];
+    for skip in &report.skipped {
+        let reason = match skip.reason {
+            ExportSkip::Locked => "it is locked with a password",
+            ExportSkip::Unreadable => "it could not be opened",
+        };
+        lines.push(format!(
+            "{} is not in the PDF: {reason}.",
+            file_name(&skip.source)
+        ));
+    }
+    lines.extend(not_ok_line(not_ok));
+    lines
+}
+
+/// "840 KB" or "3.4 MB", counted in thousands as Finder and upload forms do.
+fn size_text(bytes: u64) -> String {
+    if bytes < 1_000_000 {
+        format!("{} KB", bytes.div_ceil(1000))
+    } else {
+        format!("{:.1} MB", bytes as f64 / 1_000_000.0)
+    }
+}
+
+fn not_ok_line(not_ok: usize) -> Option<String> {
+    (not_ok > 0)
+        .then(|| format!("{not_ok} items of the plan are not ok; the Plan card lists them."))
 }
 
 /// Core's input for `plan_id`, and how many items are not ok. Fails before copying if a
@@ -137,7 +195,7 @@ pub fn build_apply_plan(
         }
     }
     if items.is_empty() {
-        bail!("the plan has no files to copy");
+        bail!("the plan has no files");
     }
     let plan = ApplyPlan {
         title: pack.name.clone(),
@@ -158,8 +216,9 @@ pub struct UndoOutcome {
 /// Undoes operation `operation_id`.
 pub fn undo_operation(db_path: &Path, operation_id: i64) -> anyhow::Result<UndoOutcome> {
     let db = IndexDb::open(db_path).context("cannot open the index")?;
-    // The README is the one logged file with no source; on a name clash it is README-2.txt.
-    let readme = db
+    // The files with no source are the ones we made: Apply's README.txt (README-2.txt on a
+    // name clash) or an exported PDF.
+    let made = db
         .operation_files(operation_id)
         .context("cannot read the apply log")?
         .unwrap_or_default()
@@ -167,21 +226,22 @@ pub fn undo_operation(db_path: &Path, operation_id: i64) -> anyhow::Result<UndoO
         .find(|file| file.source.is_none())
         .map(|file| file.path);
     let report = undo(&db, operation_id)?;
-    Ok(undo_outcome(&report, readme.as_deref()))
+    Ok(undo_outcome(&report, made.as_deref()))
 }
 
-/// One summary line, then one line per kept file with its reason. `readme` is the README
-/// the apply wrote, so the summary counts it as Apply's did.
-pub fn undo_outcome(report: &UndoReport, readme: Option<&Path>) -> UndoOutcome {
-    let removed_readme = report
+/// One summary line, then one line per kept file with its reason. `made` is the README or
+/// the exported PDF: named in the summary, not counted as a copy.
+pub fn undo_outcome(report: &UndoReport, made: Option<&Path>) -> UndoOutcome {
+    let removed_made = report
         .removed
         .iter()
-        .find(|path| Some(path.as_path()) == readme);
-    let copies = report.removed.len() - usize::from(removed_readme.is_some());
-    let mut summary = format!(
-        "Undo removed {}.",
-        files_and_readme(copies, removed_readme.map(PathBuf::as_path))
-    );
+        .find(|path| Some(path.as_path()) == made);
+    let copies = report.removed.len() - usize::from(removed_made.is_some());
+    let removed = match removed_made {
+        Some(path) if is_pdf(path) => file_name(path),
+        path => files_and_readme(copies, path.map(PathBuf::as_path)),
+    };
+    let mut summary = format!("Undo removed {removed}.");
     if !report.missing.is_empty() {
         summary.push_str(&format!(" {} were already gone.", report.missing.len()));
     }
@@ -210,6 +270,10 @@ pub fn undo_outcome(report: &UndoReport, readme: Option<&Path>) -> UndoOutcome {
         lines,
         retry_possible,
     }
+}
+
+fn is_pdf(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext == "pdf")
 }
 
 /// "2 files and README.txt", or "2 files" with no README. Apply and Undo both say it this
@@ -360,6 +424,77 @@ requirements:
         assert!(!undone.retry_possible);
         assert!(files_in(&target).is_empty());
         assert_eq!(files_in(setup.docs.path()), vec!["p60.pdf", "passport.pdf"]);
+    }
+
+    #[test]
+    fn export_saves_one_pdf_and_undo_names_it() {
+        let setup = setup(ItemStatus::Problem);
+        let target = TempDir::new().unwrap();
+
+        let exported = export_saved_plan(&setup.db_path, setup.plan_id, &setup.pack, target.path());
+
+        assert!(!exported.failed, "{:?}", exported.lines);
+        assert_eq!(files_in(target.path()), vec!["test-pack.pdf"]);
+        assert!(
+            exported.lines[0].contains("/test-pack.pdf (2 pages, "),
+            "{:?}",
+            exported.lines
+        );
+        assert!(exported.lines[1].starts_with("1 items of the plan are not ok"));
+        assert_eq!(files_in(setup.docs.path()), vec!["p60.pdf", "passport.pdf"]);
+
+        let undone = undo_operation(&setup.db_path, exported.operation_id.unwrap()).unwrap();
+        assert_eq!(
+            undone.lines,
+            vec!["Undo removed test-pack.pdf.".to_string()]
+        );
+        assert!(files_in(target.path()).is_empty());
+    }
+
+    #[test]
+    fn export_of_a_changed_source_makes_no_pdf() {
+        let setup = setup(ItemStatus::Ok);
+        fs::write(setup.docs.path().join("p60.pdf"), b"changed").unwrap();
+        let target = TempDir::new().unwrap();
+
+        let exported = export_saved_plan(&setup.db_path, setup.plan_id, &setup.pack, target.path());
+
+        assert!(exported.failed);
+        assert_eq!(exported.operation_id, None);
+        assert!(exported.lines[0].contains("changed since it was checked"));
+        assert!(files_in(target.path()).is_empty());
+    }
+
+    #[test]
+    fn a_skipped_file_is_named_with_its_reason() {
+        let report = ExportReport {
+            operation_id: 1,
+            file: doc_packer_core::apply::CreatedFile {
+                path: PathBuf::from("/out/test-pack.pdf"),
+                source: None,
+                hash: String::new(),
+            },
+            pages: 1,
+            size: 3_440_000,
+            skipped: vec![doc_packer_core::apply::export::SkippedDocument {
+                source: PathBuf::from("/docs/statement.pdf"),
+                reason: ExportSkip::Locked,
+            }],
+        };
+        assert_eq!(
+            export_lines(&report, 0),
+            vec![
+                "Saved /out/test-pack.pdf (1 page, 3.4 MB). Undo (⌘Z) removes it.",
+                "statement.pdf is not in the PDF: it is locked with a password.",
+            ]
+        );
+    }
+
+    #[test]
+    fn sizes_read_like_finder() {
+        assert_eq!(size_text(1), "1 KB");
+        assert_eq!(size_text(840_000), "840 KB");
+        assert_eq!(size_text(12_345_678), "12.3 MB");
     }
 
     #[test]
