@@ -11,6 +11,30 @@ export interface CaseResult {
   cost_usd: number;
   /** Why each failed run failed, once per distinct reason. */
   failures: string[];
+  /** Wall time of each `docpack` run. Classify cases have none: the corpus is classified once. */
+  run_ms?: number[];
+}
+
+/** Model calls alike in step, model, fallback level and outcome, counted from the traces. */
+export interface CallSummary {
+  step: string;
+  model: string;
+  /** 0 primary, 1 retry, 2 secondary, 3 heuristic (spec §7). */
+  fallback_level: number;
+  /** `ok`, or why the call failed. */
+  error_kind: string;
+  calls: number;
+  median_ms: number;
+  max_ms: number;
+}
+
+/** One trace row, as far as the call summary needs it. */
+export interface CallRow {
+  step: string;
+  model: string;
+  fallback_level: number;
+  error_kind: string;
+  latency_ms: number;
 }
 
 export interface GoldenResult {
@@ -23,6 +47,8 @@ export interface GoldenResult {
   stopped: string | null;
   models: string[];
   prompt_versions: string[];
+  /** Files written before 2026-12-25 have no `calls` and no `run_ms`. */
+  calls?: CallSummary[];
   cases: CaseResult[];
 }
 
@@ -39,6 +65,28 @@ export function overallPassRate(cases: CaseResult[]): number {
   const ran = cases.filter((c) => c.runs > 0);
   if (ran.length === 0) return 0;
   return round(ran.reduce((sum, c) => sum + c.passed / c.runs, 0) / ran.length);
+}
+
+export function median(values: number[]): number {
+  if (values.length === 0) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  const middle = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 1 ? sorted[middle] : Math.round((sorted[middle - 1] + sorted[middle]) / 2);
+}
+
+/** Groups trace rows, so a results file shows which model answered, how often and how fast. */
+export function summarizeCalls(rows: CallRow[]): CallSummary[] {
+  const groups = new Map<string, CallRow[]>();
+  for (const row of rows) {
+    const key = [row.step, row.model, row.fallback_level, row.error_kind].join(" ");
+    groups.set(key, [...(groups.get(key) ?? []), row]);
+  }
+  return [...groups.keys()].sort().map((key) => {
+    const group = groups.get(key)!;
+    const { step, model, fallback_level, error_kind } = group[0];
+    const times = group.map((row) => row.latency_ms);
+    return { step, model, fallback_level, error_kind, calls: group.length, median_ms: median(times), max_ms: Math.max(...times) };
+  });
 }
 
 /** Whether another run may start: the spend so far is below the cap. */
@@ -60,6 +108,9 @@ export function formatTable(result: GoldenResult): string {
   lines.push(`cost $${result.spent_usd.toFixed(4)} (cap $${result.max_usd.toFixed(2)})`);
   lines.push(`models: ${result.models.join(", ") || "none"}`);
   lines.push(`prompts: ${result.prompt_versions.join(", ") || "none"}`);
+  for (const c of result.calls ?? []) {
+    lines.push(`calls: ${c.step} ${c.model} level ${c.fallback_level} ${c.error_kind}: ${c.calls}, median ${c.median_ms} ms, max ${c.max_ms} ms`);
+  }
   if (result.stopped !== null) lines.push(`stopped early: ${result.stopped}`);
   return lines.join("\n");
 }
