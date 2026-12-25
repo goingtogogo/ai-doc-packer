@@ -81,7 +81,7 @@ impl Workspace {
     }
 
     /// Like `index_busy`, but says nothing: the user did not ask for this run.
-    fn index_in_use(&self, cx: &Context<Self>) -> bool {
+    pub(super) fn index_in_use(&self, cx: &Context<Self>) -> bool {
         self.library.read(cx).is_busy() || self.panel.read(cx).is_busy()
     }
 
@@ -141,8 +141,8 @@ impl Workspace {
     }
 
     fn label_new_files(&mut self, files: HashSet<String>, cx: &mut Context<Self>) {
-        // Results are added to the status line, and these runs would pile up in it.
-        self.set_status("", cx);
+        self.library
+            .update(cx, |library, cx| library.clear_old_status(cx));
         let library = self.library.clone();
         self.classify_unlabelled(&library, FilesToLabel::Only(files), cx);
     }

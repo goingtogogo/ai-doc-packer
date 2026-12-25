@@ -1,13 +1,14 @@
 //! The user's own moves, renames, copies (ADR 0009) and hand-set types (#156) from the
 //! file list: run on a background thread through core, and put into words for the status.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context as _;
 use doc_packer_core::db::IndexDb;
 use doc_packer_core::file_actions::{
-    ActionKind, ActionReport, ActionUndoReport, SkipReason, UndoKeep, copy_dropped_files,
-    copy_files, move_files, rename_file, undo_action,
+    ActionError, ActionKind, ActionReport, ActionUndoReport, SkipReason, UndoKeep,
+    copy_dropped_files, copy_files, move_files, rename_file, undo_action,
 };
 use doc_packer_core::index::{file_name, hash_file};
 use doc_packer_core::types::DocType;
@@ -36,6 +37,53 @@ pub enum FileAction {
     SetType { file: PathBuf, doc_type: DocType },
 }
 
+impl FileAction {
+    /// What the footer says while files are copied; `None` for what takes no time.
+    pub fn copying_text(&self) -> Option<String> {
+        let (FileAction::Copy { files, target } | FileAction::CopyDropped { files, target }) = self
+        else {
+            return None;
+        };
+        let what = match files.as_slice() {
+            [one] => file_name(one),
+            many => count_text(many.len()),
+        };
+        Some(format!("Copying {what} to {}…", file_name(target)))
+    }
+}
+
+/// Drops from Finder that came while the index was in use, oldest first: they run after it.
+#[derive(Debug, Default)]
+pub struct WaitingDrops(VecDeque<FileAction>);
+
+impl WaitingDrops {
+    pub fn add(&mut self, action: FileAction) {
+        self.0.push_back(action);
+    }
+
+    /// The drop to run now, if any; none while the index is `busy`.
+    pub fn next(&mut self, busy: bool) -> Option<FileAction> {
+        if busy { None } else { self.0.pop_front() }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// "2 files waiting to be copied", for the footer.
+    pub fn text(&self) -> Option<String> {
+        let count: usize = self
+            .0
+            .iter()
+            .map(|action| match action {
+                FileAction::CopyDropped { files, .. } => files.len(),
+                _ => 0,
+            })
+            .sum();
+        (count > 0).then(|| format!("{} waiting to be copied", count_text(count)))
+    }
+}
+
 /// What an action did, for the status line and ⌘Z.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActionOutcome {
@@ -52,23 +100,53 @@ pub fn run_action(
     roots: &[PathBuf],
     action: &FileAction,
 ) -> anyhow::Result<ActionOutcome> {
-    let db = IndexDb::open(db_path)?;
+    let open = || IndexDb::open(db_path);
     let (verb, report) = match action {
-        FileAction::SetType { file, doc_type } => return set_type(&db, file, *doc_type),
-        FileAction::Move { files, target } => ("Moved", move_files(&db, roots, files, target)?),
-        FileAction::Copy { files, target } => ("Copied", copy_files(&db, roots, files, target)?),
+        FileAction::SetType { file, doc_type } => return set_type(&open()?, file, *doc_type),
+        FileAction::Move { files, target } => {
+            ("Moved", move_files(&open()?, roots, files, target)?)
+        }
+        FileAction::Copy { files, target } => {
+            ("Copied", copy_files(&open()?, roots, files, target)?)
+        }
         FileAction::CopyDropped { files, target } => {
-            let report = copy_dropped_files(&db, roots, files, target)?;
-            let mut outcome = outcome("Copied", &report);
-            // The originals may be outside the added folders, and ⌘Z must not forget those.
-            outcome.paths = report.done.into_iter().map(|done| done.to).collect();
-            return Ok(outcome);
+            return Ok(run_drop(db_path, roots, files, target));
         }
         FileAction::Rename { file, new_name } => {
-            ("Renamed", rename_file(&db, roots, file, new_name)?)
+            ("Renamed", rename_file(&open()?, roots, file, new_name)?)
         }
     };
     Ok(outcome(verb, &report))
+}
+
+/// Copies files dropped from Finder. A failure is a plain message, never the raw error.
+fn run_drop(db_path: &Path, roots: &[PathBuf], files: &[PathBuf], target: &Path) -> ActionOutcome {
+    let report = IndexDb::open(db_path)
+        .map_err(ActionError::from)
+        .and_then(|db| copy_dropped_files(&db, roots, files, target));
+    match report {
+        Ok(report) => {
+            let mut outcome = outcome("Copied", &report);
+            // The originals may be outside the added folders, and ⌘Z must not forget those.
+            outcome.paths = report.done.into_iter().map(|done| done.to).collect();
+            outcome
+        }
+        Err(err) => ActionOutcome {
+            operation_id: None,
+            paths: Vec::new(),
+            message: drop_error_text(&err, target),
+        },
+    }
+}
+
+fn drop_error_text(err: &ActionError, target: &Path) -> String {
+    match err {
+        ActionError::TargetOutside { .. } | ActionError::TargetNotFolder { .. } => format!(
+            "Not copied: the folder {} is gone or no longer added; drop the files on another folder",
+            file_name(target)
+        ),
+        _ => "Not copied: something went wrong in the app; drop the files again".into(),
+    }
 }
 
 /// Saves `doc_type` for `file`'s content, so every copy of it shows the new type. There is
@@ -175,6 +253,20 @@ fn skip_text(verb: &str, reason: &SkipReason) -> String {
     let verb = verb.to_lowercase();
     match reason {
         SkipReason::NotAFile => format!("not {verb}, only files can be {verb}"),
+        SkipReason::Link => format!("not {verb}, it is a link; use the original file instead"),
+        SkipReason::Missing => format!(
+            "not {verb}, it could not be found; check that its disk is connected, then try again"
+        ),
+        SkipReason::NoPermission => format!(
+            "not {verb}, the app is not allowed to read it; change its permissions in Finder \
+             (⌘I), then try again"
+        ),
+        SkipReason::FolderRefused => {
+            format!("not {verb}, files can't be saved in this folder; choose another folder")
+        }
+        SkipReason::DiskFull => {
+            format!("not {verb}, the disk is full; free some space, then try again")
+        }
         SkipReason::OutsideFolders => "not in a folder you added".into(),
         SkipReason::NotADocument => {
             format!("not {verb}, only PDFs and photos (PNG, JPG, HEIC) can be added")
@@ -186,7 +278,10 @@ fn skip_text(verb: &str, reason: &SkipReason) -> String {
             "this disk cannot move files without risking an overwrite; copy it instead (⌘C, ⌘V)"
                 .into()
         }
-        SkipReason::Failed(message) => message.clone(),
+        SkipReason::Failed(_) => format!(
+            "not {verb}, it could not be read or saved; check that it opens in Finder, \
+             then try again"
+        ),
     }
 }
 
@@ -424,6 +519,58 @@ mod tests {
         // Only the copy: a path outside the added folders would make ⌘Z forget the drop.
         assert_eq!(done.paths, vec![root.join("visa/lease.pdf")]);
         assert!(desktop.join("lease.pdf").exists());
+    }
+
+    #[test]
+    fn a_failed_drop_never_shows_the_raw_error_or_a_path() {
+        let raw = SkipReason::Failed("I/O error at /secret/a.pdf: (os error 5)".into());
+        let text = skip_text("Copied", &raw);
+        assert!(
+            !text.contains("/secret") && !text.contains("os error"),
+            "{text}"
+        );
+
+        // The folder was taken off the list while the drop waited.
+        let (dir, root, db) = setup();
+        let action = FileAction::CopyDropped {
+            files: vec![root.join("passport.pdf")],
+            target: root.join("visa"),
+        };
+        let done = run_action(&db, &[dir.path().join("other")], &action).unwrap();
+        assert_eq!(done.operation_id, None);
+        assert_eq!(
+            done.message,
+            "Not copied: the folder visa is gone or no longer added; drop the files on another folder"
+        );
+
+        // A database that can't be opened.
+        let roots = std::slice::from_ref(&root);
+        let done = run_action(&root, roots, &action).unwrap();
+        assert_eq!(
+            done.message,
+            "Not copied: something went wrong in the app; drop the files again"
+        );
+    }
+
+    #[test]
+    fn drops_wait_while_the_index_is_busy_and_then_run_in_order() {
+        let drop_of = |names: &[&str]| FileAction::CopyDropped {
+            files: names.iter().map(PathBuf::from).collect(),
+            target: "/docs/visa".into(),
+        };
+        let mut waiting = WaitingDrops::default();
+        assert_eq!(waiting.text(), None);
+        waiting.add(drop_of(&["/a.pdf"]));
+        waiting.add(drop_of(&["/b.pdf", "/c.pdf"]));
+
+        assert_eq!(waiting.next(true), None);
+        assert_eq!(waiting.text().unwrap(), "3 files waiting to be copied");
+        let first = waiting.next(false).unwrap();
+        assert_eq!(first.copying_text().unwrap(), "Copying a.pdf to visa…");
+        let second = waiting.next(false).unwrap();
+        assert_eq!(second.copying_text().unwrap(), "Copying 2 files to visa…");
+        assert_eq!(waiting.next(false), None);
+        assert!(waiting.is_empty());
     }
 
     #[test]

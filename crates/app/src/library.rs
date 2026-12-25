@@ -88,6 +88,10 @@ pub struct Library {
     status: String,
     /// The hover text when `status` is a short form, such as the Keychain's full error.
     status_detail: Option<String>,
+    /// The status says what a file action did, so the next labelling run must not clear it.
+    keep_status: bool,
+    /// What is being copied, while it is.
+    copying: Option<String>,
     /// Tags each list read, so a slow start-up read cannot replace a newer list.
     generation: ListGeneration,
     /// The user's moves, renames and copies this session, newest last, for ⌘Z.
@@ -134,6 +138,8 @@ impl Library {
             job: None,
             status,
             status_detail: None,
+            keep_status: false,
+            copying: None,
             generation: ListGeneration::default(),
             actions: Vec::new(),
             acting: false,
@@ -165,6 +171,10 @@ impl Library {
 
     pub fn status_detail(&self) -> Option<&str> {
         self.status_detail.as_deref()
+    }
+
+    pub fn copying(&self) -> Option<&str> {
+        self.copying.as_deref()
     }
 
     pub fn job(&self) -> Option<&IndexJob> {
@@ -221,6 +231,8 @@ impl Library {
             return;
         }
         self.acting = true;
+        self.copying = action.copying_text();
+        let is_drop = matches!(action, FileAction::CopyDropped { .. });
         let db = paths.db.clone();
         let roots = self.settings.folders.clone();
         let work = cx.background_spawn(async move { run_action(&db, &roots, &action) });
@@ -228,6 +240,7 @@ impl Library {
             let result = work.await;
             let _ = this.update(cx, |library, cx| {
                 library.acting = false;
+                library.copying = None;
                 match result {
                     Ok(outcome) => {
                         if let Some(operation_id) = outcome.operation_id {
@@ -236,9 +249,9 @@ impl Library {
                                 paths: outcome.paths,
                             });
                         }
-                        library.status = outcome.message;
+                        library.show_result(outcome.message, is_drop);
                     }
-                    Err(err) => library.status = format!("{err:#}"),
+                    Err(err) => library.replace_status(format!("{err:#}")),
                 }
                 // The index already has the new paths; show them.
                 library.load_rows(cx);
@@ -299,6 +312,27 @@ impl Library {
     fn replace_status(&mut self, text: String) {
         self.status = text;
         self.status_detail = None;
+        self.keep_status = false;
+    }
+
+    /// Several drops can run one after another, so each result goes before the last one.
+    fn show_result(&mut self, message: String, is_drop: bool) {
+        let text = if is_drop && !self.status.is_empty() {
+            format!("{message} · {}", self.status)
+        } else {
+            message
+        };
+        self.replace_status(text);
+        self.keep_status = true;
+    }
+
+    /// Labelling adds its result to the status, so old text goes first. What a file action
+    /// did, and which files it left out, stays for one run.
+    pub fn clear_old_status(&mut self, cx: &mut Context<Self>) {
+        if !std::mem::take(&mut self.keep_status) {
+            self.replace_status(String::new());
+        }
+        cx.notify();
     }
 
     /// Reads the list from the index database on a background thread, so start-up does
@@ -342,7 +376,6 @@ impl Library {
         });
         cx.spawn(async move |this, cx| {
             let answer = chosen.await;
-            let _ = this.update(cx, |library, _| library.choosing = false);
             match answer {
                 Ok(Ok(Some(chosen))) => {
                     let _ = this.update(cx, |library, cx| library.add_chosen(&chosen, cx));
@@ -354,6 +387,11 @@ impl Library {
                 // The user closed the dialog without choosing.
                 _ => {}
             }
+            // Last, so a drop that waited for the dialog also waits for the index run it started.
+            let _ = this.update(cx, |library, cx| {
+                library.choosing = false;
+                cx.notify();
+            });
         })
         .detach();
     }
@@ -738,6 +776,8 @@ mod tests {
             job: None,
             status: String::new(),
             status_detail: None,
+            keep_status: false,
+            copying: None,
             generation: ListGeneration::default(),
             actions: Vec::new(),
             acting: false,
@@ -747,6 +787,21 @@ mod tests {
             _ticker: Task::ready(()),
             _action: Task::ready(()),
         }
+    }
+
+    #[test]
+    fn a_result_stays_for_one_labelling_run_and_the_newest_drop_comes_first() {
+        let mut library = library(ready_settings());
+        library.show_result("Copied a".into(), true);
+        library.show_result("Copied b".into(), true);
+        assert_eq!(library.status, "Copied b · Copied a");
+        assert!(library.keep_status);
+
+        library.show_result("Moved c".into(), false);
+        assert_eq!(library.status, "Moved c");
+
+        library.replace_status("Settings saved.".into());
+        assert!(!library.keep_status);
     }
 
     fn ready_settings() -> Settings {

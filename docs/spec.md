@@ -409,7 +409,8 @@ direct image classify; small vs large model for classify).
 
 ## 11. Privacy and safety
 
-- Only folders the user adds are read. They are watched for changes only while the app is open.
+- Only folders the user adds are read, and files the user drags in from Finder. The folders
+  are watched for changes only while the app is open.
 - New files found this way are sent for labelling only if the user has accepted the first-run
   notice. For more than 20 at once, the app asks first.
 - Document content goes to the configured model provider; the app says so on first run and
@@ -424,7 +425,8 @@ direct image classify; small vs large model for classify).
 - Telemetry stays local and never includes content, names, paths or filenames.
 - API keys in Keychain, never in plain files or logs.
 - File operations: Apply and the agent copy only; the user may move, rename and paste in the
-  list, inside added folders (ADR 0009). No overwrite, operations log, hash-checked undo.
+  list and drag files in from Finder, only into added folders (ADR 0009). No overwrite,
+  operations log, hash-checked undo.
 - Repo contains synthetic data only.
 
 ## 12. Quality: tests and CI

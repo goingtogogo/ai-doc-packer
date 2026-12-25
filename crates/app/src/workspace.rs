@@ -16,6 +16,7 @@ use crate::library::{Library, LibraryEvent, NotReady};
 use crate::pipeline::Message;
 use crate::settings_view::{SettingsEvent, SettingsView};
 use crate::theme::Appearance;
+use crate::user_actions::{FileAction, WaitingDrops};
 use crate::watch;
 
 mod disk;
@@ -37,6 +38,7 @@ pub struct Workspace {
     /// When `main` started; taken once to report the time to the first frame.
     started: Option<Instant>,
     follower: Follower,
+    waiting_drops: WaitingDrops,
     /// Wakes the follower; the watcher holds a copy.
     changed: Sender<()>,
     /// `None` until the first one is up, and with no folders added.
@@ -74,10 +76,14 @@ impl Workspace {
                 if workspace.panel.read(cx).notice_waiting() {
                     workspace.close_settings(window, cx);
                 }
+                workspace.check_waiting_drops(window, cx);
                 cx.notify()
             }),
             cx.observe(&file_list, |_, _, cx| cx.notify()),
-            cx.observe(&panel, |_, _, cx| cx.notify()),
+            cx.observe_in(&panel, window, |workspace, _, window, cx| {
+                workspace.check_waiting_drops(window, cx);
+                cx.notify()
+            }),
             cx.observe_window_activation(window, |workspace, window, cx| {
                 if window.is_window_active() {
                     workspace.watch_folders(cx);
@@ -95,6 +101,7 @@ impl Workspace {
             settings_open: false,
             started: Some(started),
             follower: Follower::default(),
+            waiting_drops: WaitingDrops::default(),
             changed,
             watcher: None,
             _follow: Self::follow_disk(on_change, cx),
@@ -222,12 +229,36 @@ impl Workspace {
             FileListEvent::Act(action) => action,
             FileListEvent::AddToChat(files) => return self.add_to_chat(files, window, cx),
         };
+        if matches!(action, FileAction::CopyDropped { .. }) {
+            if !self.index_in_use(cx) {
+                self.set_status("", cx);
+            }
+            self.waiting_drops.add(action.clone());
+            return self.run_next_drop(cx);
+        }
         if self.index_busy(cx) {
             return;
         }
         let action = action.clone();
         self.library
             .update(cx, |library, cx| library.run_file_action(action, cx));
+    }
+
+    /// The library or the chat changed, so the index may be free for a waiting drop. Deferred:
+    /// a finished index run starts labelling first, and both write the index.
+    fn check_waiting_drops(&self, window: &Window, cx: &mut Context<Self>) {
+        if !self.waiting_drops.is_empty() {
+            cx.defer_in(window, |workspace, _, cx| workspace.run_next_drop(cx));
+        }
+    }
+
+    fn run_next_drop(&mut self, cx: &mut Context<Self>) {
+        let busy = self.index_in_use(cx);
+        if let Some(action) = self.waiting_drops.next(busy) {
+            self.library
+                .update(cx, |library, cx| library.run_file_action(action, cx));
+        }
+        cx.notify();
     }
 
     /// ⌘Z: undoes the newest of this session's last Apply and last move, rename or copy.

@@ -147,12 +147,8 @@ fn folders_and_links_are_not_moved() {
     )
     .unwrap();
     assert!(report.done.is_empty());
-    assert!(
-        report
-            .skipped
-            .iter()
-            .all(|skip| skip.reason == SkipReason::NotAFile)
-    );
+    assert_eq!(report.skipped[0].reason, SkipReason::NotAFile);
+    assert_eq!(report.skipped[1].reason, SkipReason::Link);
 }
 
 #[test]
@@ -537,15 +533,18 @@ fn a_drop_takes_only_documents_and_only_into_an_added_folder() {
     let folder = s.outside.join("scans.pdf");
     fs::create_dir(&folder).unwrap();
 
-    let report = copy_dropped_files(&s.db, &s.roots(), &[notes, link, folder], &s.root).unwrap();
+    let gone = s.outside.join("gone.pdf");
+    let files = [notes, link, folder, gone];
+    let report = copy_dropped_files(&s.db, &s.roots(), &files, &s.root).unwrap();
     assert!(report.done.is_empty());
     let reasons: Vec<&SkipReason> = report.skipped.iter().map(|skip| &skip.reason).collect();
     assert_eq!(
         reasons,
         [
             &SkipReason::NotADocument,
+            &SkipReason::Link,
             &SkipReason::NotAFile,
-            &SkipReason::NotAFile
+            &SkipReason::Missing
         ]
     );
     assert_eq!(names(&s.root), vec!["passport.pdf", "visa"]);
@@ -561,4 +560,39 @@ fn copy_and_paste_still_refuses_a_file_outside_the_added_folders() {
     let report = copy_files(&s.db, &s.roots(), &[letter], &s.root).unwrap();
     assert_eq!(report.skipped[0].reason, SkipReason::OutsideFolders);
     assert!(!s.path("letter.pdf").exists());
+}
+
+#[test]
+fn a_drop_that_cannot_be_read_or_saved_says_which_and_leaves_nothing_behind() {
+    use std::os::unix::fs::PermissionsExt;
+    let set_mode = |path: &Path, mode| {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let s = Setup::new();
+    let letter = outside_letter(&s);
+    let drop_into_visa = || {
+        let files = std::slice::from_ref(&letter);
+        let report = copy_dropped_files(&s.db, &s.roots(), files, &s.path("visa")).unwrap();
+        report.skipped[0].reason.clone()
+    };
+
+    set_mode(&letter, 0o000);
+    assert_eq!(drop_into_visa(), SkipReason::NoPermission);
+    set_mode(&letter, 0o644);
+
+    set_mode(&s.path("visa"), 0o555);
+    assert_eq!(drop_into_visa(), SkipReason::FolderRefused);
+    set_mode(&s.path("visa"), 0o755);
+
+    assert!(names(&s.path("visa")).is_empty());
+}
+
+#[test]
+fn a_full_disk_has_its_own_reason() {
+    let full = |path: &str| ApplyError::Io {
+        path: path.into(),
+        source: io::Error::from(io::ErrorKind::StorageFull),
+    };
+    assert_eq!(copy_reason(full("/a.pdf")), SkipReason::DiskFull);
+    assert_eq!(create_reason(full("/a.pdf")), SkipReason::DiskFull);
 }
