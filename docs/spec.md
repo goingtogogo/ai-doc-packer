@@ -140,8 +140,8 @@ Principles: minimal chrome, keyboard-first, instant. No branding work in MVP bey
   confidence dot, folder. Type-to-filter.
 - **Preview column** ([`specs/preview.md`](specs/preview.md)): closed at start. `Space` opens or
   closes it, double-click opens it on that file, `Esc` or × closes it. It shows the selected
-  PDF's first page or the image, with the file's name and type; the rest of its spec is still
-  to build. Pictures are drawn in the background and kept in memory only.
+  PDF's pages or the image, with the file's name and type, the page count, zoom, rotation and
+  page thumbnails; the rest of its spec is still to build. Pictures are drawn in the background and kept in memory only.
 - **Chat panel:** one conversation per app session (nothing kept after quit); streaming
   markdown; each tool call shown as a step; Plan card with per-item status and Apply / Undo;
   answers link to files.
@@ -152,7 +152,8 @@ Principles: minimal chrome, keyboard-first, instant. No branding work in MVP bey
   empty folder, an error).
 - **Keyboard:** `⌘K` focus agent input, `⌘O` add folder, `⌘↩` apply plan, `⌘Z` undo the last
   apply, move, rename or paste, `↑/↓` list nav, `/` filter,
-  `Space` preview, `⌘Y` Quick Look.
+  `Space` preview, `⌘Y` Quick Look. In the preview: `Page Up`/`Page Down`, `Home`/`End` scroll,
+  `⌘+`/`⌘−`/`⌘0` zoom, `⌘L`/`⌘R` rotate the view.
 - **Moving files (ADR 0009):** in the list, drag a file onto a folder to move it, `⌘C`/`⌘X`
   then `⌘V` to copy or move it, `Enter` to rename it (Enter saves, Esc cancels). Only inside
   added folders; a clash gets a suffix; the index follows the file.

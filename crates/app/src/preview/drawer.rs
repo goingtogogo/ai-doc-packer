@@ -1,30 +1,45 @@
-//! A thread that draws pages, one at a time. A new selection replaces whatever is waiting,
-//! so holding ↓ never builds a queue.
+//! A thread that opens files and draws pages, one at a time. A new list of jobs replaces
+//! whatever is waiting, so holding ↓ or scrolling fast never builds a queue.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
 
 use async_channel::{Receiver, Sender};
-use doc_packer_core::preview::{Pixels, PreviewError, PreviewFile};
+use doc_packer_core::preview::{PageSize, Pixels, PreviewError, PreviewFile};
 use gpui_kit::RenderImage;
 use image::{Frame, RgbaImage};
 
-use super::cache::PictureKey;
+use super::cache::{FileVersion, PictureKey};
 
-pub struct Done {
-    pub key: PictureKey,
-    pub result: Result<Arc<RenderImage>, PreviewError>,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Job {
+    /// Read the size of every page.
+    Open(Arc<FileVersion>),
+    Draw(PictureKey),
 }
 
-enum Request {
-    /// Forget what is waiting and draw this, if anything.
-    Only(Option<PictureKey>),
-    /// Draw this after what is waiting.
-    Also(PictureKey),
+impl Job {
+    pub fn file(&self) -> &Arc<FileVersion> {
+        match self {
+            Job::Open(file) => file,
+            Job::Draw(key) => &key.file,
+        }
+    }
+}
+
+pub enum Done {
+    Opened {
+        file: Arc<FileVersion>,
+        sizes: Result<Vec<PageSize>, PreviewError>,
+    },
+    Drawn {
+        key: PictureKey,
+        result: Result<Arc<RenderImage>, PreviewError>,
+    },
 }
 
 pub struct Drawer {
-    requests: Sender<Request>,
+    requests: Sender<Vec<Job>>,
 }
 
 impl Drawer {
@@ -35,49 +50,62 @@ impl Drawer {
         Drawer { requests }
     }
 
-    pub fn draw_only(&self, key: Option<PictureKey>) {
+    /// Forgets what is waiting and does these, in this order.
+    pub fn only(&self, jobs: Vec<Job>) {
         // Fails only if the thread is gone, and then there is nothing to tell it.
-        let _ = self.requests.try_send(Request::Only(key));
-    }
-
-    pub fn draw_also(&self, key: PictureKey) {
-        let _ = self.requests.try_send(Request::Also(key));
+        let _ = self.requests.try_send(jobs);
     }
 }
 
-fn run(incoming: &Receiver<Request>, done: &Sender<Done>) {
-    let mut waiting = VecDeque::new();
-    loop {
-        if waiting.is_empty() {
-            let Ok(request) = incoming.recv_blocking() else {
+/// A file kept open between its pages, or why it can't be.
+type OpenFile = (Arc<FileVersion>, Result<PreviewFile, PreviewError>);
+
+fn run(incoming: &Receiver<Vec<Job>>, done: &Sender<Done>) {
+    while let Ok(jobs) = incoming.recv_blocking() {
+        let mut waiting = VecDeque::from(newest(incoming).unwrap_or(jobs));
+        // Closed when the work runs out: the user may edit or delete the file.
+        let mut open = None;
+        while let Some(job) = waiting.pop_front() {
+            let result = work(&job, &mut open);
+            if let Some(jobs) = newest(incoming) {
+                waiting = jobs.into();
+                // Asked for again while it was being drawn.
+                waiting.retain(|next| *next != job);
+            }
+            if done.try_send(result).is_err() {
                 return;
-            };
-            take(request, &mut waiting);
-        }
-        // Read everything asked for meanwhile, so only the newest file is drawn.
-        while let Ok(request) = incoming.try_recv() {
-            take(request, &mut waiting);
-        }
-        let Some(key) = waiting.pop_front() else {
-            continue;
-        };
-        let result = draw(&key);
-        if done.try_send(Done { key, result }).is_err() {
-            return;
+            }
         }
     }
 }
 
-fn take(request: Request, waiting: &mut VecDeque<PictureKey>) {
-    match request {
-        Request::Only(key) => *waiting = key.into_iter().collect(),
-        Request::Also(key) => waiting.push_back(key),
-    }
+/// The last list asked for, if any came in.
+fn newest(incoming: &Receiver<Vec<Job>>) -> Option<Vec<Job>> {
+    std::iter::from_fn(|| incoming.try_recv().ok()).last()
 }
 
-fn draw(key: &PictureKey) -> Result<Arc<RenderImage>, PreviewError> {
-    let pixels = PreviewFile::open(&key.path)?.draw(key.page, key.width_px)?;
-    into_image(pixels).ok_or(PreviewError::CantShow)
+fn work(job: &Job, open: &mut Option<OpenFile>) -> Done {
+    let file = job.file();
+    if open.as_ref().is_none_or(|(have, _)| have != file) {
+        *open = Some((file.clone(), PreviewFile::open(&file.path)));
+    }
+    let opened = match open {
+        Some((_, Ok(opened))) => Ok(&*opened),
+        Some((_, Err(err))) => Err(*err),
+        None => Err(PreviewError::CantShow),
+    };
+    match job {
+        Job::Open(file) => Done::Opened {
+            file: file.clone(),
+            sizes: opened.map(PreviewFile::page_sizes),
+        },
+        Job::Draw(key) => Done::Drawn {
+            key: key.clone(),
+            result: opened
+                .and_then(|opened| opened.draw(key.page, key.width_px, key.turns))
+                .and_then(|pixels| into_image(pixels).ok_or(PreviewError::CantShow)),
+        },
+    }
 }
 
 /// `RgbaImage` is only the container: GPUI reads the bytes as blue, green, red, alpha.
@@ -90,23 +118,40 @@ fn into_image(pixels: Pixels) -> Option<Arc<RenderImage>> {
 mod tests {
     use super::*;
 
-    fn key(name: &str) -> PictureKey {
+    /// A file that is no real document, so every job on it fails at once.
+    fn job(name: &str) -> Job {
         let dir = tempfile::TempDir::new().unwrap();
         let path = dir.path().join(name);
         std::fs::write(&path, "x").unwrap();
-        PictureKey::first_page(&path, 10).unwrap()
+        Job::Draw(PictureKey {
+            page: 0,
+            width_px: 10,
+            turns: 0,
+            file: FileVersion::look_up(&path).unwrap(),
+        })
+    }
+
+    fn drawn(done: Done) -> Job {
+        match done {
+            Done::Drawn { key, .. } => Job::Draw(key),
+            Done::Opened { file, .. } => Job::Open(file),
+        }
     }
 
     #[test]
-    fn a_new_selection_replaces_what_is_waiting() {
-        let (a, b, c) = (key("a"), key("b"), key("c"));
-        let mut waiting = VecDeque::new();
-        take(Request::Only(Some(a)), &mut waiting);
-        take(Request::Only(Some(b.clone())), &mut waiting);
-        take(Request::Also(c.clone()), &mut waiting);
-        assert_eq!(waiting, [b, c]);
-        take(Request::Only(None), &mut waiting);
-        assert!(waiting.is_empty());
+    fn holding_the_arrow_key_draws_only_the_last_file() {
+        let (requests, incoming) = async_channel::unbounded();
+        let (done, results) = async_channel::unbounded();
+        let last = job("c.pdf");
+        for job in [job("a.pdf"), job("b.pdf"), last.clone()] {
+            requests.try_send(vec![job]).unwrap();
+        }
+        drop(requests);
+        run(&incoming, &done);
+        drop(done);
+
+        assert_eq!(drawn(results.recv_blocking().unwrap()), last);
+        assert!(results.recv_blocking().is_err());
     }
 
     #[test]
@@ -114,11 +159,13 @@ mod tests {
         let (done, results) = async_channel::unbounded();
         let drawer = Drawer::start(done);
         for name in ["a.pdf", "b.pdf"] {
-            let key = key(name);
-            drawer.draw_only(Some(key.clone()));
-            let done = results.recv_blocking().unwrap();
-            assert_eq!(done.key, key);
-            assert_eq!(done.result.err(), Some(PreviewError::CantShow));
+            let asked = job(name);
+            drawer.only(vec![asked.clone()]);
+            let Done::Drawn { key, result } = results.recv_blocking().unwrap() else {
+                panic!("asked for a page");
+            };
+            assert_eq!(Job::Draw(key), asked);
+            assert_eq!(result.err(), Some(PreviewError::CantShow));
         }
     }
 }

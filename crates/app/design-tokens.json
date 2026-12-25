@@ -31,6 +31,7 @@
     "chat_width": 350,
     "preview_width": 360,
     "preview_padding": 12,
+    "thumbnail_width": 64,
     "chat_padding_x": 16,
     "empty_chat_icon": 112,
     "panel_gap": 12,

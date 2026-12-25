@@ -96,6 +96,7 @@ pub struct Layout {
     /// The preview column between them, when open, and the space around its page.
     pub preview_width: f32,
     pub preview_padding: f32,
+    pub thumbnail_width: f32,
     /// Space at the chat's left and right.
     pub chat_padding_x: f32,
     /// The app icon in an empty chat.

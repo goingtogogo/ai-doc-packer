@@ -195,8 +195,10 @@ impl Workspace {
                 .add_new_files(new_files.clone(), Instant::now()),
             LibraryEvent::RowsChanged { .. } => {
                 let rows = library.read(cx).rows();
-                self.preview
-                    .update(cx, |preview, _| preview.keep_only(&rows));
+                self.preview.update(cx, |preview, cx| {
+                    preview.keep_only(&rows);
+                    preview.look_again(cx);
+                });
             }
         }
     }
@@ -253,8 +255,12 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The keyboard stays where it is: the user may be typing in the chat.
-    fn close_preview(&mut self, cx: &mut Context<Self>) {
+    /// The keyboard stays where it is, as the user may be typing in the chat; only the
+    /// preview's own goes back to the list.
+    fn close_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.preview.read(cx).has_focus(window) {
+            self.file_list.update(cx, |list, cx| list.focus(window, cx));
+        }
         self.preview.update(cx, |preview, cx| preview.close(cx));
         cx.notify();
     }
@@ -262,16 +268,20 @@ impl Workspace {
     /// Space.
     fn toggle_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.preview.read(cx).is_open() {
-            self.close_preview(cx);
+            self.close_preview(window, cx);
         } else {
             self.open_preview(window, cx);
         }
     }
 
-    /// Esc in the list. With the column closed the key goes on, so it still shuts Settings.
-    fn escape_preview(&mut self, cx: &mut Context<Self>) {
+    /// Esc in the list or the preview: shuts Quick Look, then the column. With both closed
+    /// the key goes on, so it still shuts Settings.
+    fn escape_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.file_list.update(cx, |list, _| list.close_quick_look()) {
+            return;
+        }
         if self.preview.read(cx).is_open() {
-            self.close_preview(cx);
+            self.close_preview(window, cx);
         } else {
             cx.propagate();
         }
@@ -286,7 +296,7 @@ impl Workspace {
     ) {
         match event {
             PreviewEvent::Close { by_keyboard } => {
-                self.close_preview(cx);
+                self.close_preview(window, cx);
                 // The × had the keyboard, and it is gone now.
                 if *by_keyboard {
                     self.file_list.update(cx, |list, cx| list.focus(window, cx));

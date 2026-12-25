@@ -208,12 +208,12 @@ impl FileList {
         cx.notify();
     }
 
-    fn select_next(&mut self, cx: &mut Context<Self>) {
+    pub fn select_next(&mut self, cx: &mut Context<Self>) {
         let next = select_next(self.selection.head(), self.lines.len());
         self.select(next, cx);
     }
 
-    fn select_prev(&mut self, cx: &mut Context<Self>) {
+    pub fn select_prev(&mut self, cx: &mut Context<Self>) {
         let prev = select_prev(self.selection.head(), self.lines.len());
         self.select(prev, cx);
     }
@@ -270,7 +270,7 @@ impl FileList {
     }
 
     /// ⌘Y and the menu: shows the file the keyboard is on in Quick Look.
-    fn quick_look_selected(&mut self) {
+    pub fn quick_look_selected(&mut self) {
         if let Some(row) = selected_row(&self.lines, &self.rows, self.selection.head()) {
             self.quick_look.open(&row.path);
         }
@@ -288,22 +288,21 @@ impl FileList {
         cx.emit(FileListEvent::OpenPreview);
     }
 
-    /// Esc: shuts Quick Look, or passes the key on to close the preview column or Settings.
-    fn close_quick_look(&mut self, cx: &mut Context<Self>) {
-        if self.quick_look.is_open() {
-            self.quick_look.close();
-        } else {
-            cx.propagate();
-        }
+    /// Shuts Quick Look; false if it was not open.
+    pub fn close_quick_look(&mut self) -> bool {
+        let was_open = self.quick_look.is_open();
+        self.quick_look.close();
+        was_open
     }
 
     /// What the preview column should show.
     pub fn picked(&self) -> Picked<'_> {
-        match selected_row(&self.lines, &self.rows, self.selection.head()) {
-            Some(row) => Picked::File(row),
-            None if self.selection.head().is_none() && self.search_typed => Picked::SearchTyped,
-            None => Picked::Nothing,
-        }
+        picked(
+            &self.lines,
+            &self.rows,
+            self.selection.head(),
+            self.search_typed,
+        )
     }
 
     pub fn row(&self, path: &Path) -> Option<&Row> {
@@ -377,6 +376,19 @@ fn selected_row<'a>(lines: &[Line], rows: &'a [Row], selected: Option<usize>) ->
     }
 }
 
+fn picked<'a>(
+    lines: &[Line],
+    rows: &'a [Row],
+    selected: Option<usize>,
+    search_typed: bool,
+) -> Picked<'a> {
+    match selected_row(lines, rows, selected) {
+        Some(row) => Picked::File(row),
+        None if selected.is_none() && search_typed => Picked::SearchTyped,
+        None => Picked::Nothing,
+    }
+}
+
 /// The nearest file below the selected line, then the nearest above; folders are skipped.
 fn files_beside(lines: &[Line], rows: &[Row], selected: Option<usize>) -> Vec<PathBuf> {
     let Some(ix) = selected else {
@@ -438,6 +450,19 @@ mod tests {
         assert_eq!(beside(Some(4)), [lease]);
         assert_eq!(beside(Some(0)), [passport]);
         assert!(beside(None).is_empty());
+    }
+
+    #[test]
+    fn typing_a_search_keeps_the_last_file_in_the_preview() {
+        let rows = [row("lease.pdf")];
+        let tree = Tree::build(&["/docs".into()], &rows, None);
+        let lines = open_lines(&tree); // docs/, lease
+        let picked = |selected, search_typed| picked(&lines, &rows, selected, search_typed);
+
+        assert!(matches!(picked(None, true), Picked::SearchTyped));
+        assert!(matches!(picked(None, false), Picked::Nothing));
+        assert!(matches!(picked(Some(0), true), Picked::Nothing));
+        assert!(matches!(picked(Some(1), true), Picked::File(row) if row.name == "lease.pdf"));
     }
 
     #[test]

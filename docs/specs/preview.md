@@ -1,7 +1,7 @@
 # Preview column: images and PDFs inside the app
 
 Issue #111. Status: **draft, with the owner's answers worked in** (section 12).
-Tickets 1 and 2 (section 11) are built. Numbers marked "spike" were measured; budgets are targets.
+Tickets 1 to 3 (section 11) are built. Numbers marked "spike" were measured; budgets are targets.
 
 ## 1. What we build
 
@@ -171,7 +171,9 @@ classification or the user's own pick, or "Not classified yet". An unsure type g
 - 100% means the page fits the column's width, up to 900 px when expanded. Range 50% to
   400%, in steps of 25%.
 - Buttons `−` and `+`, and a click on the percentage resets. Trackpad pinch works too.
-- The old bitmap is stretched at once, then swapped for a sharp one when it is ready.
+- The buttons and keys go to the next step of 25%; a pinch moves freely between them.
+- The old bitmap is stretched at once, then swapped for a sharp one when it is ready. During a
+  pinch it is only stretched; the sharp one is drawn once the fingers rest.
 - The middle of the view stays in place. A page wider than the column scrolls sideways.
 - A new file starts at 100% on page 1.
 - "3 / 12" is the page in the middle of the view. Images show no count.
@@ -253,6 +255,8 @@ on screen, including what it does with a locked PDF.
 - Form values stay in memory until a copy is saved.
 - **Known risk:** a harmful or broken PDF is read inside our app, so a bug in PDFKit could
   crash it. With `qlmanage` that happened in another process. We accept this for the speed.
+- **Known risk:** some damaged files don't look damaged. A PNG or JPG that was cut short draws
+  partly, and a PDF whose page contents can't be read draws white. macOS reports no error for them.
 
 ## 11. Where the code goes, and tickets
 

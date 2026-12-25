@@ -21,11 +21,13 @@ use crate::agent_panel::view::BUTTON_PADDING;
 use crate::assets::{BACKGROUND, GRAIN};
 use crate::file_list::FileList;
 use crate::keymap::{
-    AddFolder, ApplyPlan, ClosePreview, CloseSettings, FocusAgentInput, NewChat, ToggleFullScreen,
-    TogglePreview, ToggleSettings, UndoApply,
+    AddFolder, ApplyPlan, ClosePreview, CloseSettings, FocusAgentInput, NewChat, OpenInQuickLook,
+    PageDown, PageUp, RotateLeft, RotateRight, ScrollToBottom, ScrollToTop, SelectNext, SelectPrev,
+    ToggleFullScreen, TogglePreview, ToggleSettings, UndoApply, ZoomIn, ZoomOut, ZoomReset,
 };
 use crate::library::Library;
 use crate::meter::{cost_text, details_text};
+use crate::preview::{Scroll, Zoom};
 use crate::theme::{Appearance, color, tokens};
 use crate::workspace::{FileOp, Workspace};
 
@@ -61,7 +63,37 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|this, _: &TogglePreview, window, cx| this.toggle_preview(window, cx)),
             )
-            .on_action(cx.listener(|this, _: &ClosePreview, _, cx| this.escape_preview(cx)))
+            .on_action(
+                cx.listener(|this, _: &ClosePreview, window, cx| this.escape_preview(window, cx)),
+            )
+            // The list handles these itself; here they come from the preview.
+            .on_action(cx.listener(|this, _: &SelectNext, _, cx| {
+                this.file_list.update(cx, |list, cx| list.select_next(cx))
+            }))
+            .on_action(cx.listener(|this, _: &SelectPrev, _, cx| {
+                this.file_list.update(cx, |list, cx| list.select_prev(cx))
+            }))
+            .on_action(cx.listener(|this, _: &OpenInQuickLook, _, cx| {
+                this.file_list
+                    .update(cx, |list, _| list.quick_look_selected())
+            }))
+            .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom_preview(Zoom::In, cx)))
+            .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.zoom_preview(Zoom::Out, cx)))
+            .on_action(cx.listener(|this, _: &ZoomReset, _, cx| this.zoom_preview(Zoom::Reset, cx)))
+            .on_action(cx.listener(|this, _: &RotateLeft, _, cx| this.rotate_preview(false, cx)))
+            .on_action(cx.listener(|this, _: &RotateRight, _, cx| this.rotate_preview(true, cx)))
+            .on_action(
+                cx.listener(|this, _: &PageUp, _, cx| this.scroll_preview(Scroll::PageUp, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &PageDown, _, cx| this.scroll_preview(Scroll::PageDown, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ScrollToTop, _, cx| this.scroll_preview(Scroll::Top, cx)),
+            )
+            .on_action(cx.listener(|this, _: &ScrollToBottom, _, cx| {
+                this.scroll_preview(Scroll::Bottom, cx)
+            }))
             .on_action(|_: &ToggleFullScreen, window, _| window.toggle_fullscreen())
             .on_action(
                 cx.listener(|this, _: &ToggleSettings, window, cx| {
@@ -131,6 +163,21 @@ impl Render for Workspace {
 }
 
 impl Workspace {
+    fn zoom_preview(&mut self, zoom: Zoom, cx: &mut Context<Self>) {
+        self.preview
+            .update(cx, |preview, cx| preview.zoom(zoom, cx));
+    }
+
+    fn rotate_preview(&mut self, right: bool, cx: &mut Context<Self>) {
+        self.preview
+            .update(cx, |preview, cx| preview.rotate(right, cx));
+    }
+
+    fn scroll_preview(&mut self, scroll: Scroll, cx: &mut Context<Self>) {
+        self.preview
+            .update(cx, |preview, cx| preview.scroll(scroll, cx));
+    }
+
     /// One row with the window's traffic lights: where you are, search, then the packs.
     fn render_top_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let file_list = self.file_list.read(cx);
