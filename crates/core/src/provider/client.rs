@@ -40,6 +40,13 @@ const IMAGE_TOKENS_GUESS: u32 = 300;
 /// it to hold every call until the user has seen the first-run notice (spec §11).
 pub type BeforeSend = Arc<dyn Fn() -> bool + Send + Sync>;
 
+/// `true` once the user has pressed Stop. Asked before a call is sent and while its reply
+/// is awaited, so a stalled call ends too.
+pub type StopCheck = Arc<dyn Fn() -> bool + Send + Sync>;
+
+/// How often a call waiting for its reply asks the `StopCheck`.
+const STOP_POLL: Duration = Duration::from_millis(100);
+
 /// Told about every reply that arrived, for the app's status bar.
 pub type AfterReply = Arc<dyn Fn(&ChatRequest, &ChatResponse) + Send + Sync>;
 
@@ -57,6 +64,7 @@ pub struct Provider {
     key: String,
     transport: Transport,
     before_send: Option<BeforeSend>,
+    stop_check: Option<StopCheck>,
     after_reply: Option<AfterReply>,
     error_probe: Option<ErrorProbe>,
 }
@@ -83,6 +91,7 @@ impl Provider {
             key: key.secret().to_string(),
             transport: Transport::Live,
             before_send: None,
+            stop_check: None,
             after_reply: None,
             error_probe: None,
         }
@@ -113,6 +122,7 @@ impl Provider {
             key: String::new(),
             transport,
             before_send: None,
+            stop_check: None,
             after_reply: None,
             error_probe: None,
         }
@@ -165,6 +175,16 @@ impl Provider {
         self
     }
 
+    /// The same provider, ending `chat` calls as cancelled once `check` says Stop was pressed.
+    pub fn with_stop_check(mut self, check: StopCheck) -> Provider {
+        self.stop_check = Some(check);
+        self
+    }
+
+    fn is_stopped(&self) -> bool {
+        self.stop_check.as_ref().is_some_and(|check| check())
+    }
+
     /// The same provider, telling `hook` about each reply.
     pub fn with_after_reply(mut self, hook: AfterReply) -> Provider {
         self.after_reply = Some(hook);
@@ -189,9 +209,8 @@ impl Provider {
         request: &ChatRequest,
         on_token: &mut dyn FnMut(&str) -> ControlFlow<()>,
     ) -> Result<ChatResponse, ProviderError> {
-        if let Some(before_send) = &self.before_send
-            && !before_send()
-        {
+        // Stop is asked second: it may be pressed while `may_send` waits for the user.
+        if !self.may_send() || self.is_stopped() {
             return Err(ProviderError::Cancelled {
                 usage: Usage::default(),
                 latency_ms: 0,
@@ -239,8 +258,7 @@ impl Provider {
 
         runtime.block_on(async {
             // The timeout covers the whole stream, not just the wait for the first byte.
-            let probe = self.error_probe.as_ref();
-            let reading = read_stream(&model, rig_request, request, on_token, started, probe);
+            let reading = read_stream(self, &model, rig_request, request, on_token, started);
             match tokio::time::timeout(timeout, reading).await {
                 Ok(result) => result,
                 Err(_elapsed) => Err(ProviderError::Timeout),
@@ -254,15 +272,15 @@ pub(crate) type RigChatModel = rig_core::Model<rig_core::providers::openai::wire
 
 /// Reads the reply's events to the end, passing text to `on_token` as it arrives.
 async fn read_stream(
+    provider: &Provider,
     model: &RigChatModel,
     rig_request: CompletionRequest,
     request: &ChatRequest,
     on_token: &mut dyn FnMut(&str) -> ControlFlow<()>,
     started: Instant,
-    probe: Option<&ErrorProbe>,
 ) -> Result<ChatResponse, ProviderError> {
     let map_error = |error: rig_core::ProviderError| {
-        if let Some(probe) = probe {
+        if let Some(probe) = &provider.error_probe {
             probe(&error_detail(&error));
         }
         map_error(error)
@@ -270,7 +288,22 @@ async fn read_stream(
     let mut stream = model.stream(rig_request).map_err(map_error)?;
     let mut text = String::new();
     let mut ttft_ms = None;
-    while let Some(item) = stream.next().await {
+    // Returning this drops the stream, and the runtime with it closes the connection.
+    let cancelled = |text: &str| {
+        Err(ProviderError::Cancelled {
+            usage: estimate_usage(request, text, &[]),
+            latency_ms: elapsed_ms(started),
+        })
+    };
+    loop {
+        if provider.is_stopped() {
+            return cancelled(&text);
+        }
+        // Waits in short steps, so Stop is noticed while the server sends nothing.
+        let Ok(next) = tokio::time::timeout(STOP_POLL, stream.next()).await else {
+            continue;
+        };
+        let Some(item) = next else { break };
         let piece = match item.map_err(map_error)? {
             Item::Event(StreamEvent::Text { text, .. }) => text,
             // A tool call has no text, but the stop button must still work while it streams.
@@ -286,11 +319,7 @@ async fn read_stream(
         }
         text.push_str(&piece);
         if on_token(&piece).is_break() {
-            // Returning drops the stream, and the runtime with it closes the connection.
-            return Err(ProviderError::Cancelled {
-                usage: estimate_usage(request, &text, &[]),
-                latency_ms: elapsed_ms(started),
-            });
+            return cancelled(&text);
         }
     }
     let reply = stream.finish().await.map_err(map_error)?;
