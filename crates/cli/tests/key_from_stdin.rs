@@ -107,6 +107,33 @@ fn ask_sends_the_key_from_stdin_to_the_provider_and_nowhere_else() {
 }
 
 #[test]
+fn pack_sends_the_key_from_stdin_to_the_provider_and_nowhere_else() {
+    let (base_url, received) = echoing_server();
+    let setup = Setup::new(true);
+    let packs = repo_packs();
+    let args = [
+        "pack",
+        "uk-visa",
+        "--as-of",
+        "2026-12-10",
+        "--owner",
+        "P",
+        "--packs-dir",
+        packs.to_str().unwrap(),
+    ];
+    let output = run_live(&setup, &base_url, &args, MADE_UP_KEY);
+
+    assert_key_only_reached_the_server(&setup, &output, &received);
+    // The rules still pick the files, so the run succeeds with a result.
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let out: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(out["planned_by"], "rules");
+    // `http_4xx`: docpack read the reply that quotes the key, not a broken connection.
+    let warning = out["warnings"][0]["message"].as_str().unwrap();
+    assert!(warning.contains("(http_4xx)"), "{warning}");
+}
+
+#[test]
 fn classify_sends_the_key_from_stdin_to_the_provider_and_nowhere_else() {
     let (base_url, received) = echoing_server();
     // One file: each refused call may be retried after a wait.
