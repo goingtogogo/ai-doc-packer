@@ -376,6 +376,45 @@ fn a_failed_question_is_an_error_with_no_fallback() {
     assert!(err.starts_with("the agent model call failed"), "{err}");
 }
 
+/// A 404 as Nebius sends it for a removed model.
+fn model_gone() -> MockStep {
+    MockStep::Http {
+        status: 404,
+        message: "server text quoting the request".into(),
+    }
+}
+
+#[test]
+fn a_question_to_a_removed_model_names_the_model() {
+    let mut setup = classified_setup();
+    setup.input.request = Request::Question("Do I have a P60?".into());
+    let model = setup.input.classify.config.plan.model.clone();
+    let mock = MockProvider::new(vec![model_gone()]);
+
+    let (result, _) = run(&setup.input, &Provider::mock(&mock));
+
+    assert_eq!(
+        format!("{:#}", result.unwrap_err()),
+        format!("The model {model} isn't available at the provider. Pick another in Settings.")
+    );
+}
+
+#[test]
+fn a_pack_with_a_removed_model_says_so_on_the_card() {
+    let setup = classified_setup();
+    let mock = MockProvider::new(vec![model_gone()]);
+
+    let (result, _) = run(&setup.input, &Provider::mock(&mock));
+
+    let warning = reply(result).card.unwrap().warning.unwrap();
+    assert!(
+        warning.contains("picked by the rules only. Reason: The model "),
+        "{warning}"
+    );
+    assert!(warning.ends_with("Pick another in Settings."), "{warning}");
+    assert!(!warning.contains("server text"), "{warning}");
+}
+
 #[test]
 fn an_undo_the_agent_proposes_is_handed_back_not_done() {
     let mut setup = setup();
@@ -465,6 +504,32 @@ fn a_refused_image_file_is_counted_not_failed() {
     assert!(mock.requests().is_empty());
     let text = shown(&events);
     assert!(text.contains("1 images not sent"), "{text}");
+}
+
+#[test]
+fn an_image_the_provider_refuses_puts_the_reason_first() {
+    let mut setup = setup();
+    let images = TempDir::new().unwrap();
+    fs::copy(
+        corpus().join("passport-photo.jpg"),
+        images.path().join("photo.jpg"),
+    )
+    .unwrap();
+    setup.input.folders = vec![fs::canonicalize(images.path()).unwrap()];
+    let mock = MockProvider::new(vec![MockStep::Http {
+        status: 401,
+        message: "server text quoting the request".into(),
+    }]);
+
+    let (_, events) = run(&setup.input, &Provider::mock(&mock));
+
+    // The footer shows only the first sentence of this note.
+    let text = shown(&events);
+    assert!(
+        text.contains("The provider rejected the API key. Classified 0 of 1"),
+        "{text}"
+    );
+    assert!(!text.contains("server text"), "{text}");
 }
 
 #[test]

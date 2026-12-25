@@ -248,7 +248,7 @@ fn run_agent(
             | AgentError::NoPlan
             | AgentError::Loop(_)),
         ) => Ok(Err(format!(
-            "the agent gave no plan ({error}), so the files were picked by the rules only"
+            "the agent gave no plan, so the files were picked by the rules only. Reason: {error}"
         ))),
     }
 }

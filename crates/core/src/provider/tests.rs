@@ -66,6 +66,26 @@ fn error_kind_labels_failed_calls() {
 }
 
 #[test]
+fn only_a_4xx_has_a_refusal_text() {
+    let http = |status| ProviderError::Http {
+        status,
+        message: "server text".into(),
+    };
+    let text = |status| http(status).refusal_text("example/model");
+    assert_eq!(
+        text(404).unwrap(),
+        "The model example/model isn't available at the provider. Pick another in Settings."
+    );
+    assert_eq!(
+        text(400).unwrap(),
+        "The provider refused the request (400)."
+    );
+    assert_eq!(text(302), None);
+    assert_eq!(text(500), None);
+    assert_eq!(ProviderError::Timeout.refusal_text("example/model"), None);
+}
+
+#[test]
 fn error_kind_labels_replies() {
     assert_eq!(
         error_kind(&reply(r#"{"a":1}"#, FinishReason::Stop), true),

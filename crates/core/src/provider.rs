@@ -272,6 +272,25 @@ pub enum ProviderError {
     ReplayMiss { cassette: String, reason: String },
 }
 
+impl ProviderError {
+    /// Plain words for a 4xx answer to a call to `model`, safe to show: never the server's
+    /// text, which may quote the request. `None` for any other error.
+    pub fn refusal_text(&self, model: &str) -> Option<String> {
+        let ProviderError::Http { status, .. } = self else {
+            return None;
+        };
+        match status {
+            401 | 403 => Some("The provider rejected the API key.".to_string()),
+            404 => Some(format!(
+                "The model {model} isn't available at the provider. Pick another in Settings."
+            )),
+            429 => Some("Too many requests. Try again in a minute.".to_string()),
+            400..=499 => Some(format!("The provider refused the request ({status}).")),
+            _ => None,
+        }
+    }
+}
+
 /// The `error_kind` value of a trace record (spec §9). `Ok` is included so every call
 /// gets exactly one label.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

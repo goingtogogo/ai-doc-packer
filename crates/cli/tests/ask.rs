@@ -73,6 +73,19 @@ fn ask_fails_when_the_model_call_fails() {
 }
 
 #[test]
+fn ask_says_when_the_model_is_not_available() {
+    let setup = Setup::new(true);
+    let output = setup.ask(
+        "Is my passport valid?",
+        json!([{ "kind": "http", "status": 404, "message": "secret request text" }]),
+    );
+    assert_eq!(output.status.code(), Some(1));
+    let err = stderr(&output);
+    assert!(err.contains("isn't available at the provider"), "{err}");
+    assert!(!err.contains("secret request text"), "{err}");
+}
+
+#[test]
 fn a_custom_pack_proposal_for_other_types_falls_back_to_the_rules() {
     let setup = Setup::new(true);
     // Asked for passport and evisa; the model proposes a passport-only pack.

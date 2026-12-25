@@ -280,7 +280,7 @@ fn pack_or_fallback(
             | AgentError::NoPlan
             | AgentError::Loop(_)),
         ) => Ok(PackOutcome::RulesOnly(format!(
-            "The agent gave no plan ({error}), so the files were picked by the rules only."
+            "The agent gave no plan, so the files were picked by the rules only. Reason: {error}"
         ))),
     }
 }

@@ -117,6 +117,8 @@ pub struct ClassifyReport {
     failed: Vec<String>,
     /// Images the user chose not to send.
     images_skipped: usize,
+    /// Why the provider refused an image (a wrong key, a removed model), in plain words.
+    refusal: Option<String>,
     pub stopped: bool,
 }
 
@@ -126,7 +128,15 @@ impl ClassifyReport {
         if total == 0 {
             return None;
         }
-        let mut text = format!("Classified {} of {total} new documents.", self.classified);
+        let mut text = String::new();
+        // First, as the footer shows only the first sentence.
+        if let Some(refusal) = &self.refusal {
+            text.push_str(&format!("{refusal} "));
+        }
+        text.push_str(&format!(
+            "Classified {} of {total} new documents.",
+            self.classified
+        ));
         if self.fallback > 0 {
             text.push_str(&format!(
                 " {} answered by a fallback (retry, second model or keyword rules).",
@@ -214,6 +224,11 @@ pub fn classify_files(
             }
             // `ExtractError` messages never hold a path or document text.
             Err(err) => {
+                if let ExtractError::Provider(cause) = &err
+                    && let Some(refusal) = cause.refusal_text(&setup.config.vision.model)
+                {
+                    report.refusal = Some(refusal);
+                }
                 report.failed.push(err.to_string());
                 continue;
             }
@@ -278,6 +293,7 @@ mod tests {
                 "the PDF could not be read".into(),
             ],
             images_skipped: 0,
+            refusal: None,
             stopped: false,
         };
         assert_eq!(report.summary(0), None);

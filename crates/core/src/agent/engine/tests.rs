@@ -320,6 +320,36 @@ fn a_provider_error_ends_the_run_with_no_retry() {
 }
 
 #[test]
+fn a_refused_call_says_why_in_plain_words() {
+    let model = RoleConfig::default_for(ModelRole::Plan).model;
+    let not_found =
+        format!("The model {model} isn't available at the provider. Pick another in Settings.");
+    let cases = [
+        (401, "The provider rejected the API key."),
+        (403, "The provider rejected the API key."),
+        (404, not_found.as_str()),
+        (429, "Too many requests. Try again in a minute."),
+        (422, "The provider refused the request (422)."),
+    ];
+    for (status, text) in cases {
+        let setup = Setup::new();
+        let mock = MockProvider::new(vec![MockStep::Http {
+            status,
+            message: "server text quoting the request".into(),
+        }]);
+
+        let err = setup.run(&mock).unwrap_err();
+
+        assert_eq!(err.to_string(), text);
+        // The trace keeps its own label and the exact status.
+        let traces = setup.traces();
+        assert_eq!(traces.len(), 1);
+        assert_eq!(traces[0].error_kind, ErrorKind::Http4xx);
+        assert_eq!(traces[0].http_status, Some(status));
+    }
+}
+
+#[test]
 fn a_cut_off_reply_ends_the_run() {
     let setup = Setup::new();
     let MockStep::Reply(mut response) = turn("Half an ans", Vec::new()) else {

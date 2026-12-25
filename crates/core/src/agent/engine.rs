@@ -39,9 +39,10 @@ pub enum AgentError {
     /// A `--replay` run had no cassette for an agent turn: the cassettes are stale.
     #[error("replay has no cassette for an agent call")]
     ReplayMiss(#[source] ProviderError),
-    #[error("the agent model call failed ({kind})")]
+    #[error("{}", failed_call_text(.kind, .model, .source))]
     Provider {
         kind: ErrorKind,
+        model: String,
         #[source]
         source: ProviderError,
     },
@@ -211,7 +212,7 @@ impl Engine<'_> {
         };
         let model = match self.provider.rig_model(&self.role.model, tag) {
             Ok(model) => model,
-            Err(source) => return failed_call(source),
+            Err(source) => return failed_call(source, &self.role.model),
         };
         let mut builder = AgentBuilder::new(model)
             .preamble(self.prompt)
@@ -236,7 +237,7 @@ impl Engine<'_> {
 
         loop {
             let item = match tokio::time::timeout(idle, stream.next()).await {
-                Err(_elapsed) => return failed_call(ProviderError::Timeout),
+                Err(_elapsed) => return failed_call(ProviderError::Timeout, &self.role.model),
                 Ok(None) => return Ended::Failed(AgentError::Loop("no final answer")),
                 Ok(Some(item)) => item,
             };
@@ -269,7 +270,7 @@ impl Engine<'_> {
                     _ => continue,
                 },
                 Ok(_) => continue,
-                Err(error) => return Ended::Failed(run_error(error)),
+                Err(error) => return Ended::Failed(run_error(error, &self.role.model)),
             };
             if let Some(turn) = lock(turns).last_mut()
                 && turn.ttft_ms.is_none()
@@ -334,28 +335,39 @@ enum Ended {
     Failed(AgentError),
 }
 
-fn failed_call(source: ProviderError) -> Ended {
-    Ended::Failed(provider_error(source))
+/// Plain words when the provider refused the call, else the trace label.
+fn failed_call_text(kind: &ErrorKind, model: &str, source: &ProviderError) -> String {
+    source
+        .refusal_text(model)
+        .unwrap_or_else(|| format!("the agent model call failed ({kind})"))
 }
 
-fn provider_error(source: ProviderError) -> AgentError {
+fn failed_call(source: ProviderError, model: &str) -> Ended {
+    Ended::Failed(provider_error(source, model))
+}
+
+fn provider_error(source: ProviderError, model: &str) -> AgentError {
     match source {
         ProviderError::Cancelled { .. } => AgentError::Cancelled,
         error @ ProviderError::ReplayMiss { .. } => AgentError::ReplayMiss(error),
         source => {
             let kind = crate::provider::error_kind(&Err(source.clone()), false);
-            AgentError::Provider { kind, source }
+            AgentError::Provider {
+                kind,
+                model: model.to_string(),
+                source,
+            }
         }
     }
 }
 
 /// rig's error for the run, as ours.
-fn run_error(error: PromptError) -> AgentError {
+fn run_error(error: PromptError, model: &str) -> AgentError {
     match error {
         PromptError::MaxTurns { .. } => AgentError::TurnLimit,
         PromptError::Cancelled { .. } => AgentError::Cancelled,
-        PromptError::Provider(error) => provider_error(map_error(error)),
-        PromptError::Report(report) => provider_error(error_from_report(&report)),
+        PromptError::Provider(error) => provider_error(map_error(error), model),
+        PromptError::Report(report) => provider_error(error_from_report(&report), model),
         _ => AgentError::Loop("rig error"),
     }
 }
