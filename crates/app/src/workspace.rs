@@ -1,4 +1,4 @@
-//! The window's root view: the file list on the left, the chat (or Settings) on the right.
+//! The window's root view: the file list, the preview column when open, the chat (or Settings).
 //! The index and the agent write one database, so the checks spanning both live here.
 
 use std::path::{Path, PathBuf};
@@ -14,6 +14,7 @@ use crate::follow::Follower;
 use crate::indexer::FilesToLabel;
 use crate::library::{Library, LibraryEvent, NotReady};
 use crate::pipeline::Message;
+use crate::preview::{Preview, PreviewEvent};
 use crate::settings_view::{SettingsEvent, SettingsView};
 use crate::theme::Appearance;
 use crate::user_actions::{FileAction, WaitingDrops};
@@ -32,6 +33,7 @@ enum FileOp {
 pub struct Workspace {
     library: Entity<Library>,
     file_list: Entity<FileList>,
+    preview: Entity<Preview>,
     panel: Entity<AgentPanel>,
     settings: Entity<SettingsView>,
     settings_open: bool,
@@ -59,6 +61,7 @@ impl Workspace {
             .with_saved(saved.background_colour, saved.background_grain);
         cx.set_global(appearance);
         let file_list = cx.new(|cx| FileList::new(library.clone(), window, cx));
+        let preview = cx.new(Preview::new);
         let panel = cx.new(|cx| AgentPanel::new(window, cx));
         let settings = cx.new(|cx| SettingsView::new(library.clone(), window, cx));
         let subscriptions = vec![
@@ -66,6 +69,7 @@ impl Workspace {
             cx.subscribe(&library, Self::on_library_event),
             cx.subscribe_in(&file_list, window, Self::on_file_list_event),
             cx.subscribe_in(&settings, window, Self::on_settings_event),
+            cx.subscribe_in(&preview, window, Self::on_preview_event),
             // The status lines show the library, the list's counts and the panel's meter.
             cx.observe_in(&library, window, |workspace, _, window, cx| {
                 // A folder's classify run may be waiting for the panel's first-run notice,
@@ -79,7 +83,12 @@ impl Workspace {
                 workspace.check_waiting_drops(window, cx);
                 cx.notify()
             }),
-            cx.observe(&file_list, |_, _, cx| cx.notify()),
+            cx.observe_in(&file_list, window, |workspace, list, window, cx| {
+                workspace.preview.update(cx, |preview, cx| {
+                    preview.follow(&list, window.scale_factor(), cx)
+                });
+                cx.notify()
+            }),
             cx.observe_in(&panel, window, |workspace, _, window, cx| {
                 workspace.check_waiting_drops(window, cx);
                 cx.notify()
@@ -96,6 +105,7 @@ impl Workspace {
         let mut workspace = Self {
             library,
             file_list,
+            preview,
             panel,
             settings,
             settings_open: false,
@@ -190,7 +200,11 @@ impl Workspace {
             LibraryEvent::Synced { new_files } => self
                 .follower
                 .add_new_files(new_files.clone(), Instant::now()),
-            LibraryEvent::RowsChanged { .. } => {}
+            LibraryEvent::RowsChanged { .. } => {
+                let rows = library.read(cx).rows();
+                self.preview
+                    .update(cx, |preview, _| preview.keep_only(&rows));
+            }
         }
     }
 
@@ -228,6 +242,7 @@ impl Workspace {
         let action = match event {
             FileListEvent::Act(action) => action,
             FileListEvent::AddToChat(files) => return self.add_to_chat(files, window, cx),
+            FileListEvent::OpenPreview => return self.open_preview(window, cx),
         };
         if matches!(action, FileAction::CopyDropped { .. }) {
             if !self.index_in_use(cx) {
@@ -259,6 +274,59 @@ impl Workspace {
                 .update(cx, |library, cx| library.run_file_action(action, cx));
         }
         cx.notify();
+    }
+
+    fn open_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let list = self.file_list.clone();
+        self.preview.update(cx, |preview, cx| {
+            preview.open(&list, window.scale_factor(), cx)
+        });
+        cx.notify();
+    }
+
+    /// The keyboard stays where it is: the user may be typing in the chat.
+    fn close_preview(&mut self, cx: &mut Context<Self>) {
+        self.preview.update(cx, |preview, cx| preview.close(cx));
+        cx.notify();
+    }
+
+    /// Space.
+    fn toggle_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.preview.read(cx).is_open() {
+            self.close_preview(cx);
+        } else {
+            self.open_preview(window, cx);
+        }
+    }
+
+    /// Esc in the list. With the column closed the key goes on, so it still shuts Settings.
+    fn escape_preview(&mut self, cx: &mut Context<Self>) {
+        if self.preview.read(cx).is_open() {
+            self.close_preview(cx);
+        } else {
+            cx.propagate();
+        }
+    }
+
+    fn on_preview_event(
+        &mut self,
+        _: &Entity<Preview>,
+        event: &PreviewEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            PreviewEvent::Close { by_keyboard } => {
+                self.close_preview(cx);
+                // The × had the keyboard, and it is gone now.
+                if *by_keyboard {
+                    self.file_list.update(cx, |list, cx| list.focus(window, cx));
+                }
+            }
+            PreviewEvent::OpenInQuickLook(path) => self
+                .file_list
+                .update(cx, |list, _| list.open_quick_look(path)),
+        }
     }
 
     /// ⌘Z: undoes the newest of this session's last Apply and last move, rename or copy.

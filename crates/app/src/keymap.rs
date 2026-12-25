@@ -20,9 +20,9 @@ gpui_kit::actions!(
         OpenFolder,
         CloseFolder,
         FocusFilter,
-        Preview,
-        ShowPreview,
+        TogglePreview,
         ClosePreview,
+        OpenInQuickLook,
         CopyFiles,
         CutFiles,
         PasteFiles,
@@ -58,7 +58,9 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("right", OpenFolder, Some(LIST_CONTEXT)),
         KeyBinding::new("left", CloseFolder, Some(LIST_CONTEXT)),
         KeyBinding::new("/", FocusFilter, Some(LIST_CONTEXT)),
-        KeyBinding::new("space", Preview, Some(LIST_CONTEXT)),
+        KeyBinding::new("space", TogglePreview, Some(LIST_CONTEXT)),
+        // Finder's key for it.
+        KeyBinding::new("cmd-y", OpenInQuickLook, Some(LIST_CONTEXT)),
         // Wins over the Esc below while the list has focus; with no preview open it
         // passes the key on, so Esc still shuts Settings.
         KeyBinding::new("escape", ClosePreview, Some(LIST_CONTEXT)),
