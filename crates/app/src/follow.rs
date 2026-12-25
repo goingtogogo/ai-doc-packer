@@ -32,6 +32,8 @@ pub struct Follower {
     new_files: HashSet<String>,
     /// More than [`LABEL_LIMIT`]: waiting for the user's yes.
     asked: HashSet<String>,
+    /// `new_files` holds files from an open question: ask again, however few are left.
+    must_ask: bool,
     /// The user said "Not now".
     declined: HashSet<String>,
 }
@@ -67,6 +69,7 @@ impl Follower {
     /// back, to be asked with the right number.
     pub fn found_difference(&mut self, now: Instant) {
         self.last_change = Some(now);
+        self.must_ask |= !self.asked.is_empty();
         self.new_files.extend(self.asked.drain());
     }
 
@@ -91,10 +94,11 @@ impl Follower {
     /// Ends the batch. `unlabelled` is the part of it that still needs a label. Returns what
     /// to label now; above the limit that is nothing, and [`Self::question`] is set.
     pub fn take_batch(&mut self, unlabelled: HashSet<String>) -> Option<HashSet<String>> {
-        self.new_files.clear();
+        let must_ask = self.must_ask || unlabelled.len() > LABEL_LIMIT;
+        self.drop_batch();
         if unlabelled.is_empty() {
             None
-        } else if unlabelled.len() > LABEL_LIMIT {
+        } else if must_ask {
             self.asked = unlabelled;
             None
         } else {
@@ -105,6 +109,7 @@ impl Follower {
     /// Forgets the batch: it can't be sent now. A chat message labels it later.
     pub fn drop_batch(&mut self) {
         self.new_files.clear();
+        self.must_ask = false;
     }
 
     /// How many files the footer asks about, if it asks.
@@ -122,9 +127,19 @@ impl Follower {
         self.declined.extend(self.asked.drain());
     }
 
-    /// A chat message labels every file itself, so there is nothing left to ask.
-    pub fn chat_started(&mut self) {
-        self.asked.clear();
+    /// A chat message works without the declined files, so the question comes back with it.
+    pub fn ask_declined_again(&mut self) {
+        self.asked.extend(self.declined.drain());
+    }
+
+    /// Files a chat message may not send. A few new files still settling may go: the user
+    /// may be asking about the scan they just dropped in.
+    pub fn held_from_chat(&self) -> HashSet<String> {
+        let mut held: HashSet<String> = self.asked.union(&self.declined).cloned().collect();
+        if self.must_ask || self.new_files.len() > LABEL_LIMIT {
+            held.extend(self.new_files.iter().cloned());
+        }
+        held
     }
 
     /// Files no other automatic run may send: not decided yet, or declined.
@@ -209,6 +224,42 @@ mod tests {
         assert_eq!(follower.question(), None);
         assert_eq!(follower.held(), above);
         assert_eq!(follower.step(Instant::now(), false), Step::Idle);
+    }
+
+    #[test]
+    fn a_chat_message_brings_a_declined_question_back() {
+        let mut follower = Follower::default();
+        let above = hashes(0..LABEL_LIMIT + 1);
+        follower.take_batch(above.clone());
+        assert_eq!(follower.held_from_chat(), above);
+        follower.decline();
+        assert_eq!(follower.held_from_chat(), above);
+        follower.ask_declined_again();
+        assert_eq!(follower.question(), Some(LABEL_LIMIT + 1));
+        assert_eq!(follower.held_from_chat(), above);
+    }
+
+    #[test]
+    fn a_chat_message_may_send_a_few_settling_files_but_not_many() {
+        let mut follower = Follower::default();
+        follower.add_new_files(hashes(0..1), Instant::now());
+        assert!(follower.held_from_chat().is_empty());
+        follower.add_new_files(hashes(1..LABEL_LIMIT + 1), Instant::now());
+        assert_eq!(follower.held_from_chat().len(), LABEL_LIMIT + 1);
+    }
+
+    #[test]
+    fn a_question_that_shrinks_below_the_limit_still_asks() {
+        let mut follower = Follower::default();
+        follower.take_batch(hashes(0..LABEL_LIMIT + 1));
+        // Most of them were deleted before the user answered.
+        follower.found_difference(Instant::now());
+        assert_eq!(follower.held_from_chat().len(), LABEL_LIMIT + 1);
+        assert_eq!(follower.take_batch(hashes(0..3)), None);
+        assert_eq!(follower.question(), Some(3));
+
+        follower.accept();
+        assert_eq!(follower.take_batch(hashes(5..6)), Some(hashes(5..6)));
     }
 
     #[test]

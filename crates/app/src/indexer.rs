@@ -184,7 +184,8 @@ pub enum FilesToLabel {
 }
 
 impl FilesToLabel {
-    fn pick(&self, db: &IndexDb) -> anyhow::Result<Vec<IndexedFile>> {
+    /// The files of the latest index run that still need a label and may be sent.
+    pub fn pick(&self, db: &IndexDb) -> anyhow::Result<Vec<IndexedFile>> {
         let mut files = unclassified_files(db)?;
         files.retain(|file| match self {
             FilesToLabel::Only(hashes) => hashes.contains(&file.hash),

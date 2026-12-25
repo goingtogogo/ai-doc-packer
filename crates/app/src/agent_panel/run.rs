@@ -25,6 +25,7 @@ impl AgentPanel {
         &mut self,
         message: Message,
         settings: RunSettings,
+        files: FilesToLabel,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -79,6 +80,7 @@ impl AgentPanel {
             owner: settings.owner,
             as_of,
             classify,
+            files,
         };
         self.prepare_consent(settings.notice_acknowledged);
         self.stop = Arc::new(AtomicBool::new(false));

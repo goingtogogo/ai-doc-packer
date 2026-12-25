@@ -125,6 +125,7 @@ fn setup() -> Setup {
             config: ProviderConfig::default(),
             meter: Arc::new(SessionMeter::default()),
         },
+        files: crate::indexer::FilesToLabel::AllExcept(Default::default()),
     };
     Setup {
         _docs: docs,
@@ -561,6 +562,31 @@ fn the_demo_gives_the_same_answers_when_every_file_is_already_classified() {
     let (pack, _, rules_only) = first[2].card.clone().unwrap();
     assert_eq!(pack, "uk-visa");
     assert!(rules_only);
+}
+
+#[test]
+fn a_message_never_sends_the_files_the_user_has_not_agreed_to() {
+    use crate::indexer::{FilesToLabel, IndexJob, run_index};
+    let mut setup = setup();
+    let input = &mut setup.input;
+    run_index(&input.db_path, &input.folders, &IndexJob::default(), None).unwrap();
+    let db = IndexDb::open(&input.db_path).unwrap();
+    let files = db.files().unwrap();
+    input.request = Request::Question("When does my passport expire?".into());
+    // The P60 waits for a yes; the passport may be labelled.
+    input.files = FilesToLabel::AllExcept([files[1].hash.clone()].into());
+    let mock = MockProvider::new(vec![
+        classified("passport", Some("2031-05-01")),
+        turn("In 2031.", Vec::new()),
+    ]);
+
+    let (result, _) = run(input, &Provider::mock(&mock));
+
+    assert_eq!(reply(result).text, "In 2031.");
+    // Agent turns are not in this list: one classify call, for the passport.
+    assert_eq!(mock.requests().len(), 1);
+    assert!(db.classification(&files[0].hash).unwrap().is_some());
+    assert!(db.classification(&files[1].hash).unwrap().is_none());
 }
 
 #[test]

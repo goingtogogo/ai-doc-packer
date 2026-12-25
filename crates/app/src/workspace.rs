@@ -148,8 +148,11 @@ impl Workspace {
     ) {
         match self.library.read(cx).run_settings() {
             Ok(settings) => {
-                self.follower.chat_started();
-                panel.update(cx, |panel, cx| panel.start(message, settings, window, cx))
+                let files = FilesToLabel::AllExcept(self.follower.held_from_chat());
+                self.follower.ask_declined_again();
+                panel.update(cx, |panel, cx| {
+                    panel.start(message, settings, files, window, cx)
+                })
             }
             Err(NotReady::Wait(text)) => panel.update(cx, |panel, cx| panel.show_notice(&text, cx)),
             Err(NotReady::Broken(text)) => {
