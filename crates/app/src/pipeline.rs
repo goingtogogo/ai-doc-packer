@@ -26,6 +26,7 @@ use doc_packer_core::verify::verify;
 
 use crate::classify_step::{ClassifySetup, Prepared, index_and_classify};
 use crate::consent::{Consent, notice_gate};
+use crate::indexer::FilesToLabel;
 use crate::meter::metered;
 use crate::plan_card::{PlanCard, saved_card};
 
@@ -103,6 +104,8 @@ pub struct RunInput {
     pub owner: OwnerProfile,
     pub as_of: NaiveDate,
     pub classify: ClassifySetup,
+    /// Which unlabelled files this message may send.
+    pub files: FilesToLabel,
 }
 
 /// How a message ended when it did not fail.

@@ -1,19 +1,27 @@
 //! Re-indexing, then classifying what is new, on a background thread (spec §7, steps 1–3).
 //! The thread writes progress to a shared [`IndexJob`]; the UI reads it and sets `stop`.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
 use doc_packer_core::db::{DbError, IndexDb, ReindexStep};
+use doc_packer_core::index::IndexedFile;
 use doc_packer_core::pricing::Pricing;
 
 use crate::backend::Backend;
 use crate::classify_step::{ClassifySetup, classify_files, unclassified_files};
 use crate::consent::{Consent, notice_gate};
+use crate::follow::LABEL_LIMIT;
 use crate::meter::metered;
 use crate::rows::{Row, make_row};
+
+/// A run the user did not start shows in the footer only if it takes longer than this, so
+/// the footer does not flash at every change on disk.
+const QUIET_FOR: Duration = Duration::from_secs(1);
 
 /// Progress of one indexing or classifying run, shared between the background thread and
 /// the UI. Atomics, not a lock: the UI only ever needs a recent value, never a consistent pair.
@@ -21,6 +29,8 @@ use crate::rows::{Row, make_row};
 pub struct IndexJob {
     /// Set before the run starts: this job classifies, it does not index.
     pub classifying: bool,
+    /// Set when a change on disk started this run, not the user.
+    quiet_since: Option<Instant>,
     /// True while core is still listing the folders; `total` then grows as files are found.
     pub walking: AtomicBool,
     pub done: AtomicUsize,
@@ -36,6 +46,18 @@ impl IndexJob {
             classifying: true,
             ..IndexJob::default()
         }
+    }
+
+    /// For catching up with a change on disk.
+    pub fn quiet() -> IndexJob {
+        IndexJob {
+            quiet_since: Some(Instant::now()),
+            ..IndexJob::default()
+        }
+    }
+
+    pub fn shows_progress(&self) -> bool {
+        self.quiet_since.is_none_or(|at| at.elapsed() >= QUIET_FOR)
     }
 
     pub fn request_stop(&self) {
@@ -96,6 +118,96 @@ pub fn run_index(
     })
 }
 
+/// What comparing the folders with the index found.
+#[derive(Debug, PartialEq, Eq)]
+pub struct DiskCheck {
+    /// False: something was added, changed or removed, so a [`run_sync`] is needed.
+    pub matches: bool,
+    /// The hashes of every indexed file with no label.
+    pub unlabelled: HashSet<String>,
+}
+
+/// Compares `folders` with the index without reading any content. Blocking.
+pub fn check_disk(db_path: &Path, folders: &[PathBuf]) -> anyhow::Result<DiskCheck> {
+    let db = open_db(db_path)?;
+    let matches = db
+        .matches_disk(folders)
+        .context("cannot compare the folders with the index")?;
+    let unlabelled = hashes(&unclassified_files(&db)?);
+    Ok(DiskCheck {
+        matches,
+        unlabelled,
+    })
+}
+
+pub fn hashes(files: &[IndexedFile]) -> HashSet<String> {
+    files.iter().map(|file| file.hash.clone()).collect()
+}
+
+/// The new files the user agreed to by adding their folder. Not those in a folder already
+/// on the list: they were dropped in there, maybe while the dialog was open.
+pub fn files_of_added(
+    new_files: Vec<IndexedFile>,
+    added: &[PathBuf],
+    before: &[PathBuf],
+) -> Vec<IndexedFile> {
+    let inside = |file: &IndexedFile, folders: &[PathBuf]| {
+        folders.iter().any(|folder| file.path.starts_with(folder))
+    };
+    new_files
+        .into_iter()
+        .filter(|file| inside(file, added) && !inside(file, before))
+        .collect()
+}
+
+/// [`run_index`], which also returns the unlabelled files whose content the
+/// index had never held: a moved file, or one left unlabelled earlier, is not among them.
+pub fn run_sync(
+    db_path: &Path,
+    folders: &[PathBuf],
+    job: &IndexJob,
+    home: Option<&Path>,
+) -> anyhow::Result<(IndexOutcome, Vec<IndexedFile>)> {
+    let db = open_db(db_path)?;
+    let known = hashes(&db.files().context("cannot read the index")?);
+    let outcome = run_index(db_path, folders, job, home)?;
+    let mut new_files = unclassified_files(&db)?;
+    new_files.retain(|file| !known.contains(&file.hash));
+    Ok((outcome, new_files))
+}
+
+/// Which unlabelled files a classify run may send, by content hash.
+#[derive(Debug, Clone)]
+pub enum FilesToLabel {
+    /// The user said yes to these, or they are a small batch.
+    Only(HashSet<String>),
+    /// Everything but `held`, as long as no more than [`LABEL_LIMIT`] of it is outside
+    /// `agreed`; above that, only what is agreed.
+    WithinLimit {
+        held: HashSet<String>,
+        agreed: HashSet<String>,
+    },
+}
+
+impl FilesToLabel {
+    /// The files of the latest index run that still need a label and may be sent. Counted
+    /// from the index, so files the app forgot about (a restart, a cancel) still count.
+    pub fn pick(&self, db: &IndexDb) -> anyhow::Result<Vec<IndexedFile>> {
+        let mut files = unclassified_files(db)?;
+        match self {
+            FilesToLabel::Only(only) => files.retain(|file| only.contains(&file.hash)),
+            FilesToLabel::WithinLimit { held, agreed } => {
+                files.retain(|file| !held.contains(&file.hash));
+                let not_agreed = files.iter().filter(|f| !agreed.contains(&f.hash)).count();
+                if not_agreed > LABEL_LIMIT {
+                    files.retain(|file| agreed.contains(&file.hash));
+                }
+            }
+        }
+        Ok(files)
+    }
+}
+
 /// What classifying after an index run needs; the chat panel builds it, since it owns the
 /// backend, the first-run notice and the meter.
 pub struct ClassifyRun {
@@ -104,6 +216,7 @@ pub struct ClassifyRun {
     pub setup: ClassifySetup,
     /// `KEYCHAIN_SERVICE_ENV`, read on the UI thread like the other settings.
     pub keychain_service: Option<String>,
+    pub files: FilesToLabel,
 }
 
 /// How a classify run ended. Either way, what was classified stays stored.
@@ -118,7 +231,7 @@ pub enum ClassifyOutcome {
     Stopped { rows: Vec<Row>, left: usize },
 }
 
-/// Extracts and classifies every indexed file with no stored classification. Blocking.
+/// Extracts and classifies the files of `run` with no stored classification. Blocking.
 /// With nothing new, no provider is built: no Keychain read, no first-run notice.
 pub fn run_classify(
     db_path: &Path,
@@ -127,7 +240,7 @@ pub fn run_classify(
     home: Option<&Path>,
 ) -> anyhow::Result<ClassifyOutcome> {
     let mut db = open_db(db_path)?;
-    let files = unclassified_files(&db)?;
+    let files = run.files.pick(&db)?;
     if files.is_empty() {
         let rows = load_rows(&db, home)?;
         return Ok(ClassifyOutcome::Finished { rows, note: None });
@@ -153,7 +266,7 @@ pub fn run_classify(
     )?;
     let rows = load_rows(&db, home)?;
     if report.stopped {
-        let left = unclassified_files(&db)?.len();
+        let left = run.files.pick(&db)?.len();
         return Ok(ClassifyOutcome::Stopped { rows, left });
     }
     let note = report
@@ -201,6 +314,7 @@ pub fn canonical_folders(chosen: &[PathBuf]) -> anyhow::Result<Vec<PathBuf>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::follow::Follower;
     use crate::meter::SessionMeter;
     use crate::rows::Confidence;
     use doc_packer_core::classify::Classification;
@@ -424,6 +538,7 @@ mod tests {
             },
             // Holds no key: a stray live call fails instead of using the owner's key.
             keychain_service: Some("aidm-test-no-such-key".to_string()),
+            files: Follower::default().within_limit(),
         }
     }
 
@@ -521,6 +636,197 @@ mod tests {
         assert!(matches!(outcome, ClassifyOutcome::Stopped { left: 2, .. }));
         assert!(mock.requests().is_empty());
         assert!(!run.consent.is_waiting());
+    }
+
+    fn sync(db_path: &Path, folders: &[PathBuf]) -> (Vec<Row>, HashSet<String>) {
+        let (outcome, new) = run_sync(db_path, folders, &IndexJob::quiet(), None).unwrap();
+        (finished_rows(outcome), hashes(&new))
+    }
+
+    #[test]
+    fn a_sync_follows_added_changed_and_removed_files_and_names_the_new_ones() {
+        let docs = docs(&["old.pdf"]);
+        let data = TempDir::new().unwrap();
+        let db_path = data.path().join("index.sqlite");
+        let folders = roots(&docs);
+        run_index(&db_path, &folders, &IndexJob::default(), None).unwrap();
+        let check = || check_disk(&db_path, &folders).unwrap().matches;
+        assert!(check());
+
+        // `old.pdf` has no label either, but it is not new.
+        fs::write(docs.path().join("scan.pdf"), b"scan").unwrap();
+        assert!(!check());
+        let (rows, new) = sync(&db_path, &folders);
+        assert_eq!(names(&rows), vec!["old.pdf", "scan.pdf"]);
+        assert_eq!(new.len(), 1);
+
+        // Edited: new content, so it needs a new label.
+        fs::write(docs.path().join("scan.pdf"), b"scan, second page").unwrap();
+        assert!(!check());
+        let (_, edited) = sync(&db_path, &folders);
+        assert_eq!(edited.len(), 1);
+        assert_ne!(edited, new);
+
+        fs::rename(docs.path().join("scan.pdf"), docs.path().join("id.pdf")).unwrap();
+        let (rows, new) = sync(&db_path, &folders);
+        assert_eq!(names(&rows), vec!["id.pdf", "old.pdf"]);
+        assert!(new.is_empty(), "a renamed file is not new");
+
+        fs::remove_file(docs.path().join("id.pdf")).unwrap();
+        assert!(!check());
+        let (rows, new) = sync(&db_path, &folders);
+        assert_eq!(names(&rows), vec!["old.pdf"]);
+        assert!(new.is_empty());
+        assert!(check());
+    }
+
+    #[test]
+    fn the_apps_own_moves_and_copies_need_no_second_index() {
+        let docs = docs(&["a.pdf", "b.pdf"]);
+        let folders = roots(&docs);
+        let target = folders[0].join("visa");
+        fs::create_dir(&target).unwrap();
+        let data = TempDir::new().unwrap();
+        let db_path = data.path().join("index.sqlite");
+        run_index(&db_path, &folders, &IndexJob::default(), None).unwrap();
+
+        use crate::user_actions::{FileAction, run_action, undo};
+        let moved = FileAction::Move {
+            files: vec![folders[0].join("a.pdf")],
+            target: target.clone(),
+        };
+        let copied = FileAction::Copy {
+            files: vec![folders[0].join("b.pdf")],
+            target: target.clone(),
+        };
+        let matches = || check_disk(&db_path, &folders).unwrap().matches;
+        let outcome = run_action(&db_path, &folders, &moved).unwrap();
+        assert!(target.join("a.pdf").exists());
+        assert!(matches());
+        run_action(&db_path, &folders, &copied).unwrap();
+        assert!(target.join("b.pdf").exists());
+        assert!(matches());
+        undo(&db_path, &folders, outcome.operation_id.unwrap()).unwrap();
+        assert!(matches());
+    }
+
+    #[test]
+    fn only_the_new_file_is_sent_not_an_older_unlabelled_one() {
+        let docs = corpus_docs();
+        let data = TempDir::new().unwrap();
+        let db_path = data.path().join("index.sqlite");
+        let folders = roots(&docs);
+        let new_file = docs.path().join("b-p60.pdf");
+        let content = fs::read(&new_file).unwrap();
+        fs::remove_file(&new_file).unwrap();
+        run_index(&db_path, &folders, &IndexJob::default(), None).unwrap();
+        fs::write(&new_file, content).unwrap();
+        let (_, new) = sync(&db_path, &folders);
+        assert_eq!(new.len(), 1);
+        assert_eq!(check_disk(&db_path, &folders).unwrap().unlabelled.len(), 2);
+
+        let mock = MockProvider::new(vec![classified("p60")]);
+        let mut run = classify_run(Backend::Mock(mock.clone()), Consent::allowed(), data.path());
+        run.files = FilesToLabel::Only(new.clone());
+        let outcome = run_classify(&db_path, &run, &IndexJob::classifying(), None).unwrap();
+
+        let ClassifyOutcome::Finished { rows, .. } = outcome else {
+            panic!("expected Finished");
+        };
+        assert_eq!(rows[1].doc_type, "p60");
+        assert_eq!(mock.requests().len(), 1);
+        // Labelled, so it is not asked for again.
+        let check = check_disk(&db_path, &folders).unwrap();
+        assert!(check.unlabelled.is_disjoint(&new));
+    }
+
+    /// `count` readable text PDFs, each with its own content.
+    fn many_docs(count: usize) -> TempDir {
+        let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/corpus/v1/jordan");
+        let pdf = fs::read(corpus.join("passport.pdf")).unwrap();
+        let dir = TempDir::new().unwrap();
+        for n in 0..count {
+            let mut content = pdf.clone();
+            content.extend(format!("\n% copy {n}\n").bytes());
+            fs::write(dir.path().join(format!("{n}.pdf")), content).unwrap();
+        }
+        dir
+    }
+
+    #[test]
+    fn after_a_restart_nothing_above_the_limit_is_sent_until_the_user_says_yes() {
+        let count = LABEL_LIMIT + 1;
+        let docs = many_docs(count);
+        let folders = roots(&docs);
+        let data = TempDir::new().unwrap();
+        let db_path = data.path().join("index.sqlite");
+        // An earlier session indexed them; its question was declined or never answered.
+        sync(&db_path, &folders);
+
+        // A new session knows nothing about them: a message or a folder add sends none.
+        let mut follower = Follower::default();
+        let mock = MockProvider::new(vec![classified("passport"); count]);
+        let mut run = classify_run(Backend::Mock(mock.clone()), Consent::allowed(), data.path());
+        run.files = follower.within_limit();
+        run_classify(&db_path, &run, &IndexJob::classifying(), None).unwrap();
+        assert!(mock.requests().is_empty());
+
+        let check = check_disk(&db_path, &folders).unwrap();
+        assert!(check.matches);
+        assert_eq!(follower.take_batch(&check.unlabelled), None);
+        assert_eq!(follower.question(), Some(count));
+
+        run.files = FilesToLabel::Only(follower.accept());
+        run_classify(&db_path, &run, &IndexJob::classifying(), None).unwrap();
+        assert_eq!(mock.requests().len(), count);
+    }
+
+    #[test]
+    fn files_found_after_a_cancelled_index_run_still_need_a_yes() {
+        let docs = many_docs(LABEL_LIMIT + 1);
+        let folders = roots(&docs);
+        let data = TempDir::new().unwrap();
+        let db_path = data.path().join("index.sqlite");
+        let job = IndexJob::quiet();
+        job.request_stop();
+        let (outcome, new) = run_sync(&db_path, &folders, &job, None).unwrap();
+        assert!(matches!(outcome, IndexOutcome::Cancelled));
+        assert!(new.is_empty());
+
+        // The next message indexes the folders itself, then picks what to send.
+        run_index(&db_path, &folders, &IndexJob::default(), None).unwrap();
+        let db = IndexDb::open(&db_path).unwrap();
+        let mut follower = Follower::default();
+        assert!(follower.within_limit().pick(&db).unwrap().is_empty());
+
+        // Once agreed to, a cancelled labelling run can go on with the next message.
+        follower.take_batch(&check_disk(&db_path, &folders).unwrap().unlabelled);
+        follower.accept();
+        let picked = follower.within_limit().pick(&db).unwrap();
+        assert_eq!(picked.len(), LABEL_LIMIT + 1);
+    }
+
+    #[test]
+    fn adding_a_folder_agrees_to_its_files_but_not_to_others_dropped_in_before() {
+        let old = many_docs(LABEL_LIMIT + 1);
+        let added = docs(&["a.pdf", "b.pdf"]);
+        let before = roots(&old);
+        let new_folder = roots(&added);
+        let both = [before.clone(), new_folder.clone()].concat();
+        let data = TempDir::new().unwrap();
+        let db_path = data.path().join("index.sqlite");
+        let (_, new) = run_sync(&db_path, &both, &IndexJob::default(), None).unwrap();
+
+        let mut follower = Follower::default();
+        follower.agree(hashes(&files_of_added(new, &new_folder, &before)));
+
+        let db = IndexDb::open(&db_path).unwrap();
+        let picked = follower.within_limit().pick(&db).unwrap();
+        let picked: Vec<String> = picked
+            .iter()
+            .map(|file| doc_packer_core::index::file_name(&file.path))
+            .collect();
+        assert_eq!(picked, vec!["a.pdf", "b.pdf"]);
     }
 
     #[test]

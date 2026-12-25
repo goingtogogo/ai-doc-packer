@@ -125,6 +125,7 @@ fn setup() -> Setup {
             config: ProviderConfig::default(),
             meter: Arc::new(SessionMeter::default()),
         },
+        files: crate::follow::Follower::default().within_limit(),
     };
     Setup {
         _docs: docs,
@@ -564,6 +565,34 @@ fn the_demo_gives_the_same_answers_when_every_file_is_already_classified() {
 }
 
 #[test]
+fn a_message_never_sends_the_files_the_user_has_not_agreed_to() {
+    use crate::indexer::{FilesToLabel, IndexJob, run_index};
+    let mut setup = setup();
+    let input = &mut setup.input;
+    run_index(&input.db_path, &input.folders, &IndexJob::default(), None).unwrap();
+    let db = IndexDb::open(&input.db_path).unwrap();
+    let files = db.files().unwrap();
+    input.request = Request::Question("When does my passport expire?".into());
+    // The P60 waits for a yes; the passport may be labelled.
+    input.files = FilesToLabel::WithinLimit {
+        held: [files[1].hash.clone()].into(),
+        agreed: Default::default(),
+    };
+    let mock = MockProvider::new(vec![
+        classified("passport", Some("2031-05-01")),
+        turn("In 2031.", Vec::new()),
+    ]);
+
+    let (result, _) = run(input, &Provider::mock(&mock));
+
+    assert_eq!(reply(result).text, "In 2031.");
+    // Agent turns are not in this list: one classify call, for the passport.
+    assert_eq!(mock.requests().len(), 1);
+    assert!(db.classification(&files[0].hash).unwrap().is_some());
+    assert!(db.classification(&files[1].hash).unwrap().is_none());
+}
+
+#[test]
 fn a_message_after_a_folder_was_classified_goes_straight_to_the_agent() {
     use crate::indexer::{ClassifyRun, IndexJob, run_classify, run_index};
     let setup = setup();
@@ -582,6 +611,7 @@ fn a_message_after_a_folder_was_classified_goes_straight_to_the_agent() {
             meter: input.classify.meter.clone(),
         },
         keychain_service: None,
+        files: crate::follow::Follower::default().within_limit(),
     };
     run_classify(&input.db_path, &on_add_run, &IndexJob::classifying(), None).unwrap();
     // Agent turns only: a classify request here would get a plan and fail the run.

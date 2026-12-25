@@ -111,6 +111,8 @@ impl Render for Workspace {
                         library: self.library.clone(),
                         file_list: self.file_list.clone(),
                         panel: self.panel.clone(),
+                        workspace: cx.entity(),
+                        new_files: self.follower.question(),
                     }))
                     .child(div().w(px(tokens().layout.chat_width)).flex_shrink_0()),
             )
@@ -247,6 +249,9 @@ struct StatusLine {
     file_list: Entity<FileList>,
     /// Holds the first-run notice a classify run may wait for.
     panel: Entity<AgentPanel>,
+    workspace: Entity<Workspace>,
+    /// More new files than are labelled without asking.
+    new_files: Option<usize>,
 }
 
 impl RenderOnce for StatusLine {
@@ -259,7 +264,7 @@ impl RenderOnce for StatusLine {
             .text_sm()
             .text_color(cx.theme().muted_foreground);
         let library = self.library.read(cx);
-        if let Some(job) = library.job() {
+        if let Some(job) = library.job().filter(|job| job.shows_progress()) {
             // The run stops before its next file, which can take a moment on a large one.
             if job.stop_requested() {
                 return line.child("Cancelling…");
@@ -284,8 +289,35 @@ impl RenderOnce for StatusLine {
         let selected = selection_text(self.file_list.read(cx).selected_count());
         line.children(selected.map(|text| div().flex_shrink_0().child(text)))
             .child(status_line(library.status(), library.status_detail()))
+            .children(
+                self.new_files
+                    .map(|count| label_question(count, self.workspace)),
+            )
             .child(ModelStatus { panel: self.panel })
     }
+}
+
+/// "Label 300 new files?" beside the status, which still says why a click can't start yet.
+fn label_question(count: usize, workspace: Entity<Workspace>) -> impl IntoElement {
+    let (yes, no) = (workspace.clone(), workspace);
+    h_flex()
+        .flex_shrink_0()
+        .gap_2()
+        .child(format!("Label {count} new files?"))
+        .child(
+            Button::new("label-new")
+                .label("Label")
+                .on_click(move |_, _, cx| {
+                    yes.update(cx, |workspace, cx| workspace.accept_labelling(cx))
+                }),
+        )
+        .child(
+            Button::new("label-later")
+                .label("Not now")
+                .on_click(move |_, _, cx| {
+                    no.update(cx, |workspace, cx| workspace.decline_labelling(cx))
+                }),
+        )
 }
 
 /// The footer's right side: the session's cost, nothing before the first model call. The

@@ -16,6 +16,7 @@ mod file_kind;
 mod file_list;
 mod finder;
 mod folders;
+mod follow;
 mod indexer;
 mod keymap;
 mod library;
@@ -31,6 +32,7 @@ mod theme;
 mod tree;
 mod ui;
 mod user_actions;
+mod watch;
 mod workspace;
 
 use std::time::Instant;
