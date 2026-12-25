@@ -32,6 +32,32 @@ pub struct PageSize {
     pub height: f64,
 }
 
+/// A4, for a page whose size can't be read. It keeps its place, so later pages keep their number.
+#[cfg(target_os = "macos")]
+const FALLBACK_SIZE: PageSize = PageSize {
+    width: 595.0,
+    height: 842.0,
+};
+
+impl PageSize {
+    /// The size after `turns` quarter turns.
+    pub fn turned(self, turns: u8) -> PageSize {
+        if turns.is_multiple_of(2) {
+            return self;
+        }
+        PageSize {
+            width: self.height,
+            height: self.width,
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn is_usable(self) -> bool {
+        let usable = |side: f64| side.is_finite() && side > 0.0;
+        usable(self.width) && usable(self.height)
+    }
+}
+
 /// A drawn page: 4 bytes per pixel (blue, green, red, alpha), rows from the top, no padding.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pixels {
@@ -54,7 +80,7 @@ impl PreviewFile {
         Vec::new()
     }
 
-    pub fn draw(&self, _page: usize, _width_px: u32) -> Result<Pixels, PreviewError> {
+    pub fn draw(&self, _page: usize, _width_px: u32, _turns: u8) -> Result<Pixels, PreviewError> {
         Err(PreviewError::CantShow)
     }
 }
@@ -64,10 +90,20 @@ impl PreviewFile {
 #[cfg(target_os = "macos")]
 fn check_readable(path: &Path) -> Result<(), PreviewError> {
     let metadata = std::fs::symlink_metadata(path).map_err(|_| PreviewError::CantShow)?;
-    if !metadata.is_file() || metadata.len() == 0 || in_icloud_only(&metadata) {
-        return Err(PreviewError::CantShow);
+    if may_open(
+        metadata.is_file(),
+        metadata.len(),
+        in_icloud_only(&metadata),
+    ) {
+        Ok(())
+    } else {
+        Err(PreviewError::CantShow)
     }
-    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn may_open(is_file: bool, length: u64, in_icloud_only: bool) -> bool {
+    is_file && length > 0 && !in_icloud_only
 }
 
 /// True while the file's contents are only in iCloud, not on this Mac.
@@ -92,8 +128,7 @@ fn has_icloud_flag(flags: u32) -> bool {
 /// The pixels for a page `width_px` wide, made smaller if either side would pass the limit.
 #[cfg(target_os = "macos")]
 fn size_in_pixels(page: PageSize, width_px: u32) -> Result<(u32, u32), PreviewError> {
-    let usable = |side: f64| side.is_finite() && side > 0.0;
-    if !usable(page.width) || !usable(page.height) {
+    if !page.is_usable() {
         return Err(PreviewError::CantShow);
     }
     let limit = f64::from(MAX_SIDE_PX);
