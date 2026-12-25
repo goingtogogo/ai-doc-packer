@@ -34,7 +34,8 @@ impl SessionMeter {
         self.lock().clone()
     }
 
-    /// One call that got a reply or was stopped by the user. `cost_usd` is `None` when the model has no price.
+    /// One call that got a reply or was stopped by the user. `cost_usd` is `None` when the
+    /// model has no price.
     pub fn record_call(&self, model: &str, cost_usd: Option<f64>, latency_ms: u64) {
         let mut stats = self.lock();
         stats.model = Some(model.to_string());

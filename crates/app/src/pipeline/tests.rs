@@ -487,7 +487,6 @@ fn stop_while_the_agent_labels_a_file_again_starts_no_retry() {
 
     assert_eq!(result.unwrap(), RunEnd::Stopped);
     assert_eq!(mock.bodies().len(), 2);
-    // The label call had ended, and stored its trace, before the run did.
     let mut statuses: Vec<&str> = traced(&setup)[before..].iter().map(|t| t.0).collect();
     statuses.sort();
     assert_eq!(statuses, ["cancelled", "ok"]);

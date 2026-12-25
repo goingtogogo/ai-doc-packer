@@ -4,6 +4,7 @@ use crate::provider::{
 };
 use crate::telemetry::{Step, TraceRecord};
 use rig_agent::tool::{Tool, ToolContext};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Answers every call with its arguments.
 #[derive(Clone)]
@@ -304,6 +305,68 @@ fn stop_ends_a_silent_turn_and_estimates_its_usage() {
     assert!(traces[0].usage_estimated);
     assert!(traces[0].input_tokens > Some(0), "{:?}", traces[0]);
     assert_eq!(traces[0].output_tokens, Some(0));
+}
+
+/// Presses Stop, then needs half a second to finish its work.
+#[derive(Clone)]
+struct SlowToStop {
+    stop: Arc<AtomicBool>,
+    finished: Arc<AtomicBool>,
+}
+
+impl Tool for SlowToStop {
+    const NAME: &'static str = "echo";
+    type Args = serde_json::Value;
+    type Output = String;
+    type Error = std::convert::Infallible;
+
+    fn description(&self) -> String {
+        "Slow to stop".to_string()
+    }
+
+    fn parameters(&self) -> serde_json::Value {
+        Echo.parameters()
+    }
+
+    async fn call(
+        &self,
+        _ctx: &mut ToolContext,
+        _args: serde_json::Value,
+    ) -> Result<String, std::convert::Infallible> {
+        let tool = self.clone();
+        // On the blocking pool, like our own tools.
+        let work = tokio::task::spawn_blocking(move || {
+            tool.stop.store(true, Ordering::Relaxed);
+            std::thread::sleep(Duration::from_millis(500));
+            tool.finished.store(true, Ordering::Relaxed);
+        });
+        work.await.unwrap();
+        Ok("ok".to_string())
+    }
+}
+
+#[test]
+fn a_stopped_run_never_leaves_a_tool_working() {
+    let setup = Setup::new();
+    let mock = MockProvider::new(vec![
+        turn("", vec![echo("call_a")]),
+        turn("never", Vec::new()),
+    ]);
+    let tool = SlowToStop {
+        stop: Arc::default(),
+        finished: Arc::default(),
+    };
+    let stop = tool.stop.clone();
+    let provider =
+        Provider::mock(&mock).with_stop_check(Arc::new(move || stop.load(Ordering::Relaxed)));
+
+    let result = setup.run_tool(&provider, tool.clone(), Vec::new(), &mut |_| {
+        ControlFlow::Continue(())
+    });
+
+    assert!(matches!(result, Err(AgentError::Cancelled)), "{result:?}");
+    assert!(tool.finished.load(Ordering::Relaxed));
+    assert_eq!(mock.bodies().len(), 1);
 }
 
 /// Leaves work on the runtime's blocking pool, where tokio also looks names up.
