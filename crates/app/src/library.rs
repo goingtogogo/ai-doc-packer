@@ -328,11 +328,10 @@ impl Library {
 
     /// Labelling adds its result to the status, so old text goes first. What a file action
     /// did, and which files it left out, stays for one run.
-    pub fn clear_old_status(&mut self, cx: &mut Context<Self>) {
+    pub fn clear_old_status(&mut self) {
         if !std::mem::take(&mut self.keep_status) {
             self.replace_status(String::new());
         }
-        cx.notify();
     }
 
     /// Reads the list from the index database on a background thread, so start-up does
@@ -795,13 +794,12 @@ mod tests {
         library.show_result("Copied a".into(), true);
         library.show_result("Copied b".into(), true);
         assert_eq!(library.status, "Copied b · Copied a");
-        assert!(library.keep_status);
 
         library.show_result("Moved c".into(), false);
+        library.clear_old_status();
         assert_eq!(library.status, "Moved c");
-
-        library.replace_status("Settings saved.".into());
-        assert!(!library.keep_status);
+        library.clear_old_status();
+        assert_eq!(library.status, "");
     }
 
     fn ready_settings() -> Settings {
