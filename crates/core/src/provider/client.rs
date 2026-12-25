@@ -45,6 +45,7 @@ pub type AfterReply = Arc<dyn Fn(&ChatRequest, &ChatResponse) + Send + Sync>;
 
 /// Told the HTTP status and the server's own error text when a call fails. Only for the
 /// owner's live probe: that text may quote the request, so it must never reach logs or traces.
+/// The API key is already hidden in it.
 pub type ErrorProbe = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// Sends model calls through rig. Cheap to clone: clones share the mock script, the
@@ -239,7 +240,10 @@ impl Provider {
 
         runtime.block_on(async {
             // The timeout covers the whole stream, not just the wait for the first byte.
-            let probe = self.error_probe.as_ref();
+            let probe = self
+                .error_probe
+                .as_ref()
+                .map(|probe| (probe, self.key.as_str()));
             let reading = read_stream(&model, rig_request, request, on_token, started, probe);
             match tokio::time::timeout(timeout, reading).await {
                 Ok(result) => result,
@@ -252,18 +256,19 @@ impl Provider {
 /// rig's Chat Completions model, as every call of ours uses it.
 pub(crate) type RigChatModel = rig_core::Model<rig_core::providers::openai::wire::Chat>;
 
-/// Reads the reply's events to the end, passing text to `on_token` as it arrives.
+/// Reads the reply's events to the end, passing text to `on_token` as it arrives. `probe`
+/// comes with the API key to hide from it.
 async fn read_stream(
     model: &RigChatModel,
     rig_request: CompletionRequest,
     request: &ChatRequest,
     on_token: &mut dyn FnMut(&str) -> ControlFlow<()>,
     started: Instant,
-    probe: Option<&ErrorProbe>,
+    probe: Option<(&ErrorProbe, &str)>,
 ) -> Result<ChatResponse, ProviderError> {
     let map_error = |error: rig_core::ProviderError| {
-        if let Some(probe) = probe {
-            probe(&error_detail(&error));
+        if let Some((probe, key)) = probe {
+            probe(&error_detail(&error, key));
         }
         map_error(error)
     };
