@@ -8,6 +8,9 @@ pub const LIST_CONTEXT: &str = "FileList";
 /// The list's key context while a name is being edited, so Space, `/`, ⌘C and the
 /// arrows go to the text box, not to the list.
 pub const RENAMING_CONTEXT: &str = "FileListRenaming";
+/// The whole window's key context, around all the others. GPUI runs a key's innermost
+/// context first, but a key bound with no context at all goes before every one of them.
+pub const WINDOW_CONTEXT: &str = "Workspace";
 
 gpui_kit::actions!(
     file_list,
@@ -49,7 +52,11 @@ gpui_kit::actions!(
 );
 
 pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([
+    cx.bind_keys(key_bindings());
+}
+
+fn key_bindings() -> Vec<KeyBinding> {
+    vec![
         KeyBinding::new("down", SelectNext, Some(LIST_CONTEXT)),
         KeyBinding::new("up", SelectPrev, Some(LIST_CONTEXT)),
         KeyBinding::new("shift-down", GrowDown, Some(LIST_CONTEXT)),
@@ -85,11 +92,11 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-z", UndoApply, None),
         // A text box passes Esc on when it has nothing to cancel, so this works
         // while typing in Settings too. With Settings shut it does nothing.
-        KeyBinding::new("escape", CloseSettings, None),
+        KeyBinding::new("escape", CloseSettings, Some(WINDOW_CONTEXT)),
         // The standard Mac keys; they also show next to their menu items.
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("ctrl-cmd-f", ToggleFullScreen, None),
-    ]);
+    ]
 }
 
 /// The menu bar. A Mac app needs one: Quit and leaving full screen live there, and
@@ -115,6 +122,8 @@ pub fn menus() -> Vec<Menu> {
 mod tests {
     use super::*;
 
+    use gpui_kit::{KeyContext, Keymap, Keystroke};
+
     fn item_names(menu: &Menu) -> Vec<String> {
         menu.items
             .iter()
@@ -123,6 +132,29 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// The names of the actions Esc runs, in order, until one takes the key.
+    fn on_escape(contexts: &[&str]) -> Vec<&'static str> {
+        let contexts: Vec<KeyContext> = contexts
+            .iter()
+            .map(|name| KeyContext::parse(name).unwrap())
+            .collect();
+        let escape = Keystroke::parse("escape").unwrap();
+        let (bindings, _) = Keymap::new(key_bindings()).bindings_for_input(&[escape], &contexts);
+        bindings.iter().map(|key| key.action().name()).collect()
+    }
+
+    #[test]
+    fn esc_cancels_a_rename_or_closes_the_preview_before_it_shuts_settings() {
+        assert_eq!(
+            on_escape(&[WINDOW_CONTEXT, LIST_CONTEXT]),
+            ["file_list::ClosePreview", "app::CloseSettings"]
+        );
+        assert_eq!(
+            on_escape(&[WINDOW_CONTEXT, RENAMING_CONTEXT, "Input"]),
+            ["file_list::CancelRename", "app::CloseSettings"]
+        );
     }
 
     #[test]
