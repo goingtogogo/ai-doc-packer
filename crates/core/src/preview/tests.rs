@@ -274,9 +274,17 @@ fn files_that_cannot_be_shown_are_errors_not_blank_pages() {
 }
 
 #[test]
+fn a_photo_cut_short_is_an_error_not_a_blank_page() {
+    let dir = TempDir::new().unwrap();
+    let whole = std::fs::read(fixture("corpus/v1/jordan/IMG_0412.HEIC")).unwrap();
+    let path = write(&dir, "cut.heic", &whole[..whole.len() * 6 / 10]);
+    assert_eq!(draw(&path, 300), Err(PreviewError::CantShow));
+}
+
+#[test]
 fn a_file_still_in_icloud_is_known_by_its_flag() {
-    assert!(in_icloud_only(0x4000_0000 | 0x20));
-    assert!(!in_icloud_only(0x20));
+    assert!(has_icloud_flag(0x4000_0000 | 0x20));
+    assert!(!has_icloud_flag(0x20));
 }
 
 #[test]

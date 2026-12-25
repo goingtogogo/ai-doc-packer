@@ -52,7 +52,7 @@ pub struct FileList {
     clipboard: Option<edit::Clipboard>,
     /// The file whose name is being edited, if any.
     renaming: Option<edit::Renaming>,
-    /// Typing in the search box cleared the selection, and no line was picked since.
+    /// Typing in the search box cleared the selection, and no line was clicked since.
     search_typed: bool,
     _subscriptions: Vec<Subscription>,
 }

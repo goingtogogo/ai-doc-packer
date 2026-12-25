@@ -25,7 +25,7 @@ use state::{Details, State};
 const REST: Duration = Duration::from_millis(150);
 
 pub enum PreviewEvent {
-    Close,
+    Close { by_keyboard: bool },
     OpenInQuickLook(PathBuf),
 }
 

@@ -1,6 +1,7 @@
 //! Pictures of the user's files for the preview column (docs/specs/preview.md): opens a
 //! PDF or image and draws one page to plain pixels. Reads only, and writes nothing to disk.
 
+use std::fs::Metadata;
 use std::path::Path;
 
 #[cfg(target_os = "macos")]
@@ -62,18 +63,28 @@ impl PreviewFile {
 /// those could start a download.
 #[cfg(target_os = "macos")]
 fn check_readable(path: &Path) -> Result<(), PreviewError> {
-    use std::os::macos::fs::MetadataExt as _;
-
     let metadata = std::fs::symlink_metadata(path).map_err(|_| PreviewError::CantShow)?;
-    if !metadata.is_file() || metadata.len() == 0 || in_icloud_only(metadata.st_flags()) {
+    if !metadata.is_file() || metadata.len() == 0 || in_icloud_only(&metadata) {
         return Err(PreviewError::CantShow);
     }
     Ok(())
 }
 
-/// `SF_DATALESS` from macOS's `sys/stat.h`: the file's contents are not on this Mac.
+/// True while the file's contents are only in iCloud, not on this Mac.
 #[cfg(target_os = "macos")]
-fn in_icloud_only(flags: u32) -> bool {
+pub fn in_icloud_only(metadata: &Metadata) -> bool {
+    use std::os::macos::fs::MetadataExt as _;
+    has_icloud_flag(metadata.st_flags())
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn in_icloud_only(_metadata: &Metadata) -> bool {
+    false
+}
+
+/// `SF_DATALESS` from macOS's `sys/stat.h`.
+#[cfg(target_os = "macos")]
+fn has_icloud_flag(flags: u32) -> bool {
     const SF_DATALESS: u32 = 0x4000_0000;
     flags & SF_DATALESS != 0
 }

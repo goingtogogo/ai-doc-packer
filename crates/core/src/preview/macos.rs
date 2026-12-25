@@ -8,8 +8,8 @@ use objc2_core_foundation::{
     CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType, CFURL, CGPoint, CGRect, CGSize,
 };
 use objc2_core_graphics::{
-    CGBitmapContextCreate, CGColorSpace, CGContext, CGImageAlphaInfo, CGImageByteOrderInfo,
-    CGInterpolationQuality, kCGColorSpaceSRGB,
+    CGBitmapContextCreate, CGColorSpace, CGContext, CGDataProvider, CGImage, CGImageAlphaInfo,
+    CGImageByteOrderInfo, CGInterpolationQuality, kCGColorSpaceSRGB,
 };
 use objc2_foundation::NSURL;
 use objc2_image_io::{
@@ -171,6 +171,11 @@ fn draw_image(
     // SAFETY: the options hold the types ImageIO documents for those keys.
     let image = unsafe { source.thumbnail_at_index(0, Some(options.as_opaque())) }
         .ok_or(PreviewError::CantShow)?;
+    // A damaged HEIC gives an image with no pixels, and drawing it would leave a blank page.
+    let provider = CGImage::data_provider(Some(&image));
+    if CGDataProvider::data(provider.as_deref()).is_none() {
+        return Err(PreviewError::CantShow);
+    }
     draw_on_white(width, height, |context| {
         CGContext::draw_image(Some(context), whole(width, height), Some(&image));
     })

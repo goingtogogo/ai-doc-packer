@@ -102,8 +102,8 @@ Optimised Swift outside the repo, synthetic files only. Open + draw at 720 px wi
 | PNG 2 MP / 12 MP / 48 MP | 31 / 125 / 419 ms | 31 / 133 / 470 ms |
 
 - 43 pages drawn on a background thread matched the main thread's pixel for pixel.
-- **Not tried from Rust:** the spike was Swift. That `objc2-pdf-kit` builds and draws the same
-  is the first check in ticket 1.
+- The spike was Swift. Ticket 1 showed that `objc2-pdf-kit` builds and draws from Rust, on a
+  background thread too.
 - **Not measured:** the first read from disk, and GPUI's upload of the bitmap to the graphics
   card, which happens while GPUI paints.
 
@@ -208,8 +208,8 @@ Turned pages and form values count as a new version in the cache, so an old pict
 
 | Key | Does |
 |---|---|
-| `Space` | Opens or closes the column (today: opens Quick Look) |
-| Double-click a file | Opens the column on that file (today: opens Quick Look) |
+| `Space` | Opens or closes the column |
+| Double-click a file | Opens the column on that file |
 | `↑` / `↓` | Previous or next file, also when the preview has focus or is expanded |
 | `Page Up` / `Page Down`, `Home` / `End` | Scroll the preview |
 | `⌘+` (also `⌘=`), `⌘−`, `⌘0` | Zoom in, out, reset |
@@ -271,8 +271,8 @@ The app holds the threads, the cache and the column.
 7. **core + app:** fill in forms and save a copy, after an ADR that adds "save a filled copy" to
    what the user may do (ADR 0009 covers only move, copy and rename).
 
-`docs/spec.md` §6 must change with ticket 2: "Single window, two regions", what `Space` does,
-and the keyboard list. This PR doesn't touch it.
+`docs/spec.md` §6 changed with ticket 2: the window's columns, what `Space` does and the
+keyboard list.
 
 ## 12. The owner's answers
 

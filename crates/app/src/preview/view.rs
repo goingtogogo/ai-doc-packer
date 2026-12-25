@@ -5,9 +5,9 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, Context, Div, ElementId, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
-    div, img, px,
+    AnyElement, App, ClickEvent, Context, Div, ElementId, FontWeight, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Window, div, img, px,
 };
 
 use super::state::{Details, Picture};
@@ -78,7 +78,11 @@ fn strip(details: Option<&Details>, cx: &mut Context<Preview>) -> Div {
         .ghost()
         .small()
         .icon(IconName::Close)
-        .on_click(cx.listener(|_, _, _, cx| cx.emit(PreviewEvent::Close)));
+        .on_click(cx.listener(|_, event: &ClickEvent, _, cx| {
+            cx.emit(PreviewEvent::Close {
+                by_keyboard: event.is_keyboard(),
+            })
+        }));
     let name = details.map(|details| {
         let full = details.name.clone();
         div()

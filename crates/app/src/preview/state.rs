@@ -329,19 +329,70 @@ mod tests {
     }
 
     #[test]
-    fn closing_and_removing_a_folder_forget_the_pictures() {
+    fn a_file_edited_while_shown_is_drawn_again() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("passport.pdf");
+        std::fs::copy(corpus("passport.pdf"), &path).unwrap();
+        let (mut state, results) = State::new();
+        state.show(Some(details(path.clone())), Vec::new(), WIDTH);
+        let before_edit = results.recv_blocking().unwrap();
+
+        // Same path and size: only the change time tells the two versions apart.
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(std::time::SystemTime::UNIX_EPOCH)
+            .unwrap();
+        let change = state.show(Some(details(path)), Vec::new(), WIDTH);
+
+        assert!(change.file);
+        assert!(!state.drawn(before_edit));
+        assert!(!is_ready(&state));
+        assert!(state.drawn(results.recv_blocking().unwrap()));
+        assert!(is_ready(&state));
+    }
+
+    #[test]
+    fn a_file_that_arrives_from_icloud_is_drawn() {
+        let (mut state, results) = State::new();
+        select(&mut state, "passport.pdf");
+        results.recv_blocking().unwrap();
+        // As it was before the download: the message, and the key with the iCloud flag.
+        let shown = state.shown.as_mut().unwrap();
+        shown.picture = Picture::Failed(PreviewError::CantShow);
+        shown.key.as_mut().unwrap().in_icloud_only = true;
+
+        assert!(select(&mut state, "passport.pdf").file);
+        assert!(state.drawn(results.recv_blocking().unwrap()));
+        assert!(is_ready(&state));
+    }
+
+    #[test]
+    fn removing_a_folder_forgets_its_pictures() {
         let (mut state, results) = State::new();
         select(&mut state, "passport.pdf");
         state.drawn(results.recv_blocking().unwrap());
         state.keep_only(&HashSet::new());
         let key = state.shown().unwrap().key.clone().unwrap();
         assert!(!state.cache.contains(&key));
+    }
 
-        select(&mut state, "brp.pdf");
+    #[test]
+    fn closing_forgets_the_pictures() {
+        let (mut state, results) = State::new();
+        select(&mut state, "passport.pdf");
+        state.drawn(results.recv_blocking().unwrap());
+        state.clear();
+        select(&mut state, "passport.pdf");
+        assert!(!is_ready(&state));
+    }
+
+    #[test]
+    fn a_picture_that_comes_after_closing_is_dropped() {
+        let (mut state, results) = State::new();
+        select(&mut state, "passport.pdf");
         let late = results.recv_blocking().unwrap();
         state.clear();
         assert!(!state.drawn(late));
-        select(&mut state, "brp.pdf");
+        select(&mut state, "passport.pdf");
         assert!(!is_ready(&state));
     }
 

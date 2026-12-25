@@ -61,9 +61,7 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|this, _: &TogglePreview, window, cx| this.toggle_preview(window, cx)),
             )
-            .on_action(
-                cx.listener(|this, _: &ClosePreview, window, cx| this.escape_preview(window, cx)),
-            )
+            .on_action(cx.listener(|this, _: &ClosePreview, _, cx| this.escape_preview(cx)))
             .on_action(|_: &ToggleFullScreen, window, _| window.toggle_fullscreen())
             .on_action(
                 cx.listener(|this, _: &ToggleSettings, window, cx| {

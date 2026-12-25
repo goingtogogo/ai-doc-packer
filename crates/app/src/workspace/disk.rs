@@ -106,6 +106,8 @@ impl Workspace {
             }
         };
         self.follower.check_ended();
+        // A download from iCloud changes nothing in the index, so the preview looks again.
+        self.file_list.update(cx, |_, cx| cx.notify());
         let now = Instant::now();
         if self.index_in_use(cx) {
             // Started during the check, so the answer may be out of date.

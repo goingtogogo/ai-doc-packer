@@ -253,26 +253,25 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Closes the column and hands the keyboard back to the list.
-    fn close_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// The keyboard stays where it is: the user may be typing in the chat.
+    fn close_preview(&mut self, cx: &mut Context<Self>) {
         self.preview.update(cx, |preview, cx| preview.close(cx));
-        self.file_list.update(cx, |list, cx| list.focus(window, cx));
         cx.notify();
     }
 
     /// Space.
     fn toggle_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.preview.read(cx).is_open() {
-            self.close_preview(window, cx);
+            self.close_preview(cx);
         } else {
             self.open_preview(window, cx);
         }
     }
 
     /// Esc in the list. With the column closed the key goes on, so it still shuts Settings.
-    fn escape_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn escape_preview(&mut self, cx: &mut Context<Self>) {
         if self.preview.read(cx).is_open() {
-            self.close_preview(window, cx);
+            self.close_preview(cx);
         } else {
             cx.propagate();
         }
@@ -286,7 +285,13 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match event {
-            PreviewEvent::Close => self.close_preview(window, cx),
+            PreviewEvent::Close { by_keyboard } => {
+                self.close_preview(cx);
+                // The × had the keyboard, and it is gone now.
+                if *by_keyboard {
+                    self.file_list.update(cx, |list, cx| list.focus(window, cx));
+                }
+            }
             PreviewEvent::OpenInQuickLook(path) => self
                 .file_list
                 .update(cx, |list, _| list.open_quick_look(path)),

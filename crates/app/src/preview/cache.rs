@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use doc_packer_core::preview::in_icloud_only;
 use gpui_kit::RenderImage;
 
 /// Which picture this is. Size and change time are in it, so an edited file is drawn again.
@@ -13,6 +14,8 @@ pub struct PictureKey {
     pub path: PathBuf,
     pub size: u64,
     modified: SystemTime,
+    /// A download from iCloud changes neither the size nor the change time.
+    pub in_icloud_only: bool,
     pub page: usize,
     pub width_px: u32,
 }
@@ -26,6 +29,7 @@ impl PictureKey {
             path: path.to_path_buf(),
             size: metadata.len(),
             modified: metadata.modified().ok()?,
+            in_icloud_only: in_icloud_only(&metadata),
             page: 0,
             width_px,
         })
@@ -93,6 +97,7 @@ mod tests {
             path: name.into(),
             size: 1,
             modified: SystemTime::UNIX_EPOCH,
+            in_icloud_only: false,
             page: 0,
             width_px: 10,
         }
