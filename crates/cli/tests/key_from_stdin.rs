@@ -2,7 +2,7 @@
 //! machine and names a Keychain service that holds no key.
 
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::process::Output;
 use std::sync::mpsc;
@@ -16,34 +16,47 @@ const MADE_UP_KEY: &str = "made-up-key-123";
 
 /// Runs `docpack <args>` live against `base_url`, with `key` on standard input.
 fn run_live(setup: &Setup, base_url: &str, args: &[&str], key: &str) -> Output {
+    live_command(setup, base_url, args, key).output().unwrap()
+}
+
+fn live_command(setup: &Setup, base_url: &str, args: &[&str], key: &str) -> assert_cmd::Command {
     let config = setup.tmp.path().join("local.toml");
     fs::write(&config, format!("base_url = \"{base_url}\"\n")).unwrap();
-    docpack()
+    let mut command = docpack();
+    command
         .env("AIDM_KEYCHAIN_SERVICE", NO_KEY_SERVICE)
+        .env_remove("AIDM_SHOW_PROVIDER_ERRORS")
         .args(args)
         .args(["--provider", "live", "--key-from-stdin", "--json", "--db"])
         .arg(&setup.db)
         .arg("--config")
         .arg(&config)
-        .write_stdin(key)
-        .output()
-        .unwrap()
+        .write_stdin(key);
+    command
 }
 
-#[test]
-fn the_key_from_stdin_goes_to_the_provider_and_nowhere_else() {
+/// A server on this machine that refuses every request, and quotes the key back as a
+/// careless server might. Returns its URL and the headers of each request.
+fn echoing_server() -> (String, mpsc::Receiver<Vec<String>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let base_url = format!("http://{}", listener.local_addr().unwrap());
     let (send, received) = mpsc::channel();
-    // Refuses every request, and quotes the key back as a careless server might.
     thread::spawn(move || {
         for stream in listener.incoming() {
             let mut stream = stream.unwrap();
-            let headers: Vec<String> = BufReader::new(&stream)
+            let mut reader = BufReader::new(&stream);
+            let headers: Vec<String> = reader
+                .by_ref()
                 .lines()
                 .map_while(Result::ok)
                 .take_while(|line| !line.is_empty())
                 .collect();
+            // Closing with the body unread would break the connection, and lose the echo.
+            let length = headers.iter().find_map(|line| {
+                let line = line.to_lowercase();
+                line.strip_prefix("content-length: ")?.parse::<u64>().ok()
+            });
+            let _ = std::io::copy(&mut reader.take(length.unwrap_or(0)), &mut std::io::sink());
             let _ = send.send(headers);
             let _ = write!(
                 stream,
@@ -52,7 +65,30 @@ fn the_key_from_stdin_goes_to_the_provider_and_nowhere_else() {
             );
         }
     });
+    (base_url, received)
+}
 
+/// Fails unless the server got the key, and `docpack` showed and saved it nowhere.
+fn assert_key_only_reached_the_server(
+    setup: &Setup,
+    output: &Output,
+    received: &mpsc::Receiver<Vec<String>>,
+) {
+    let headers = received
+        .recv_timeout(Duration::from_secs(10))
+        .unwrap_or_else(|_| panic!("no request came: {}", stderr(output)));
+    let wanted = format!("authorization: bearer {MADE_UP_KEY}");
+    assert!(headers.iter().any(|line| line.to_lowercase() == wanted));
+    assert!(!String::from_utf8_lossy(&output.stdout).contains(MADE_UP_KEY));
+    assert!(!stderr(output).contains(MADE_UP_KEY));
+    // The index holds the traces.
+    let db = fs::read(&setup.db).unwrap();
+    assert!(!String::from_utf8_lossy(&db).contains(MADE_UP_KEY));
+}
+
+#[test]
+fn ask_sends_the_key_from_stdin_to_the_provider_and_nowhere_else() {
+    let (base_url, received) = echoing_server();
     let setup = Setup::new(true);
     let packs = repo_packs();
     let args = [
@@ -65,17 +101,55 @@ fn the_key_from_stdin_goes_to_the_provider_and_nowhere_else() {
     ];
     let output = run_live(&setup, &base_url, &args, &format!("{MADE_UP_KEY}\n"));
 
-    let headers = received
-        .recv_timeout(Duration::from_secs(10))
-        .unwrap_or_else(|_| panic!("no request came: {}", stderr(&output)));
-    let wanted = format!("authorization: bearer {MADE_UP_KEY}");
-    assert!(headers.iter().any(|line| line.to_lowercase() == wanted));
+    assert_key_only_reached_the_server(&setup, &output, &received);
     assert_eq!(output.status.code(), Some(1));
     assert!(output.stdout.is_empty());
-    assert!(!stderr(&output).contains(MADE_UP_KEY));
-    // The index holds the traces.
-    let db = fs::read(&setup.db).unwrap();
-    assert!(!String::from_utf8_lossy(&db).contains(MADE_UP_KEY));
+}
+
+#[test]
+fn classify_sends_the_key_from_stdin_to_the_provider_and_nowhere_else() {
+    let (base_url, received) = echoing_server();
+    // One file: each refused call may be retried after a wait.
+    let one_file = basic_files().into_iter().take(1).collect();
+    let setup = Setup::with(one_file, false);
+    let output = live_command(&setup, &base_url, &["classify"], MADE_UP_KEY)
+        // The owner's debug switch: it prints what the server said.
+        .env("AIDM_SHOW_PROVIDER_ERRORS", "1")
+        .output()
+        .unwrap();
+
+    assert_key_only_reached_the_server(&setup, &output, &received);
+    let err = stderr(&output);
+    assert!(err.contains("provider error: HTTP 401"), "{err}");
+    assert!(err.contains("<key hidden>"), "{err}");
+    // The file name still gives a type, so the run succeeds with a result.
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let out: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(out["files"][0]["model"], "heuristic", "{out}");
+}
+
+#[test]
+fn a_short_key_from_stdin_is_only_said_to_look_cut_off() {
+    let setup = Setup::new(false);
+    // No file to classify, so no call is made.
+    fs::remove_file(&setup.db).unwrap();
+    let empty = setup.tmp.path().join("empty");
+    fs::create_dir(&empty).unwrap();
+    assert!(
+        setup
+            .run(&["index", empty.to_str().unwrap()])
+            .status
+            .success()
+    );
+
+    let output = run_live(&setup, "http://127.0.0.1:1", &["classify"], MADE_UP_KEY);
+    let err = stderr(&output);
+    assert!(
+        err.contains("warning: the API key on standard input looks cut off\n"),
+        "{err}"
+    );
+    assert!(!err.contains("add-generic-password"), "{err}");
+    assert!(!err.contains("Keychain"), "{err}");
 }
 
 #[test]

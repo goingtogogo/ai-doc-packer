@@ -9,7 +9,7 @@ test("the key is read from Keychain service aidm-braintrust", () => {
     return { status: 0, stdout: "test-key-not-real\n" };
   });
   assert.equal(key, "test-key-not-real");
-  assert.deepEqual(calls, [["security", ["find-generic-password", "-s", "aidm-braintrust", "-w"]]]);
+  assert.deepEqual(calls, [["/usr/bin/security", ["find-generic-password", "-s", "aidm-braintrust", "-w"]]]);
 });
 
 test("no item, or an empty one, means no key", () => {
@@ -24,14 +24,17 @@ test("the model's key is read from aidm-nebius, or the service AIDM_KEYCHAIN_SER
     if (before === undefined) delete process.env.AIDM_KEYCHAIN_SERVICE;
     else process.env.AIDM_KEYCHAIN_SERVICE = before;
   });
-  const services: string[] = [];
-  const read = () => readNebiusKey((_command, args) => {
-    services.push(args[2]);
+  const calls: Array<[string, string[]]> = [];
+  const read = () => readNebiusKey((command, args) => {
+    calls.push([command, args]);
     return { status: 0, stdout: "test-key-not-real\n" };
   });
   delete process.env.AIDM_KEYCHAIN_SERVICE;
   assert.equal(read(), "test-key-not-real");
   process.env.AIDM_KEYCHAIN_SERVICE = "aidm-other";
   read();
-  assert.deepEqual(services, ["aidm-nebius", "aidm-other"]);
+  assert.deepEqual(calls, [
+    ["/usr/bin/security", ["find-generic-password", "-s", "aidm-nebius", "-w"]],
+    ["/usr/bin/security", ["find-generic-password", "-s", "aidm-other", "-w"]],
+  ]);
 });

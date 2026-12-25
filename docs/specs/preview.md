@@ -1,7 +1,7 @@
 # Preview column: images and PDFs inside the app
 
 Issue #111. Status: **draft, with the owner's answers worked in** (section 12).
-Tickets 1 and 2 (section 11) are built. Numbers marked "spike" were measured; budgets are targets.
+Tickets 1, 2 and 4 (section 11) are built. Numbers marked "spike" were measured; budgets are targets.
 
 ## 1. What we build
 
@@ -146,8 +146,8 @@ Speed is measured by hand, outside the code. The app has no timing code for the 
   date below 484 px, type below 348 px. All columns
   fit in a window from about 1335 px wide.
 - **The window grows with it.** The app starts at 1040 px. Opening the preview widens a
-  narrower window to 1340 px, so the list keeps all its columns. It never grows past the
-  screen's edge, and doesn't change in full screen. Closing the preview puts the old width
+  narrower window to 1340 px, so the list keeps all its columns. With too little room on the
+  right it moves left; it never grows past the screen's edge, and doesn't change in full screen. Closing the preview puts the old width
   back, unless the user resized the window in between.
 - **Small window:** three columns need 926 px. Below that, the preview takes the list's place,
   and `Esc` or × brings the list back.

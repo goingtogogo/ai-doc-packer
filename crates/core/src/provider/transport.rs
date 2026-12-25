@@ -199,7 +199,15 @@ pub(crate) fn event_stream(events: &[Value]) -> StreamingResponse {
         .map(|event| Ok(Bytes::from(format!("data: {event}\n\n"))))
         .collect();
     chunks.push(Ok(Bytes::from_static(b"data: [DONE]\n\n")));
-    let stream: http_client::BoxedStream = Box::pin(futures_util::stream::iter(chunks));
+    event_stream_reply(Box::pin(futures_util::stream::iter(chunks)))
+}
+
+/// A 200 event stream that never sends anything and never ends.
+pub(crate) fn silent_stream() -> StreamingResponse {
+    event_stream_reply(Box::pin(futures_util::stream::pending()))
+}
+
+fn event_stream_reply(stream: http_client::BoxedStream) -> StreamingResponse {
     let mut reply = Response::new(stream);
     reply.headers_mut().insert(
         "content-type",

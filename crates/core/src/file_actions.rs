@@ -9,14 +9,15 @@ use std::path::{Path, PathBuf};
 use rusqlite::Connection;
 
 use crate::apply::{
-    MAX_SUFFIX, copy_and_hash, create_new_with_suffix, file_id, source_unchanged, suffixed_name,
+    ApplyError, MAX_SUFFIX, copy_and_hash, create_new_with_suffix, file_id, source_unchanged,
+    suffixed_name,
 };
 pub use crate::db::ActionKind;
 use crate::db::{
     DbError, IndexDb, LoggedAction, follow_move, give_back_to_apply, index_copy, log_action,
     set_undone, unindex,
 };
-use crate::index::{self, IndexedFile, file_name};
+use crate::index::{self, IndexedFile, file_name, has_supported_extension};
 
 /// What a move, rename or copy did.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,10 +44,21 @@ pub struct SkippedFile {
 /// Why one file was left where it was.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SkipReason {
-    /// A folder, a symlink, or gone. Only files are moved for now.
+    /// A folder. Only files are moved for now.
     NotAFile,
+    /// A symlink: it could lead anywhere.
+    Link,
+    /// Gone, or its disk is not connected.
+    Missing,
+    /// macOS does not let the app read it.
+    NoPermission,
+    /// The target folder does not take new files.
+    FolderRefused,
+    DiskFull,
     /// Not inside a folder the user added.
     OutsideFolders,
+    /// Dropped from Finder, but not a PDF or a photo, so the list would never show it.
+    NotADocument,
     /// Paths are stored as text in the log.
     NotUtf8,
     /// It is already in that folder with that name.
@@ -55,7 +67,7 @@ pub enum SkipReason {
     OtherDisk,
     /// The disk cannot rename without the risk of overwriting (some exFAT or network disks).
     DiskCannotMove,
-    /// The OS refused (no permission, a read-only disk...), with its message.
+    /// Anything else, with the raw error: for the code, not for the user.
     Failed(String),
 }
 
@@ -167,7 +179,38 @@ pub fn copy_files(
         ActionKind::Copy,
         &target,
         files,
-        |operation_id, file| copy_one(db, operation_id, roots, file, &target),
+        |operation_id, file| {
+            let from = check_file(file, roots)?;
+            copy_one(db, operation_id, from, &target, true)
+        },
+    )
+}
+
+/// Copy `files` the user dropped from Finder into `target_dir`. Like [`copy_files`], but a
+/// file may come from anywhere: the user picked it by hand.
+pub fn copy_dropped_files(
+    db: &IndexDb,
+    roots: &[PathBuf],
+    files: &[PathBuf],
+    target_dir: &Path,
+) -> Result<ActionReport, ActionError> {
+    let target = check_target(target_dir, roots)?;
+    run_each(
+        db,
+        ActionKind::Copy,
+        &target,
+        files,
+        |operation_id, file| {
+            let from = plain_file(file)?;
+            if !has_supported_extension(&from) {
+                return Err(SkipReason::NotADocument);
+            }
+            if from.parent() == Some(target.as_path()) {
+                return Err(SkipReason::AlreadyThere);
+            }
+            // Left out of the index, so the next re-index finds it as new and it gets a label.
+            copy_one(db, operation_id, from, &target, false)
+        },
     )
 }
 
@@ -258,7 +301,7 @@ fn move_one(
     if folder.join(&name) == from {
         return Err(SkipReason::AlreadyThere);
     }
-    let (id, hash) = identify(&from).map_err(failed)?;
+    let (id, hash) = identify(&from).map_err(io_reason)?;
     let (stem, ext) = split_name(&name);
     for n in 1..=MAX_SUFFIX {
         let to = folder.join(suffixed_name(stem, ext, n));
@@ -282,26 +325,24 @@ fn move_one(
 fn copy_one(
     db: &IndexDb,
     operation_id: i64,
-    roots: &[PathBuf],
-    file: &Path,
+    from: PathBuf,
     folder: &Path,
+    add_to_index: bool,
 ) -> Result<DoneFile, SkipReason> {
-    let from = check_file(file, roots)?;
     let from_text = from.to_str().ok_or(SkipReason::NotUtf8)?;
     let name = file_name(&from);
     let (stem, ext) = split_name(&name);
-    let (to, mut dest) =
-        create_new_with_suffix(folder, stem, ext).map_err(|err| failed(err.to_string()))?;
+    let (to, mut dest) = create_new_with_suffix(folder, stem, ext).map_err(create_reason)?;
     let Some(to_text) = to.to_str() else {
         let _ = fs::remove_file(&to);
         return Err(SkipReason::NotUtf8);
     };
     let written = copy_and_hash(&from, &mut dest)
-        .map_err(|err| err.to_string())
+        .map_err(copy_reason)
         .and_then(|hash| {
-            let id = file_id(&dest).map_err(|err| err.to_string())?;
-            let meta = dest.metadata().map_err(|err| err.to_string())?;
-            let modified = meta.modified().map_err(|err| err.to_string())?;
+            let id = file_id(&dest).map_err(failed)?;
+            let meta = dest.metadata().map_err(failed)?;
+            let modified = meta.modified().map_err(failed)?;
             Ok((hash, id, meta.len(), modified))
         });
     let logged = written.and_then(|(hash, id, size, mtime)| {
@@ -311,18 +352,19 @@ fn copy_one(
             mtime,
             hash,
         };
-        let tx = db.transaction().map_err(|err| err.to_string())?;
-        log_action(&tx, operation_id, from_text, to_text, &indexed.hash, id)
-            .and_then(|()| index_copy(&tx, &indexed, to_text))
-            .map_err(|err| err.to_string())?;
-        tx.commit().map_err(|err| err.to_string())
+        let tx = db.transaction().map_err(failed)?;
+        log_action(&tx, operation_id, from_text, to_text, &indexed.hash, id).map_err(failed)?;
+        if add_to_index {
+            index_copy(&tx, &indexed, to_text).map_err(failed)?;
+        }
+        tx.commit().map_err(failed)
     });
     match logged {
         Ok(()) => Ok(DoneFile { from, to }),
-        Err(message) => {
+        Err(reason) => {
             // Our own new copy, made a moment ago with `create_new`: never left unlogged.
             let _ = fs::remove_file(&to);
-            Err(SkipReason::Failed(message))
+            Err(reason)
         }
     }
 }
@@ -493,18 +535,27 @@ fn identify(path: &Path) -> io::Result<((u64, u64), String)> {
 
 /// The file's absolute path, if it is a plain file inside an added folder.
 fn check_file(path: &Path, roots: &[PathBuf]) -> Result<PathBuf, SkipReason> {
-    match fs::symlink_metadata(path) {
-        Ok(meta) if meta.is_file() => {}
-        _ => return Err(SkipReason::NotAFile),
+    let full = plain_file(path)?;
+    if !inside(&full, roots) {
+        return Err(SkipReason::OutsideFolders);
+    }
+    Ok(full)
+}
+
+/// The file's absolute path, if it is a plain file: not a folder or a link.
+fn plain_file(path: &Path) -> Result<PathBuf, SkipReason> {
+    let meta = fs::symlink_metadata(path).map_err(io_reason)?;
+    if meta.is_symlink() {
+        return Err(SkipReason::Link);
+    }
+    if !meta.is_file() {
+        return Err(SkipReason::NotAFile);
     }
     let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
         return Err(SkipReason::NotAFile);
     };
-    let parent = parent.canonicalize().map_err(failed)?;
+    let parent = parent.canonicalize().map_err(io_reason)?;
     let full = parent.join(name);
-    if !inside(&full, roots) {
-        return Err(SkipReason::OutsideFolders);
-    }
     if full.to_str().is_none() {
         return Err(SkipReason::NotUtf8);
     }
@@ -566,6 +617,31 @@ fn utf8(path: &Path) -> Result<&str, ActionError> {
 
 fn failed<E: ToString>(err: E) -> SkipReason {
     SkipReason::Failed(err.to_string())
+}
+
+fn io_reason(err: io::Error) -> SkipReason {
+    match err.kind() {
+        io::ErrorKind::NotFound => SkipReason::Missing,
+        io::ErrorKind::PermissionDenied => SkipReason::NoPermission,
+        io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => SkipReason::DiskFull,
+        _ => failed(err),
+    }
+}
+
+/// Why the bytes could not be copied.
+fn copy_reason(err: ApplyError) -> SkipReason {
+    match err {
+        ApplyError::Io { source, .. } => io_reason(source),
+        other => failed(other),
+    }
+}
+
+/// Why the new file could not be made: here a refusal is about the folder, not the source.
+fn create_reason(err: ApplyError) -> SkipReason {
+    match copy_reason(err) {
+        SkipReason::DiskFull => SkipReason::DiskFull,
+        _ => SkipReason::FolderRefused,
+    }
 }
 
 #[cfg(test)]

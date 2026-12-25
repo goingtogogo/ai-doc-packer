@@ -141,6 +141,8 @@ flowchart TD
 - Apply and the agent only **copy**. They never move, rename, delete or overwrite your files.
 - You can move, rename and paste your own files in the list (drag onto a folder, ⌘X then ⌘V,
   Enter to rename), only inside folders you added. Nothing is overwritten, and ⌘Z undoes it.
+- You can drag PDFs and photos from Finder onto a folder in the list. They are copied there and
+  labelled like any new file; the originals stay where they are.
 - If a name is already taken in the pack folder, the copy gets a suffix.
 - Copying only happens when **you** press Apply. The agent can only propose.
 - Every apply is logged. Undo removes a copy only if it is the exact same file the app
@@ -155,7 +157,7 @@ flowchart TD
 - Adding a folder starts indexing and labelling in the background (see above).
 - Click a file's type tag to pick another type. Labelling never replaces a type you picked.
 - Space or a double-click shows the selected file (a PDF's first page, or an image) in a column
-  next to the list. `↑/↓` moves to the next file. It is read only: pictures are drawn on your
+  next to the list. `↑/↓` moves to the next file, ⤢ makes it fill the window. It is read only: pictures are drawn on your
   Mac, kept in memory and never sent. ⌘Y opens the file in macOS Quick Look instead.
 - Right-click a file for: Add to Chat, Open in Quick Look, Reveal in Finder, Copy, Cut, Paste, Copy
   Path and Rename.
