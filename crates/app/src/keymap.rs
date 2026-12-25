@@ -163,7 +163,7 @@ mod tests {
     use gpui_kit::{KeyContext, Keymap, Keystroke};
 
     /// What `key` does first with the keyboard in `context`, and what it is passed on to.
-    fn actions(key: &str, context: &str) -> Vec<&'static str> {
+    fn actions(key: &'static str, context: &str) -> Vec<&'static str> {
         let contexts = [WINDOW_CONTEXT, context].map(|name| KeyContext::parse(name).unwrap());
         let key = Keystroke::parse(key).unwrap();
         let (found, _) = Keymap::new(bindings()).bindings_for_input(&[key], &contexts);
