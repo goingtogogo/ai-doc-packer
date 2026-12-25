@@ -1,0 +1,134 @@
+//! The preview column (docs/specs/preview.md): shows the file selected in the list. All
+//! reading and drawing is on background threads; pictures live in memory only.
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use async_channel::Receiver;
+use gpui_kit::{Context, Entity, EventEmitter, Task};
+
+use crate::file_list::{FileList, Picked};
+use crate::rows::Row;
+use crate::theme::tokens;
+
+mod cache;
+mod drawer;
+mod state;
+mod view;
+
+use drawer::Done;
+use state::{Details, State};
+
+/// How long the user stays on a file before the files beside it are drawn too, and before
+/// "Loading…" shows for one that is still not ready.
+const REST: Duration = Duration::from_millis(150);
+
+pub enum PreviewEvent {
+    Close,
+    OpenInQuickLook(PathBuf),
+}
+
+pub struct Preview {
+    open: bool,
+    state: State,
+    /// The user has stayed on this file for [`REST`].
+    rested: bool,
+    // GPUI cancels a task when it is dropped, so running tasks are kept here.
+    _rest: Task<()>,
+    _results: Task<()>,
+}
+
+impl EventEmitter<PreviewEvent> for Preview {}
+
+impl Preview {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        let (state, results) = State::new();
+        Self {
+            open: false,
+            state,
+            rested: false,
+            _rest: Task::ready(()),
+            _results: Self::take_results(results, cx),
+        }
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
+    /// Opens the column on the list's file. `scale` is the screen's pixels per point.
+    pub fn open(&mut self, list: &Entity<FileList>, scale: f32, cx: &mut Context<Self>) {
+        self.open = true;
+        self.follow(list, scale, cx);
+        cx.notify();
+    }
+
+    /// Closes the column and forgets every picture.
+    pub fn close(&mut self, cx: &mut Context<Self>) {
+        self.open = false;
+        self._rest = Task::ready(());
+        self.state.clear();
+        cx.notify();
+    }
+
+    /// Shows what the list has selected now. Called on every change in the list, so it does
+    /// nothing when the file is the same.
+    pub fn follow(&mut self, list: &Entity<FileList>, scale: f32, cx: &mut Context<Self>) {
+        if !self.open {
+            return;
+        }
+        let list = list.read(cx);
+        let row = match list.picked() {
+            Picked::File(row) => Some(row),
+            Picked::Nothing => None,
+            Picked::SearchTyped => self.state.path().and_then(|path| list.row(path)),
+        };
+        let details = row.map(Details::of);
+        let beside = list.files_beside();
+        let width_px = (view::page_width(&tokens().layout) * scale).round() as u32;
+        let change = self.state.show(details, beside, width_px);
+        if change.file {
+            self.rested = false;
+            self.wait_for_rest(cx);
+        }
+        if change.file || change.details {
+            cx.notify();
+        }
+    }
+
+    fn wait_for_rest(&mut self, cx: &mut Context<Self>) {
+        self._rest = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(REST).await;
+            let _ = this.update(cx, |preview, cx| {
+                preview.rested = true;
+                preview.state.draw_beside();
+                cx.notify();
+            });
+        });
+    }
+
+    fn take_results(results: Receiver<Done>, cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            while let Ok(done) = results.recv().await {
+                let updated = this.update(cx, |preview, cx| {
+                    if preview.state.drawn(done) {
+                        cx.notify();
+                    }
+                });
+                // The window was closed.
+                if updated.is_err() {
+                    return;
+                }
+            }
+        })
+    }
+
+    /// Forgets the pictures of files no longer in the list, as after removing a folder.
+    pub fn keep_only(&mut self, rows: &[Row]) {
+        if self.open {
+            let paths: HashSet<&Path> = rows.iter().map(|row| row.path.as_path()).collect();
+            self.state.keep_only(&paths);
+        }
+    }
+}

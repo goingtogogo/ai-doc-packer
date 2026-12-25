@@ -1,7 +1,7 @@
 # Preview column: images and PDFs inside the app
 
 Issue #111. Status: **draft, with the owner's answers worked in** (section 12).
-Nothing is built yet. Numbers marked "spike" were measured; budgets are targets.
+Tickets 1 and 2 (section 11) are built. Numbers marked "spike" were measured; budgets are targets.
 
 ## 1. What we build
 

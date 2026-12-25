@@ -1,4 +1,4 @@
-//! Drawing the window: the top bar, the two sides, the footer with progress and cost, and the
+//! Drawing the window: the top bar, the columns, the footer with progress and cost, and the
 //! window-wide key actions.
 
 use gpui_kit::component::breadcrumb::Breadcrumb;
@@ -21,8 +21,8 @@ use crate::agent_panel::view::BUTTON_PADDING;
 use crate::assets::{BACKGROUND, GRAIN};
 use crate::file_list::FileList;
 use crate::keymap::{
-    AddFolder, ApplyPlan, CloseSettings, FocusAgentInput, NewChat, ToggleFullScreen,
-    ToggleSettings, UndoApply,
+    AddFolder, ApplyPlan, ClosePreview, CloseSettings, FocusAgentInput, NewChat, ToggleFullScreen,
+    TogglePreview, ToggleSettings, UndoApply,
 };
 use crate::library::Library;
 use crate::meter::{cost_text, details_text};
@@ -58,6 +58,12 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &NewChat, _, cx| {
                 this.panel.update(cx, |panel, cx| panel.clear(cx))
             }))
+            .on_action(
+                cx.listener(|this, _: &TogglePreview, window, cx| this.toggle_preview(window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ClosePreview, window, cx| this.escape_preview(window, cx)),
+            )
             .on_action(|_: &ToggleFullScreen, window, _| window.toggle_fullscreen())
             .on_action(
                 cx.listener(|this, _: &ToggleSettings, window, cx| {
@@ -93,6 +99,13 @@ impl Render for Workspace {
                             .overflow_hidden()
                             .child(self.file_list.clone()),
                     )
+                    .children(self.preview.read(cx).is_open().then(|| {
+                        div()
+                            .w(px(tokens().layout.preview_width))
+                            .flex_shrink_0()
+                            .h_full()
+                            .child(self.preview.clone())
+                    }))
                     .child(
                         div()
                             .w(px(tokens().layout.chat_width))

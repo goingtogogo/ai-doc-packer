@@ -23,6 +23,7 @@ mod library;
 mod meter;
 mod pipeline;
 mod plan_card;
+mod preview;
 mod quick_look;
 mod rows;
 mod selection;

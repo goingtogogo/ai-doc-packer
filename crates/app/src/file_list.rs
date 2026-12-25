@@ -52,10 +52,21 @@ pub struct FileList {
     clipboard: Option<edit::Clipboard>,
     /// The file whose name is being edited, if any.
     renaming: Option<edit::Renaming>,
+    /// Typing in the search box cleared the selection, and no line was picked since.
+    search_typed: bool,
     _subscriptions: Vec<Subscription>,
 }
 
 impl EventEmitter<FileListEvent> for FileList {}
+
+/// What the list has selected, for the preview column.
+pub enum Picked<'a> {
+    File(&'a Row),
+    /// A folder, or no line at all.
+    Nothing,
+    /// Nothing, but only because the user typed a search: the last file stays in the preview.
+    SearchTyped,
+}
 
 impl FileList {
     pub fn new(library: Entity<Library>, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -93,6 +104,7 @@ impl FileList {
             quick_look: QuickLook::default(),
             clipboard: None,
             renaming: None,
+            search_typed: false,
             _subscriptions: subscriptions,
         }
     }
@@ -155,6 +167,7 @@ impl FileList {
         self.refresh_lines();
         // The old selection points into the old list; start again from the top.
         self.selection.clear();
+        self.search_typed = true;
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         cx.notify();
     }
@@ -225,6 +238,7 @@ impl FileList {
     /// A click on line `ix`: Shift takes the range, ⌘ adds or removes the line. Ctrl is
     /// left alone, as ctrl-click is the Mac's right-click.
     fn click_line(&mut self, ix: usize, shift: bool, cmd: bool, cx: &mut Context<Self>) {
+        self.search_typed = false;
         if shift {
             self.selection.extend_to(ix);
         } else if cmd {
@@ -255,39 +269,50 @@ impl FileList {
         }
     }
 
-    /// Space: preview the line the keyboard is on (the last one clicked when several
-    /// are selected), or shut the preview already open.
-    fn toggle_preview(&mut self) {
-        if self.quick_look.is_open() {
-            self.quick_look.close();
-        } else if let Some(path) = selected_file(&self.lines, &self.rows, self.selection.head()) {
-            self.quick_look.open(path);
+    /// ⌘Y and the menu: shows the file the keyboard is on in Quick Look.
+    fn quick_look_selected(&mut self) {
+        if let Some(row) = selected_row(&self.lines, &self.rows, self.selection.head()) {
+            self.quick_look.open(&row.path);
         }
     }
 
-    /// The menu's Quick Look: shows the clicked file, replacing any preview, never shuts it.
-    fn show_preview(&mut self) {
-        if let Some(path) = selected_file(&self.lines, &self.rows, self.selection.head()) {
-            self.quick_look.open(path);
-        }
+    pub fn open_quick_look(&mut self, path: &Path) {
+        self.quick_look.open(path);
     }
 
-    /// Double-click: just this line is selected, and it is shown.
+    /// Double-click: just this line is selected, and the preview column shows it.
     fn preview_line(&mut self, ix: usize, cx: &mut Context<Self>) {
+        self.search_typed = false;
         self.selection.select_one(Some(ix));
         self.show_head(cx);
-        if let Some(path) = selected_file(&self.lines, &self.rows, Some(ix)) {
-            self.quick_look.open(path);
-        }
+        cx.emit(FileListEvent::OpenPreview);
     }
 
-    /// Esc: shut the preview, or let Esc go on to the next binding (closing Settings).
-    fn close_preview(&mut self, cx: &mut Context<Self>) {
+    /// Esc: shuts Quick Look, or passes the key on to close the preview column or Settings.
+    fn close_quick_look(&mut self, cx: &mut Context<Self>) {
         if self.quick_look.is_open() {
             self.quick_look.close();
         } else {
             cx.propagate();
         }
+    }
+
+    /// What the preview column should show.
+    pub fn picked(&self) -> Picked<'_> {
+        match selected_row(&self.lines, &self.rows, self.selection.head()) {
+            Some(row) => Picked::File(row),
+            None if self.selection.head().is_none() && self.search_typed => Picked::SearchTyped,
+            None => Picked::Nothing,
+        }
+    }
+
+    pub fn row(&self, path: &Path) -> Option<&Row> {
+        self.rows.iter().find(|row| row.path == path)
+    }
+
+    /// The files ↓ and ↑ reach next.
+    pub fn files_beside(&self) -> Vec<PathBuf> {
+        files_beside(&self.lines, &self.rows, self.selection.head())
     }
 
     fn on_filter_event(
@@ -345,11 +370,22 @@ fn reselect(
 }
 
 /// The file on the selected line; none for a folder or no selection.
-fn selected_file<'a>(lines: &[Line], rows: &'a [Row], selected: Option<usize>) -> Option<&'a Path> {
+fn selected_row<'a>(lines: &[Line], rows: &'a [Row], selected: Option<usize>) -> Option<&'a Row> {
     match lines.get(selected?)?.kind {
-        LineKind::File(row_ix) => rows.get(row_ix).map(|row| row.path.as_path()),
+        LineKind::File(row_ix) => rows.get(row_ix),
         LineKind::Folder { .. } => None,
     }
+}
+
+/// The nearest file below the selected line, then the nearest above; folders are skipped.
+fn files_beside(lines: &[Line], rows: &[Row], selected: Option<usize>) -> Vec<PathBuf> {
+    let Some(ix) = selected else {
+        return Vec::new();
+    };
+    let file = |ix: usize| selected_row(lines, rows, Some(ix)).map(|row| row.path.clone());
+    let below = (ix + 1..lines.len()).find_map(file);
+    let above = (0..ix).rev().find_map(file);
+    below.into_iter().chain(above).collect()
 }
 
 /// One flag per row, true where it passes the filter; none when the filter is empty.
@@ -380,6 +416,30 @@ mod tests {
         crate::rows::make_row(&file, None, None)
     }
 
+    fn selected_path<'a>(lines: &[Line], rows: &'a [Row], ix: Option<usize>) -> Option<&'a Path> {
+        selected_row(lines, rows, ix).map(|row| row.path.as_path())
+    }
+
+    #[test]
+    fn the_files_beside_are_the_nearest_ones_past_any_folder() {
+        let rows = [
+            row("visa/passport.pdf"),
+            row("lease.pdf"),
+            row("payslip.pdf"),
+        ];
+        let tree = Tree::build(&["/docs".into()], &rows, None);
+        let lines = open_lines(&tree); // docs/, visa/, passport, lease, payslip
+        let beside = |ix| files_beside(&lines, &rows, ix);
+        let [passport, lease, payslip] = ["visa/passport.pdf", "lease.pdf", "payslip.pdf"]
+            .map(|name| Path::new("/docs").join(name));
+
+        assert_eq!(beside(Some(3)), [payslip, passport.clone()]);
+        assert_eq!(beside(Some(2)), std::slice::from_ref(&lease));
+        assert_eq!(beside(Some(4)), [lease]);
+        assert_eq!(beside(Some(0)), [passport]);
+        assert!(beside(None).is_empty());
+    }
+
     #[test]
     fn only_a_selected_file_line_gives_a_path_to_preview() {
         let rows = [row("passport.pdf")];
@@ -393,12 +453,12 @@ mod tests {
             .position(|line| matches!(line.kind, LineKind::Folder { .. }));
 
         assert_eq!(
-            selected_file(&lines, &rows, file_ix),
+            selected_path(&lines, &rows, file_ix),
             Some(Path::new("/docs/passport.pdf"))
         );
-        assert_eq!(selected_file(&lines, &rows, folder_ix), None);
-        assert_eq!(selected_file(&lines, &rows, None), None);
-        assert_eq!(selected_file(&lines, &rows, Some(99)), None);
+        assert_eq!(selected_path(&lines, &rows, folder_ix), None);
+        assert_eq!(selected_path(&lines, &rows, None), None);
+        assert_eq!(selected_path(&lines, &rows, Some(99)), None);
     }
 
     #[test]
@@ -415,7 +475,7 @@ mod tests {
 
         assert_eq!(selection.count(), 2);
         assert_eq!(
-            selected_file(&lines, &rows, selection.head()),
+            selected_path(&lines, &rows, selection.head()),
             Some(Path::new("/docs/lease.pdf"))
         );
     }
