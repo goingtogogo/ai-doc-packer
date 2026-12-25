@@ -83,7 +83,7 @@ fn page_text(doc: &Document, number: u32) -> Result<String, OutputError> {
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::path::PathBuf;
 
