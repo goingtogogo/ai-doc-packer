@@ -1625,10 +1625,12 @@ name = "doc-packer"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-channel",
  "chrono",
  "dirs 7.0.0",
  "doc-packer-core",
  "gpui-kit",
+ "notify",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-core-foundation",

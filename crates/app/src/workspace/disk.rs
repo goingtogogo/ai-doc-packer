@@ -1,0 +1,165 @@
+//! Following the disk: the folder watcher wakes this, it asks the [`Follower`] what to do,
+//! and the library does it. It lives here because only the root knows if the chat is busy.
+
+use std::collections::HashSet;
+use std::time::{Duration, Instant};
+
+use async_channel::Receiver;
+use gpui_kit::{AppContext as _, Context, Task};
+
+use crate::follow::Step;
+use crate::indexer::{DiskCheck, FilesToLabel, check_disk};
+use crate::watch;
+use crate::workspace::Workspace;
+
+/// Wait after a change before looking, so a burst is one check; also the pace of retries.
+const TICK: Duration = Duration::from_millis(300);
+
+impl Workspace {
+    /// Runs for as long as the window is open. Asleep until the watcher says something changed.
+    pub(super) fn follow_disk(changed: Receiver<()>, cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            while changed.recv().await.is_ok() {
+                let mut dirty = true;
+                loop {
+                    cx.background_executor().timer(TICK).await;
+                    dirty |= changed.try_recv().is_ok();
+                    let step = this.update(cx, |workspace, cx| workspace.follow_step(dirty, cx));
+                    dirty = false;
+                    match step {
+                        Ok(Step::Idle) => break,
+                        Ok(_) => {}
+                        // The window was closed.
+                        Err(_) => return,
+                    }
+                }
+            }
+        })
+    }
+
+    /// Watches the folders now in the settings, then checks them once: at start, after the
+    /// folder list changes, and when the user comes back to the app (after sleep, or with
+    /// a drive plugged in again).
+    pub(super) fn watch_folders(&mut self, cx: &mut Context<Self>) {
+        let library = self.library.read(cx);
+        let folders = library.settings().folders.clone();
+        if folders.is_empty() {
+            self.watcher = None;
+            return;
+        }
+        let own_dirs = library.own_dirs();
+        let changed = self.changed.clone();
+        let work = cx.background_spawn(async move { watch::watch(&folders, own_dirs, changed) });
+        self._watch = cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |workspace, cx| {
+                match result {
+                    Ok(watcher) => {
+                        let old = workspace.watcher.replace(watcher);
+                        // Stopping one waits for its thread, so not on the UI thread.
+                        cx.background_spawn(async move { drop(old) }).detach();
+                    }
+                    Err(err) => workspace.set_status(&format!("{err:#}"), cx),
+                }
+                // Whatever changed before the watcher was up.
+                let _ = workspace.changed.try_send(());
+            });
+        });
+    }
+
+    fn follow_step(&mut self, dirty: bool, cx: &mut Context<Self>) -> Step {
+        if dirty {
+            self.follower.disk_changed();
+        }
+        let step = self.follower.step(Instant::now(), self.index_in_use(cx));
+        if step == Step::Check {
+            self.check_disk(cx);
+        }
+        step
+    }
+
+    /// Like `index_busy`, but says nothing: the user did not ask for this run.
+    fn index_in_use(&self, cx: &Context<Self>) -> bool {
+        self.library.read(cx).is_busy() || self.panel.read(cx).is_busy()
+    }
+
+    fn check_disk(&mut self, cx: &mut Context<Self>) {
+        let library = self.library.read(cx);
+        let Some(db) = library.db_path() else { return };
+        let folders = library.settings().folders.clone();
+        let new_files = self.follower.new_files().clone();
+        self.follower.check_started();
+        let work = cx.background_spawn(async move { check_disk(&db, &folders, &new_files) });
+        self._check = cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |workspace, cx| workspace.disk_checked(result, cx));
+        });
+    }
+
+    fn disk_checked(&mut self, result: anyhow::Result<DiskCheck>, cx: &mut Context<Self>) {
+        self.follower.check_ended();
+        let check = match result {
+            Ok(check) => check,
+            Err(err) => {
+                // Not tried again until the next change, or it would fail in a loop.
+                self.follower.drop_batch();
+                return self.set_status(&format!("{err:#}"), cx);
+            }
+        };
+        let now = Instant::now();
+        if self.index_in_use(cx) {
+            // Started during the check, so the answer may be out of date.
+            self.follower.disk_changed();
+        } else if !check.matches {
+            self.follower.found_difference(now);
+            self.library
+                .update(cx, |library, cx| library.start_sync(cx));
+        } else if self.follower.batch_ready(now) {
+            self.label_batch(check.unlabelled, cx);
+        }
+        cx.notify();
+    }
+
+    /// Labels the new files, or lets the footer ask first when there are many.
+    fn label_batch(&mut self, unlabelled: HashSet<String>, cx: &mut Context<Self>) {
+        // Not agreed to sending yet: a file dropped in Finder must not open the notice.
+        if !self.may_send(cx) {
+            return self.follower.drop_batch();
+        }
+        if let Some(files) = self.follower.take_batch(unlabelled) {
+            self.label_new_files(files, cx);
+        }
+    }
+
+    fn may_send(&self, cx: &Context<Self>) -> bool {
+        // Offline nothing leaves the Mac, so there is nothing to agree to.
+        self.library
+            .read(cx)
+            .settings()
+            .provider_notice_acknowledged
+            || self.panel.read(cx).offline_note().is_some()
+    }
+
+    fn label_new_files(&mut self, files: HashSet<String>, cx: &mut Context<Self>) {
+        // Results are added to the status line, and these runs would pile up in it.
+        self.set_status("", cx);
+        let library = self.library.clone();
+        self.classify_unlabelled(&library, FilesToLabel::Only(files), cx);
+    }
+
+    /// "Label" under the list.
+    pub(super) fn accept_labelling(&mut self, cx: &mut Context<Self>) {
+        // Says why and keeps the question.
+        if self.index_busy(cx) {
+            return;
+        }
+        let files = self.follower.accept();
+        self.label_new_files(files, cx);
+    }
+
+    /// "Not now" under the list.
+    pub(super) fn decline_labelling(&mut self, cx: &mut Context<Self>) {
+        self.follower.decline();
+        cx.notify();
+    }
+}

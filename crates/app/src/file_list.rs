@@ -66,8 +66,8 @@ impl FileList {
         let subscriptions = vec![
             cx.subscribe_in(&filter, window, Self::on_filter_event),
             cx.subscribe(&library, |list, _, event, cx| {
-                if matches!(event, LibraryEvent::RowsChanged) {
-                    list.rows_changed(cx)
+                if let LibraryEvent::RowsChanged { keep_scroll } = event {
+                    list.rows_changed(*keep_scroll, cx)
                 }
             }),
             // The empty-list message depends on whether an index run is going.
@@ -119,7 +119,7 @@ impl FileList {
 
     /// The rows are read again after every run, index and file action, so the selection
     /// (and the breadcrumb that follows it) is found again by path, not reset.
-    fn rows_changed(&mut self, cx: &mut Context<Self>) {
+    fn rows_changed(&mut self, keep_scroll: bool, cx: &mut Context<Self>) {
         let head = self.selection.head().and_then(|ix| self.path_of(ix));
         let marked: Vec<PathBuf> = self
             .selection
@@ -137,7 +137,11 @@ impl FileList {
         self.matches = match_flags(&self.rows, &query);
         self.refresh_lines();
         self.selection = reselect(&self.tree, &self.rows, &self.lines, head, &marked);
-        self.show_head(cx);
+        if keep_scroll {
+            cx.notify();
+        } else {
+            self.show_head(cx);
+        }
     }
 
     fn path_of(&self, ix: usize) -> Option<PathBuf> {

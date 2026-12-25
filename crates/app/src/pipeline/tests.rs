@@ -582,6 +582,7 @@ fn a_message_after_a_folder_was_classified_goes_straight_to_the_agent() {
             meter: input.classify.meter.clone(),
         },
         keychain_service: None,
+        files: crate::indexer::FilesToLabel::AllExcept(Default::default()),
     };
     run_classify(&input.db_path, &on_add_run, &IndexJob::classifying(), None).unwrap();
     // Agent turns only: a classify request here would get a plan and fail the run.

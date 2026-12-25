@@ -43,7 +43,7 @@ type MenuBuilder = Box<dyn Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -
 
 impl Render for FileList {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let empty = self.rows.is_empty() && !self.library.read(cx).is_indexing();
+        let empty = self.rows.is_empty() && !self.library.read(cx).shows_progress();
         let body = if empty {
             let folders = self.library.read(cx).settings().folders.len();
             if folders == 0 {
