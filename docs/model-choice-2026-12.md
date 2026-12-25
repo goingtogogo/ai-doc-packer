@@ -8,12 +8,12 @@ Issue [#122](https://github.com/goingtogogo/ai-doc-packer/issues/122), follow-up
 
 - **Use one model for everything: `deepseek-ai/DeepSeek-V4.1-Flash-1017`,** with "thinking"
   turned off for reading scans and a 60 second limit there instead of 20.
+- **It passed the full test:** 54 of 55 runs, against 49 for MiniMax-M3, at nearly the same cost
+  ($0.209 against $0.197 for the whole run). No case scored lower than with MiniMax-M3.
+- **It reads scans now.** All 48 image calls finished, 36 in a separate image test and 12 in the
+  full run. With the default settings, 7 of 12 had timed out.
 - **Backup: `nvidia/Nemotron-3.5-Super-VL`.** It looks the least likely to go in the next
-  removal batch, and it read 11 of 12 images in our run.
-- **Not proven yet:** DeepSeek timed out on 7 of 12 images, so its perfect pack score came
-  with those files unread. The likely cause is that it "thinks" too long, which we can turn
-  off, but we have not tested it reading images that way. The [test plan](#test-plan) should
-  cost about $0.30.
+  removal batch.
 - **Main risk:** DeepSeek's model names are short-lived on Nebius. Expect to move to the next
   version within a few months.
 
@@ -50,8 +50,13 @@ Both take text and images, support tool calling and structured output, and are p
 
 - The [golden set](../evals/README.md): 23 cases on synthetic documents, run live through the
   `docpack` command line. Each agent case ran 3 times. Each classify case ran once.
-- One run per candidate on 25 December 2026, with the candidate in all three roles. The
-  20 second timeout and the 4,000 token limit stayed at their defaults, with no tuning.
+- Three runs on 25 December 2026, each with one model in all three roles:
+  - **Nemotron** and **DeepSeek, default settings**: 20 second timeout, no tuning.
+  - **DeepSeek, tuned**: thinking off and a 60 second limit, for reading images only. Agent and
+    classify kept the default settings. Nemotron was the classify fallback, but was never needed.
+- An **image test** before the tuned run: the 12 scans and photos, read and classified 3 times,
+  each time from an empty index. The type and four dates were checked against
+  `evals/datasets/v1/documents.json`. A one-off script ran it; the script is not in the repo.
 - The baseline is the last MiniMax-M3 run, from 13 December. The cases' questions and expected
   answers, the documents and the prompts are the same. The code that reads, classifies and
   picks files was tidied in between, with no change meant to affect results. MiniMax-M3 can't
@@ -61,75 +66,124 @@ Both take text and images, support tool calling and structured output, and are p
 
 ## Results
 
-Pass rate is the mean over cases, with passed runs / all runs in brackets.
+### Pass rate
 
-| case type | cases | MiniMax-M3 | Nemotron | DeepSeek |
+The mean over cases, with passed runs / all runs in brackets.
+
+| case type | cases | MiniMax-M3 | Nemotron | DeepSeek, default | **DeepSeek, tuned** |
+|---|---|---|---|---|---|
+| classify | 7 | 1.00 (7/7) | 0.86 (6/7) | 0.71 (5/7) | **1.00** (7/7) |
+| ask | 8 | 0.83 (20/24) | 0.75 (18/24) | 1.00 (24/24) | **0.96** (23/24) |
+| refuse | 2 | 1.00 (6/6) | 1.00 (6/6) | 1.00 (6/6) | **1.00** (6/6) |
+| pack | 6 | 0.89 (16/18) | 0.67 (12/18) | 1.00 (18/18) | **1.00** (18/18) |
+| **all** | 23 | **0.91** (49/55) | **0.78** (42/55) | **0.91** (53/55) | **0.99** (54/55) |
+
+### Cases where the models differ
+
+The other 13 cases passed every run with every model.
+
+| case | MiniMax-M3 | Nemotron | DeepSeek, default | DeepSeek, tuned |
 |---|---|---|---|---|
-| classify | 7 | 1.00 (7/7) | 0.86 (6/7) | 0.71 (5/7) |
-| ask | 8 | 0.83 (20/24) | 0.75 (18/24) | 1.00 (24/24) |
-| refuse | 2 | 1.00 (6/6) | 1.00 (6/6) | 1.00 (6/6) |
-| pack | 6 | 0.89 (16/18) | 0.67 (12/18) | 1.00 (18/18) |
-| **all** | 23 | **0.91** (49/55) | **0.78** (42/55) | **0.91** (53/55) |
+| classify-p45-not-p60 | 1/1 | 0/1 | 0/1 | 1/1 |
+| classify-bank-statement-photo | 1/1 | 1/1 | 0/1 | 1/1 |
+| passport-expiry-priya | 1/3 | 2/3 | 3/3 | 2/3 |
+| latest-payslip-date-priya | 2/3 | 2/3 | 3/3 | 3/3 |
+| p60-employer-priya | 2/3 | 3/3 | 3/3 | 3/3 |
+| passport-expiry-by-name-priya | 3/3 | 2/3 | 3/3 | 3/3 |
+| p60-employer-jordan | 3/3 | 0/3 | 3/3 | 3/3 |
+| pack-uk-visa-priya | 3/3 | 2/3 | 3/3 | 3/3 |
+| pack-uk-visa-jordan | 3/3 | 1/3 | 3/3 | 3/3 |
+| pack-rental-jordan | 1/3 | 0/3 | 3/3 | 3/3 |
 
-| cost of the whole run | MiniMax-M3 | Nemotron | DeepSeek |
+`npm run eval:compare` gives this for the tuned DeepSeek run:
+
+| compared with | better | worse | same | overall |
+|---|---|---|---|---|
+| MiniMax-M3 | 4 | 0 | 19 | 0.91 → 0.99 |
+| Nemotron | 7 | 0 | 16 | 0.78 → 0.99 |
+| DeepSeek, default | 2 | 1 | 20 | 0.91 → 0.99 |
+
+### Cost of a whole run
+
+| | MiniMax-M3 | Nemotron | DeepSeek, default | DeepSeek, tuned |
+|---|---|---|---|---|
+| ask, refuse and pack cases | $0.164 | $0.294 | $0.172 | $0.167 |
+| reading and classifying the files | $0.033 | $0.098 | $0.037 | $0.041 |
+| **total** | **$0.197** | **$0.392** | **$0.209** | **$0.209** |
+
+Calls that time out return no token count, so the default DeepSeek run leaves out its 7
+timeouts. The tuned run read and classified every file for the same total.
+
+### Speed
+
+Median, with the slowest in brackets. MiniMax-M3 has no recorded times.
+
+| | Nemotron | DeepSeek, default | DeepSeek, tuned |
 |---|---|---|---|
-| ask, refuse and pack cases | $0.164 | $0.294 | $0.172 |
-| reading and classifying the files | $0.033 | $0.098 | $0.037 |
-| **total** | **$0.197** | **$0.392** | **$0.209** |
+| one question (ask) | 2.5 s (5.9 s) | 4.6 s (8.7 s) | 2.9 s (5.4 s) |
+| one pack | 13.1 s (28.6 s) | 19.3 s (51.2 s) | 9.6 s (15.2 s) |
+| agent model call | 1.4 s (9.2 s) | 3.0 s (20.2 s) | 1.6 s (9.7 s) |
+| classify call | 2.9 s (6.6 s) | 3.1 s (10.0 s) | 2.2 s (12.3 s) |
+| image call that succeeded | 5.0 s (5.7 s) | 14.5 s (18.9 s) | 2.5 s (3.7 s) |
+| image calls that failed | 1 of 12 (token limit) | 7 of 12 (timed out) | 0 of 12 |
 
-Calls that time out return no token count, so DeepSeek's cost leaves out its 7 timeouts.
-The 7 unread files were also never classified (48 classify calls against Nemotron's 54), so
-DeepSeek did less work for its $0.209.
+The agent calls got faster too, although their settings did not change. So Nebius was probably
+quicker during the tuned run, and part of every gain in the last column may come from that.
 
-| latency, median (slowest) | MiniMax-M3 | Nemotron | DeepSeek |
+### Image test
+
+| pass | image calls finished | files with the right type and dates | cost |
 |---|---|---|---|
-| one question (ask) | not recorded | 2.5 s (5.9 s) | 4.6 s (8.7 s) |
-| one pack | not recorded | 13.1 s (28.6 s) | 19.3 s (51.2 s) |
-| classify call | not recorded | 2.9 s (6.6 s) | 3.1 s (10.0 s) |
-| agent model call | not recorded | 1.4 s (9.2 s) | 3.0 s (20.2 s) |
-| image call that succeeded | not recorded | 5.0 s (5.7 s) | 14.5 s (18.9 s) |
-| image calls that failed | not recorded | 1 of 12 (hit the token limit) | 7 of 12 (timed out) |
+| 1 | 12 of 12 | 11 of 12 | $0.013 |
+| 2 | 12 of 12 | 11 of 12 | $0.013 |
+| 3 | 12 of 12 | 11 of 12 | $0.013 |
 
-No call went to the fallback model (Qwen), so no other model's answers are mixed in. The
+- The median image call took 2.3 s and the slowest 6.3 s. Each reply was 42 to 337 tokens.
+- The same file missed in every pass: the bank statement photo has no issue date in the result,
+  and the dataset expects the last day of the statement period. The photo shows the period but
+  no issue date, so an empty field is a fair answer. Its type and period were right.
+
+No call in any run went to a fallback model, so no other model's answers are mixed in. The
 rules-only picker, which uses no model, made three of Nemotron's packs. Those count as fails.
 
 ## What went wrong
 
+**DeepSeek, tuned:** one failed run out of 55. Asked when a passport expires, it did not cite
+the current passport file as its source. The other two tries passed.
+
+**DeepSeek, default settings**
+
+- 7 of 12 image calls passed the 20 second limit. An image call has no retry and no fallback,
+  so those files stayed unclassified and the bank statement photo case failed.
+- It missed the end date on the P45. The tuned run got it right with the same classify
+  settings, so that case can go either way.
+- We worried that its perfect pack score came from not seeing the scans, since every wrong file
+  the other two models picked was a scan or a photo. The tuned run settles this: it read all 12
+  and still scored 18/18.
+
 **Nemotron**
 
-- It gave the wrong employer for one P60 in all 3 runs.
+- It gave the wrong employer for one P60 in all 3 runs, and missed the end date on the P45.
 - Six of its 18 pack runs failed. In three it picked the wrong file: twice a scanned copy of a
   payslip in place of another month's, once a photo in place of the driving licence PDF.
 - In the other three the rules-only picker made the pack. Three of its agent calls hit the
   token limit, which is the likely cause. A higher limit might help; we did not test it.
 
-**DeepSeek**
-
-- 7 of 12 image calls passed the 20 second limit. An image call has no retry and no fallback,
-  so those files stay unclassified and the agent can't use them. This is why the bank
-  statement photo case failed.
-- **This may flatter its pack score.** Every wrong file the other two models put in a pack was
-  a scan or a photo. If DeepSeek could not read those files, it could not pick them. The
-  results file does not say which files timed out, so we can't tell.
-- Its slowest agent call took 20.2 s. That is allowed: for the agent, the 20 second limit
-  applies to silence in the reply, not to the whole call. For images it covers the whole call.
-
-**Both** missed the end date on the P45, which MiniMax-M3 read correctly.
-
 ## How far to trust this
 
-- One run per model and 3 tries per agent case is a small sample. A gap of one or two runs in
-  a row of the table can be chance.
-- The pack gap (12/18 against 18/18) mixes three things: wrong picks, Nemotron's token limit
-  and scans DeepSeek may not have seen. The ask gap (18/24 against 24/24) is better evidence.
+- One run per setup and 3 tries per agent case is a small sample. A gap of one or two runs in
+  a row of the table can be chance. That covers DeepSeek's 24/24 against 23/24 on questions,
+  and its 18/18 against MiniMax-M3's 16/18 on packs.
+- The strongest results are the image calls (48 of 48) and packs, where DeepSeek passed 36 of
+  36 runs over its two full runs.
 - Classify has 7 cases with one try each, so one file moves the score by 0.14.
+- The Nemotron fallback has never been used in a run, so it is untested in that job.
 - The documents are synthetic. Real ones may be harder.
 
 ## Can DeepSeek do everything?
 
-Probably yes. It was the best at questions and packs, it accepts images, and published tests
-put its document reading close to the other candidates. The timeouts have a likely cause that
-we can fix:
+**Yes, with the image settings below.** It was the best at questions and packs, and it now reads
+every scan in our test set. This is why it timed out before:
 
 | possible cause | finding |
 |---|---|
@@ -138,19 +192,30 @@ we can fix:
 | Our timeout | **Part of it.** We allow a reply of 4,000 tokens, thinking included, but only 20 seconds for an image. Artificial Analysis now measures this model on Nebius at [about 130 tokens per second](https://artificialanalysis.ai/models/deepseek-v4-1-flash-1017/providers), so a full reply needs about 31 seconds. |
 | Nebius being slow or busy | **Possible.** Nebius advertises [738 tokens per second](https://nebius.com/models/deepseek-ai/DeepSeek-V4.1-Flash-1017). An older Artificial Analysis snapshot showed 437, so speed varies a lot. It also shows 5.1% of calls failing on Nebius, though all 133 agent calls in our run succeeded. |
 
-Our results file does not split thinking from waiting at Nebius, so this is an inference. If
-waiting is the cause, turning thinking off will not fix it, and the longer limit has to. Nebius's
+With thinking off, the slowest of the 48 image calls took 6.3 s, well inside even the old 20
+second limit. That supports thinking as the main cause, but Nebius also seemed faster in the
+later run, so we can't say how much each one did. The 60 second limit stays as a margin. Nebius's
 [vision page](https://docs.tokenfactory.nebius.com/api-reference/examples/vision-capabilities)
 gives no image size or time limits. Its [API description](https://api.tokenfactory.nebius.com/openapi.json)
-accepts `reasoning_effort: "none"`, which our `provider.toml` can already send:
+accepts `reasoning_effort: "none"`, which our `provider.toml` can already send. This is the
+whole tested setup:
 
 ```toml
+[plan]
+model = "deepseek-ai/DeepSeek-V4.1-Flash-1017"
+
+[classify]
+model = "deepseek-ai/DeepSeek-V4.1-Flash-1017"
+
 [vision]
 model = "deepseek-ai/DeepSeek-V4.1-Flash-1017"
 timeout_secs = 60
 
 [vision.extra]
 reasoning_effort = "none"
+
+[secondary]
+model = "nvidia/Nemotron-3.5-Super-VL"
 ```
 
 One limit to know: an A4 page at 150 dpi is slightly over DeepSeek's image cap, so it is shrunk
@@ -242,35 +307,29 @@ only classify has an automatic fallback. That is why the monthly check matters.
 
 ## Recommendation
 
-1. **Main model for all three roles:** DeepSeek-V4.1-Flash-1017, with the vision settings above.
+1. **Main model for all three roles:** DeepSeek-V4.1-Flash-1017, with the setup above.
 2. **Backup:** Nemotron-3.5-Super-VL. Use it as the automatic fallback for classify in place of
    Qwen3.8-27B, and switch to it by hand if DeepSeek is removed. It also costs less than Qwen.
    Its pack results were weaker, so it is a stopgap.
-3. **If DeepSeek fails the image test:** keep it for agent and classify, and use Nemotron for vision.
-4. **Check Nebius's notices monthly.** They are linked in the table above.
+3. **Check Nebius's notices monthly.** They are linked in the table above.
 
 We did not choose Nemotron alone, even though it is safer from removal, because it passed 42 of
-55 runs against DeepSeek's 53. GLM-5.3-Flash is half the price and worth testing next time, but
+55 runs against DeepSeek's 54. GLM-5.3-Flash is half the price and worth testing next time, but
 nothing yet shows it is better for us.
 
-## Test plan
+**Next, if the owner agrees:** a separate change makes this setup the app's default. Until then
+the app still asks for MiniMax-M3, which no longer exists.
 
-Not started: each step needs the owner's approval. Image cases alone are not enough, because
-DeepSeek's 18/18 on packs came while some scans were missing.
+## Test plan and outcome
 
-| step | what | passes if | expected cost |
+The owner approved both steps, up to $0.80.
+
+| step | passes if | outcome | cost |
 |---|---|---|---|
-| 1. Images only | The 12 scans and photos in the test documents, read and classified 3 times with thinking off and a 60 s limit | at least 35 of 36 image calls finish, and in each pass at least 11 of 12 files get the right document type and dates, checked against `evals/datasets/v1/documents.json` | about $0.05 |
-| 2. Full golden set | One run with the winning setup and Nemotron as fallback | overall at least 0.91, packs at least 16/18 | about $0.22 |
+| 1. Images only: 12 files, 3 passes | at least 35 of 36 image calls finish, and at least 11 of 12 files are right in each pass | **passed:** 36 of 36, and 11 of 12 each time | $0.039 |
+| 2. Full golden set, tuned DeepSeek with Nemotron as fallback | overall at least 0.91, packs at least 16/18 | **passed:** 0.99 and 18/18 | $0.209 |
 
-- Each pass in step 1 starts with an empty database and cache, so no reply is reused.
-- Step 1 runs outside the golden runner, which has the spend cap. We check the spend after
-  each pass and stop once it reaches $0.15. One pass can't cost more than about $0.24.
-- Step 2 runs with a $0.35 cap.
-- If step 1 fails, step 2 runs with Nemotron for vision.
-
-**Expected total: about $0.30. Please approve up to $0.80.** The estimates use the DeepSeek
-run: $0.037 for the 53 reading and classifying calls that finished, $0.209 for the whole run.
+**Total: $0.248.**
 
 ## Sources
 
@@ -279,4 +338,6 @@ Nebius's pages, the model cards and Artificial Analysis, all read on 25 December
 
 - MiniMax-M3: [2026-12-13T19-52-51Z.json](../evals/results/golden/2026-12-13T19-52-51Z.json)
 - Nemotron: [2026-12-25T14-48-04Z.json](../evals/results/golden/2026-12-25T14-48-04Z.json)
-- DeepSeek: [2026-12-25T14-57-49Z.json](../evals/results/golden/2026-12-25T14-57-49Z.json)
+- DeepSeek, default: [2026-12-25T14-57-49Z.json](../evals/results/golden/2026-12-25T14-57-49Z.json)
+- DeepSeek, tuned: [2026-12-25T16-58-08Z.json](../evals/results/golden/2026-12-25T16-58-08Z.json)
+- Image test: [2026-12-25T16-54-24Z.json](../evals/results/images/2026-12-25T16-54-24Z.json)
