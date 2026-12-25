@@ -107,8 +107,8 @@ fn replay_v1() -> Replayed {
     let report = db.reindex(&[&corpus]).unwrap();
     assert!(report.errors.is_empty(), "{:?}", report.errors);
 
-    // The built-in defaults name the model the cassettes were recorded with.
-    let config = ProviderConfig::default();
+    // The settings the cassettes were recorded with. Without this file: the defaults.
+    let config = ProviderConfig::load(&repo_path("evals/cassettes/v1/provider.toml")).unwrap();
     let pricing = Pricing::bundled().unwrap();
     let provider = ReplayProvider::new(repo_path("evals/cassettes/v1"));
     let renderer = CoreGraphicsRenderer {

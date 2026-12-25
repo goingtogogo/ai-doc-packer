@@ -116,11 +116,13 @@ mod tests {
     #[test]
     fn the_bundled_list_parses_and_has_both_default_models() {
         let pricing = Pricing::bundled().unwrap();
-        let primary = pricing.price("MiniMaxAI/MiniMax-M3").unwrap();
+        let primary = pricing
+            .price("deepseek-ai/DeepSeek-V4.1-Flash-1017")
+            .unwrap();
         assert!(close(primary.prompt, 0.30 / 1_000_000.0));
         assert!(close(primary.completion, 1.20 / 1_000_000.0));
         assert_eq!(primary.image, 0.0);
-        assert!(pricing.price("Qwen/Qwen3.8-27B").is_some());
+        assert!(pricing.price("nvidia/Nemotron-3.5-Super-VL").is_some());
     }
 
     #[test]

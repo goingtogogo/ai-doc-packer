@@ -247,7 +247,9 @@ fn level_1_a_timeout_retries_the_same_request() {
 
 #[test]
 fn level_2_a_cut_off_reply_skips_the_retry_and_goes_to_the_secondary() {
-    let setup = Setup::new();
+    let mut setup = Setup::new();
+    let extra = serde_json::json!({"chat_template_kwargs": {"enable_thinking": false}});
+    setup.secondary.extra = extra.as_object().unwrap().clone();
     let provider = MockProvider::new(vec![
         reply("{\"doc_type\": \"p6", FinishReason::Length),
         ok(GOOD),
@@ -260,7 +262,7 @@ fn level_2_a_cut_off_reply_skips_the_retry_and_goes_to_the_secondary() {
     let requests = provider.requests();
     assert_eq!(requests.len(), 2);
     assert_eq!(requests[1].model, setup.secondary.model);
-    // The secondary's own settings, thinking off included, and the original messages.
+    // The secondary's own settings, extra fields included, and the original messages.
     assert_eq!(requests[1].extra, setup.secondary.extra);
     assert_eq!(requests[1].messages, requests[0].messages);
     // Traced as a budget problem, not as bad JSON.

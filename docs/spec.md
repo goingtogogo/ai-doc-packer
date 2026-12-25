@@ -271,8 +271,8 @@ For a pack request the caller then falls back to the rules-only picker (as in `d
 with a warning that the plan was not made by the model. A cancel or a replay miss ends the run with its own
 error and no fallback, not even the rules-only picker.
 
-Per call: primary model (`MiniMaxAI/MiniMax-M3`, timeout 20 s) → 1 retry with backoff →
-secondary model (`Qwen/Qwen3.8-27B`, thinking off) → **heuristic classifier** (filename +
+Per call: primary model (`deepseek-ai/DeepSeek-V4.1-Flash-1017`, timeout 20 s) → 1 retry with
+backoff → secondary model (`nvidia/Nemotron-3.5-Super-VL`) → **heuristic classifier** (filename +
 keyword rules, Rust, no network). Each hop is recorded in the trace as `fallback_level` 0–3.
 The UI shows when results came from a fallback.
 At `fallback_level` 3 only `doc_type`, `confidence` (heuristic scale, max 0.9) and `evidence`
@@ -294,14 +294,16 @@ outage falls through to the heuristic classifier.
   below rig, at the HTTP transport level: rig's model and agent run unchanged, and only
   the bytes it sends and receives are scripted or replayed, so tests never call the network.
 - Roles configured separately: `classify`, `plan`, `vision`. Roles may point at the same
-  model; the default config uses `MiniMaxAI/MiniMax-M3` for all three (provider
-  spike and its 2026-12-10 addendum, `docs/spikes/provider.md`).
+  model; the default config uses `deepseek-ai/DeepSeek-V4.1-Flash-1017` for all three
+  (`docs/model-choice-2026-12.md`). `vision` has thinking off (`reasoning_effort: "none"`)
+  and a 60 s timeout; the others keep 20 s.
 - Each role sets its own `max_tokens` and optional extra request fields, for example
   `chat_template_kwargs: {enable_thinking: false}`. Thinking models need a large enough
   `max_tokens` or thinking turned off, or they spend the budget thinking.
 - An optional `[secondary]` table sets the fallback model the same way (model, `max_tokens`,
-  extra fields, timeout); it defaults to `Qwen/Qwen3.8-27B` with `enable_thinking: false`.
-  A `[secondary.extra]` table replaces that default, so repeat `enable_thinking = false` in it.
+  extra fields, timeout); it defaults to `nvidia/Nemotron-3.5-Super-VL` with no extra fields.
+  An `extra` table replaces a role's default one, so a `[vision.extra]` table must repeat
+  `reasoning_effort = "none"`.
 - Prompts are files in `prompts/` with a version id recorded in every trace and eval run.
 
 ## 8. Architecture
@@ -496,7 +498,7 @@ second pack.
 | 6 | Monthly budget? | ≤ £20 for API + hosting |
 | 7 | Weekly hours? | ~12 h |
 | 8 | Name? | doc packer (repo `ai-doc-packer`); CLI binary `docpack` |
-| 9 | Nebius: tool calling, structured output, vision on chosen models; pricing; retention; EU region | **decided:** GO, `MiniMaxAI/MiniMax-M3` for all roles (M3.1-Flash was removed by Nebius, 2026-12-10); ZDR to be enabled by the owner before real documents (§11); no EU pinning (`docs/spikes/provider.md`) |
+| 9 | Nebius: tool calling, structured output, vision on chosen models; pricing; retention; EU region | **decided:** GO, `deepseek-ai/DeepSeek-V4.1-Flash-1017` for all roles (Nebius removed M3.1-Flash and then M3; `docs/model-choice-2026-12.md`); ZDR to be enabled by the owner before real documents (§11); no EU pinning (`docs/spikes/provider.md`) |
 | 10 | Dashboard hosting (Fly/Railway + Neon?) | **dropped:** no server or dashboard of our own; evals use Braintrust's (ADR 0008) |
 | 11 | Rust LLM client crate vs hand-rolled `reqwest` | **decided:** an OpenAI client crate (e.g. `async-openai`), owner decision; #35 confirms it works with Nebius |
 | 12 | HEIC + scanned-PDF rendering | **decided:** HEIC via macOS `sips`; scanned PDFs via CoreGraphics (spike #39, GO); pdfium not needed |

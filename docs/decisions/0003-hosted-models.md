@@ -24,3 +24,6 @@ URL and key works) behind an `LlmProvider` trait, with separate roles: `classify
 - **Week-1 spike (done, #2):** GO with one model, `MiniMaxAI/MiniMax-M3.1-Flash`, for all
   three roles; `Qwen/Qwen3.8-27B` (thinking off) is the fallback secondary. Spec §7, §9 and
   §11 carry the results.
+- **Default since December 2026 (#120):** Nebius removed the MiniMax models, so all three
+  roles use `deepseek-ai/DeepSeek-V4.1-Flash-1017`, with `nvidia/Nemotron-3.5-Super-VL` as the
+  fallback secondary ([model choice](../model-choice-2026-12.md)).

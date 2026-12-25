@@ -55,7 +55,7 @@ fn no_document_text_names_paths_or_filenames_reach_traces() {
     let pricing = Pricing::bundled().unwrap();
 
     let mut request = ChatRequest::new(
-        "MiniMaxAI/MiniMax-M3",
+        "deepseek-ai/DeepSeek-V4.1-Flash-1017",
         vec![
             Message::system("Classify the document."),
             Message::user(leak()),
