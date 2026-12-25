@@ -102,6 +102,8 @@ pub struct Layout {
     pub preview_width: f32,
     pub preview_min_width: f32,
     pub preview_padding: f32,
+    /// The widest a page gets when the document fills the window.
+    pub preview_page_max_width: f32,
     /// Space at the chat's left and right.
     pub chat_padding_x: f32,
     /// The app icon in an empty chat.

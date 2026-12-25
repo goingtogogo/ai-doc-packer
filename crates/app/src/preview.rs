@@ -10,7 +10,6 @@ use gpui_kit::{Context, Entity, EventEmitter, Task};
 
 use crate::file_list::{FileList, Picked};
 use crate::rows::Row;
-use crate::theme::tokens;
 
 mod cache;
 mod drawer;
@@ -37,11 +36,19 @@ pub struct Preview {
     open: bool,
     /// The document fills the window.
     expanded: bool,
+    /// The page's width on screen, now.
+    page_width: f32,
+    /// The same in the screen's pixels.
+    page_px: u32,
+    /// The width pictures are drawn at. It follows `page_px` once that rests, so dragging
+    /// the column doesn't draw a picture at every step.
+    drawn_px: u32,
     state: State,
     /// The user has stayed on this file for [`REST`].
     rested: bool,
     // GPUI cancels a task when it is dropped, so running tasks are kept here.
     _rest: Task<()>,
+    _width_rest: Task<()>,
     _results: Task<()>,
 }
 
@@ -53,9 +60,13 @@ impl Preview {
         Self {
             open: false,
             expanded: false,
+            page_width: 0.0,
+            page_px: 0,
+            drawn_px: 0,
             state,
             rested: false,
             _rest: Task::ready(()),
+            _width_rest: Task::ready(()),
             _results: Self::take_results(results, cx),
         }
     }
@@ -79,10 +90,39 @@ impl Preview {
     }
 
     /// Opens the column on the list's file. `scale` is the screen's pixels per point.
-    pub fn open(&mut self, list: &Entity<FileList>, scale: f32, cx: &mut Context<Self>) {
+    pub fn open(
+        &mut self,
+        list: &Entity<FileList>,
+        column_width: f32,
+        scale: f32,
+        cx: &mut Context<Self>,
+    ) {
         self.open = true;
-        self.follow(list, scale, cx);
+        self.page_width = view::page_width(column_width, self.expanded);
+        self.page_px = in_pixels(self.page_width, scale);
+        self.drawn_px = self.page_px;
+        self.follow(list, cx);
         cx.notify();
+    }
+
+    /// Called on every frame with the column's width. A new one stretches the picture at once;
+    /// a sharp one is drawn when the width rests.
+    pub fn fit(&mut self, column_width: f32, scale: f32, cx: &mut Context<Self>) {
+        self.page_width = view::page_width(column_width, self.expanded);
+        let page_px = in_pixels(self.page_width, scale);
+        if page_px == self.page_px {
+            return;
+        }
+        self.page_px = page_px;
+        self._width_rest = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(REST).await;
+            let _ = this.update(cx, |preview, cx| {
+                preview.drawn_px = page_px;
+                preview.state.set_width(page_px);
+                preview.state.draw_beside();
+                cx.notify();
+            });
+        });
     }
 
     /// Closes the column and forgets every picture.
@@ -90,13 +130,14 @@ impl Preview {
         self.open = false;
         self.expanded = false;
         self._rest = Task::ready(());
+        self._width_rest = Task::ready(());
         self.state.clear();
         cx.notify();
     }
 
     /// Shows what the list has selected now. Called on every change in the list, so it does
     /// nothing when the file is the same.
-    pub fn follow(&mut self, list: &Entity<FileList>, scale: f32, cx: &mut Context<Self>) {
+    pub fn follow(&mut self, list: &Entity<FileList>, cx: &mut Context<Self>) {
         if !self.open {
             return;
         }
@@ -108,8 +149,7 @@ impl Preview {
         };
         let details = row.map(Details::of);
         let beside = list.files_beside();
-        let width_px = (view::page_width(&tokens().layout) * scale).round() as u32;
-        let change = self.state.show(details, beside, width_px);
+        let change = self.state.show(details, beside, self.drawn_px);
         if change.file {
             self.rested = false;
             self.wait_for_rest(cx);
@@ -153,4 +193,8 @@ impl Preview {
             self.state.keep_only(&paths);
         }
     }
+}
+
+fn in_pixels(width: f32, scale: f32) -> u32 {
+    (width * scale).round() as u32
 }

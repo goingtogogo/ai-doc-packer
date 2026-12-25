@@ -91,10 +91,10 @@ impl Workspace {
                 }
                 cx.notify()
             }),
-            cx.observe_in(&file_list, window, |workspace, list, window, cx| {
-                workspace.preview.update(cx, |preview, cx| {
-                    preview.follow(&list, window.scale_factor(), cx)
-                });
+            cx.observe(&file_list, |workspace, list, cx| {
+                workspace
+                    .preview
+                    .update(cx, |preview, cx| preview.follow(&list, cx));
                 cx.notify()
             }),
             cx.observe(&panel, |_, _, cx| cx.notify()),
@@ -268,6 +268,10 @@ impl Workspace {
         } else {
             Mode::Closed
         };
+        self.columns_as(mode, window)
+    }
+
+    fn columns_as(&self, mode: Mode, window: &Window) -> Columns {
         let width = f32::from(window.viewport_size().width);
         Columns::fit(width, mode, self.preview_width, &tokens().layout)
     }
@@ -278,8 +282,9 @@ impl Workspace {
             return;
         }
         let list = self.file_list.clone();
+        let width = self.columns_as(Mode::Open, window).preview;
         self.preview.update(cx, |preview, cx| {
-            preview.open(&list, window.scale_factor(), cx)
+            preview.open(&list, width.unwrap_or_default(), window.scale_factor(), cx)
         });
         self.fit_window_to_preview(cx);
         cx.notify();

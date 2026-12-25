@@ -52,9 +52,12 @@ impl Render for Workspace {
         if let Some(width) = columns.list {
             self.file_list.update(cx, |list, _| list.set_width(width));
         }
-        let preview = columns
-            .preview
-            .map(|width| self.preview_column(width, columns.list.is_some(), cx));
+        let preview = columns.preview.map(|width| {
+            self.preview.update(cx, |preview, cx| {
+                preview.fit(width, window.scale_factor(), cx)
+            });
+            self.preview_column(width, columns.list.is_some(), cx)
+        });
         v_flex()
             .size_full()
             .relative()

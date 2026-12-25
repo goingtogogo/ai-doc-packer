@@ -107,7 +107,7 @@ impl State {
         width_px: u32,
     ) -> Change {
         self.beside = beside;
-        self.width_px = width_px;
+        self.set_width(width_px);
         let Some(details) = details else {
             let had_file = self.shown.take().is_some();
             if had_file {
@@ -151,6 +151,28 @@ impl State {
         Change {
             file: true,
             details: true,
+        }
+    }
+
+    /// The page has a new width. The old picture stays, stretched, until a sharp one is ready.
+    pub fn set_width(&mut self, width_px: u32) {
+        self.width_px = width_px;
+        let Some(shown) = &mut self.shown else {
+            return;
+        };
+        let Some(key) = shown.key.as_mut().filter(|key| key.width_px != width_px) else {
+            return;
+        };
+        key.width_px = width_px;
+        let key = key.clone();
+        self.stop_drawing();
+        match self.cache.get(&key) {
+            Some(picture) => {
+                if let Some(shown) = &mut self.shown {
+                    shown.picture = Picture::Ready(picture);
+                }
+            }
+            None => self.drawer(&key.path).draw_only(Some(key.clone())),
         }
     }
 
@@ -313,6 +335,40 @@ mod tests {
         let change = state.show(Some(renamed), Vec::new(), WIDTH);
         assert_eq!((change.file, change.details), (false, true));
         assert!(is_ready(&state));
+    }
+
+    fn shown_width(state: &State) -> i32 {
+        match &state.shown().unwrap().picture {
+            Picture::Ready(picture) => picture.size(0).width.0,
+            _ => panic!("nothing is drawn"),
+        }
+    }
+
+    #[test]
+    fn a_new_width_keeps_the_old_picture_until_the_sharp_one_is_ready() {
+        let (mut state, results) = State::new();
+        select(&mut state, "passport.pdf");
+        state.drawn(results.recv_blocking().unwrap());
+
+        state.set_width(2 * WIDTH);
+        assert_eq!(shown_width(&state), WIDTH as i32);
+        assert!(state.drawn(results.recv_blocking().unwrap()));
+        assert_eq!(shown_width(&state), 2 * WIDTH as i32);
+
+        // Back to the first width: that picture is still in memory.
+        state.set_width(WIDTH);
+        assert_eq!(shown_width(&state), WIDTH as i32);
+    }
+
+    #[test]
+    fn a_picture_drawn_for_the_old_width_is_dropped() {
+        let (mut state, results) = State::new();
+        select(&mut state, "passport.pdf");
+        let old_width = results.recv_blocking().unwrap();
+        state.set_width(2 * WIDTH);
+        assert!(!state.drawn(old_width));
+        assert!(state.drawn(results.recv_blocking().unwrap()));
+        assert_eq!(shown_width(&state), 2 * WIDTH as i32);
     }
 
     #[test]

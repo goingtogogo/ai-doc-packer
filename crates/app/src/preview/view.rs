@@ -12,7 +12,7 @@ use gpui_kit::{
 
 use super::state::{Details, Picture};
 use super::{Preview, PreviewEvent};
-use crate::theme::{Layout, color, tokens};
+use crate::theme::{color, tokens};
 use crate::ui::hint;
 
 const NOTHING_SELECTED: &str = "Select a file to preview it";
@@ -24,8 +24,15 @@ const A4: f32 = 1.414;
 const BORDER: f32 = 1.0;
 
 /// The page's width on screen: the column less its padding, its border and the page's own.
-pub fn page_width(layout: &Layout) -> f32 {
-    layout.preview_width - 2.0 * (layout.preview_padding + BORDER + BORDER)
+/// An expanded page stops growing at a width that is still easy to read.
+pub fn page_width(column_width: f32, expanded: bool) -> f32 {
+    let layout = &tokens().layout;
+    let width = (column_width - 2.0 * (layout.preview_padding + BORDER + BORDER)).max(1.0);
+    if expanded {
+        width.min(layout.preview_page_max_width)
+    } else {
+        width
+    }
 }
 
 impl Render for Preview {
@@ -34,13 +41,13 @@ impl Render for Preview {
         let body = match shown {
             None => message(NOTHING_SELECTED, cx).into_any_element(),
             Some(shown) => match &shown.picture {
-                Picture::Drawing => page(A4, cx)
+                Picture::Drawing => page(self.page_width, A4, cx)
                     .children(self.rested.then(|| message("Loading…", cx)))
                     .into_any_element(),
                 Picture::Ready(picture) => {
                     let size = picture.size(0);
                     let shape = size.height.0 as f32 / size.width.0 as f32;
-                    page(shape, cx)
+                    page(self.page_width, shape, cx)
                         .child(img(picture.clone()).size_full())
                         .into_any_element()
                 }
@@ -71,6 +78,7 @@ impl Render for Preview {
                     .min_h_0()
                     .p(px(tokens().layout.preview_padding))
                     .overflow_y_scroll()
+                    .items_center()
                     .child(body),
             )
     }
@@ -128,8 +136,7 @@ fn strip(details: Option<&Details>, expanded: bool, cx: &mut Context<Preview>) -
 }
 
 /// A white page with a thin edge, `shape` times as tall as it is wide.
-fn page(shape: f32, cx: &App) -> Div {
-    let width = page_width(&tokens().layout);
+fn page(width: f32, shape: f32, cx: &App) -> Div {
     v_flex()
         .flex_shrink_0()
         .w(px(width + 2.0 * BORDER))
@@ -164,4 +171,17 @@ fn failed(err: PreviewError, cx: &mut Context<Preview>) -> AnyElement {
                 })),
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_page_fills_its_column_but_stops_growing_when_expanded() {
+        assert_eq!(page_width(360.0, false), 332.0);
+        assert_eq!(page_width(1200.0, false), 1172.0);
+        assert_eq!(page_width(1200.0, true), 900.0);
+        assert_eq!(page_width(700.0, true), 672.0);
+    }
 }
