@@ -61,6 +61,8 @@ Both take text and images, support tool calling and structured output, and are p
   answers, the documents and the prompts are the same. The code that reads, classifies and
   picks files was tidied in between, with no change meant to affect results. MiniMax-M3 can't
   be run again to confirm that.
+- The image test and the tuned run used a newer build. The prompts are the same. The API key is
+  now passed to `docpack` instead of being read by each call.
 - The results file did not hold latency, so we added it before these runs. MiniMax-M3 has no
   latency numbers.
 
@@ -128,7 +130,8 @@ Median, with the slowest in brackets. MiniMax-M3 has no recorded times.
 | image calls that failed | 1 of 12 (token limit) | 7 of 12 (timed out) | 0 of 12 |
 
 The agent calls got faster too, although their settings did not change. So Nebius was probably
-quicker during the tuned run, and part of every gain in the last column may come from that.
+quicker during the tuned run, and part of every gain in the last column may come from that. The
+newer build may also save a little time per question and pack.
 
 ### Image test
 
@@ -149,7 +152,7 @@ rules-only picker, which uses no model, made three of Nemotron's packs. Those co
 ## What went wrong
 
 **DeepSeek, tuned:** one failed run out of 55. Asked when a passport expires, it did not cite
-the current passport file as its source. The other two tries passed.
+the current passport file as its source. The date was right. The other two tries passed.
 
 **DeepSeek, default settings**
 
@@ -198,7 +201,7 @@ later run, so we can't say how much each one did. The 60 second limit stays as a
 [vision page](https://docs.tokenfactory.nebius.com/api-reference/examples/vision-capabilities)
 gives no image size or time limits. Its [API description](https://api.tokenfactory.nebius.com/openapi.json)
 accepts `reasoning_effort: "none"`, which our `provider.toml` can already send. This is the
-whole tested setup:
+setup we ran:
 
 ```toml
 [plan]
@@ -217,6 +220,10 @@ reasoning_effort = "none"
 [secondary]
 model = "nvidia/Nemotron-3.5-Super-VL"
 ```
+
+The `[secondary]` fallback was never called. As written, it also keeps the setting made for Qwen
+that turns thinking off, which our Nemotron run did not use. So Nemotron's scores above don't
+describe it in this role, and the change that makes this the default should set it on purpose.
 
 One limit to know: an A4 page at 150 dpi is slightly over DeepSeek's image cap, so it is shrunk
 by about 9% per side. Large phone photos shrink more. Very small print could suffer.
