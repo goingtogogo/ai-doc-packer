@@ -6,14 +6,15 @@ Issue [#122](https://github.com/goingtogogo/ai-doc-packer/issues/122), follow-up
 
 ## Short version
 
-- DeepSeek-V4.1-Flash-1017 matches the old model overall (0.91 against 0.91) at about the
-  same cost, and passed every question and every pack.
-- **But it read fewer files.** 7 of its 12 image calls passed our 20 second limit, so it never
-  saw some scans. That may have made the packs easier.
-- Nemotron-3.5-Super-VL, the replacement Nebius names, read images faster but scored lower
-  (0.78) and cost about twice as much.
-- **Recommendation (provisional):** DeepSeek for the agent and classify roles, Nemotron for vision, after
-  one more golden run of that exact mix. The mix itself has not been tested.
+- **Use one model for everything: `deepseek-ai/DeepSeek-V4.1-Flash-1017`,** with "thinking"
+  turned off for reading scans and a 60 second limit there instead of 20.
+- **Backup: `nvidia/Nemotron-3.5-Super-VL`.** It is the least likely to be removed soon, and it
+  read 11 of 12 images in our run.
+- **Not proven yet:** DeepSeek timed out on 7 of 12 images in our run. The evidence points to
+  our settings, not to its reading quality, but only a paid test can confirm that. The
+  [test plan](#test-plan) should cost about $0.30.
+- **Main risk:** DeepSeek's model names are short-lived on Nebius. Expect to move to the next
+  version within a few months.
 
 ## Why we had to choose
 
@@ -109,8 +110,8 @@ rules-only picker, which uses no model, made three of Nemotron's packs. Those co
 - **This may flatter its pack score.** Every wrong file the other two models put in a pack was
   a scan or a photo. If DeepSeek could not read those files, it could not pick them. The
   results file does not say which files timed out, so we can't tell.
-- Its slowest agent call took 20.2 s, right at the limit. An agent call that times out ends the
-  run with no retry, so this could show up as failed chats.
+- Its slowest agent call took 20.2 s. That is allowed: for the agent, the 20 second limit
+  applies to silence in the reply, not to the whole call. For images it covers the whole call.
 
 **Both** missed the end date on the P45, which MiniMax-M3 read correctly.
 
@@ -123,22 +124,145 @@ rules-only picker, which uses no model, made three of Nemotron's packs. Those co
 - Classify has 7 cases with one try each, so one file moves the score by 0.14.
 - The documents are synthetic. Real ones may be harder.
 
+## Can DeepSeek do everything?
+
+Probably yes. It was the best at questions and packs, it accepts images, and published tests
+put its document reading close to the other candidates. The timeouts have a likely cause that
+we can fix:
+
+| possible cause | finding |
+|---|---|
+| Image size | **Unlikely.** We send scanned PDF pages at 150 dpi (1240 × 1754 pixels for A4) and image files at full size. DeepSeek shrinks any image to [at most 1,024 tokens](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017/blob/main/config.json), so a bigger image does not mean much more work. |
+| Thinking | **Likely.** The [vLLM guide](https://recipes.vllm.ai/deepseek-ai/DeepSeek-V4.1-Flash) for this model says thinking is on unless you turn it off. We send no setting, so it probably reasons at length before copying out a page. Copying text does not need that. |
+| Our timeout | **Likely.** We allow a reply of 4,000 tokens but only 20 seconds for an image. Artificial Analysis measures this model on Nebius at [about 130 tokens per second](https://artificialanalysis.ai/models/deepseek-v4-1-flash-1017/providers), so a full reply needs about 31 seconds. |
+| Nebius's speed | **Part of it.** Nebius advertises [738 tokens per second](https://nebius.com/models/deepseek-ai/DeepSeek-V4.1-Flash-1017), far above the measured figure. The same measurements show 5.1% of calls failing on Nebius. |
+
+Our results file does not split thinking from waiting, so this is an inference. Nebius's
+[vision page](https://docs.tokenfactory.nebius.com/api-reference/examples/vision-capabilities)
+gives no image size or time limits. Its [API description](https://api.tokenfactory.nebius.com/openapi.json)
+accepts `reasoning_effort: "none"`, which our `provider.toml` can already send:
+
+```toml
+[vision]
+model = "deepseek-ai/DeepSeek-V4.1-Flash-1017"
+timeout_secs = 60
+
+[vision.extra]
+reasoning_effort = "none"
+```
+
+One limit to know: an A4 page at 150 dpi is slightly over DeepSeek's image cap, so it is shrunk
+by about 9% per side. Large phone photos shrink more. Very small print could suffer.
+
+## Image models on Nebius today
+
+Nebius's [catalogue](https://nebius.com/token-factory/models) lists 17 models on 25 December
+2026, and these 10 accept images. All have about 1M tokens of context, tool calling and
+structured output. Speed is in tokens per second: Nebius's own figure, then the one measured
+by [Artificial Analysis](https://artificialanalysis.ai/providers/nebius) on Nebius.
+
+| model | $ per 1M in / out | speed: Nebius / measured |
+|---|---|---|
+| zai-org/GLM-5.3-Flash | 0.15 / 0.50 | 349 / 122 |
+| nvidia/Nemotron-3.5-Super-VL | 0.30 / 0.90 | 282 / not found |
+| thinkingmachines/Inkling-2-Small | 0.30 / 1.00 | 130 / 119 |
+| deepseek-ai/DeepSeek-V4.1-Flash-1017 | 0.30 / 1.20 | 738 / 130 |
+| Qwen/Qwen3.8-27B | 0.45 / 3.00 | 218 / 404 |
+| deepseek-ai/DeepSeek-V4.1-Flash-1017-fast | 0.60 / 2.40 | 827 / 358 |
+| meta-models/muse-spark-open | 1.25 / 4.25 | 143 / 168 |
+| zai-org/GLM-5.4 | 1.40 / 4.40 | 25 / 186 |
+| moonshotai/Kimi-K3.1-Pro | 2.00 / 10.00 | 195 / 193 |
+| moonshotai/Kimi-K3 | 3.00 / 15.00 | 265 / 164 |
+
+### How well do they read documents?
+
+Public scores come from the model makers, usually with thinking at maximum. Compare numbers
+within a column only; each column is a different test.
+
+| model | [OmniDocBench 1.6](https://huggingface.co/thinkingmachines/Inkling-2-Small) (page to text) | [OCRBench v2, English](https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-BF16) |
+|---|---|---|
+| Kimi-K3 | 95.2 | |
+| Inkling-2-Small | 94.6 | |
+| Muse Spark Open | 93.8 | |
+| GLM-5.3-Flash | 92.3 | 61.8 |
+| DeepSeek-V4.1-Flash-1017 | 91.9 | |
+| Nemotron-3.5-Super-VL | | 68.1 |
+
+- The first column was published by the maker of Inkling, the second by NVIDIA. Each has a
+  reason to pick tests that suit its own model.
+- MiniMax-M3.1-Flash, our first choice, scored 92.0 in the first test, level with DeepSeek.
+- [Qwen3.8-27B](https://huggingface.co/Qwen/Qwen3.8-27B) reports 91.1 on the older
+  OmniDocBench 1.5, which can't be compared with 1.6.
+- The [base version of DeepSeek-V4.1-Flash](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash)
+  scored 95.6 on DocVQA (questions about a document).
+- We found no document score for GLM-5.4 or Kimi-K3.1-Pro, and no score for any of these
+  models with thinking off.
+
+The scores are close enough that speed, price and our own tests should decide.
+
+## Which models might Nebius remove next?
+
+No current model is marked as deprecated on Nebius's pages. "Listed since" is the creation date
+in the data behind those pages, which may differ slightly from the day a model went live.
+
+| risk | model | listed since | why |
+|---|---|---|---|
+| **low** | Nemotron-3.5-Super-VL | 12 Oct | Newest of its line. Named as a replacement in the November and December notices, for three models in December alone. |
+| medium | GLM-5.3-Flash | 16 Sep | Named as a replacement in December, but GLM-5, 5.1 and 5.2 were each removed this year and 5.4 has just arrived. |
+| medium | Qwen3.8-27B | 3 Sep | Named as a replacement in November, but older Qwen models went in June, August and November. |
+| medium | Kimi-K3 | 27 Jul | Named as a replacement in November, but 3.1-Pro now sits beside it. |
+| medium | Kimi-K3.1-Pro, GLM-5.4 | 4 Nov, 15 Dec | Newest of their lines, but both lines are replaced often. |
+| medium | Inkling-2-Small, Muse Spark Open | 5 Nov, 9 Oct | No history on Nebius to judge by, and never named in a notice. |
+| **high** | DeepSeek-V4.1-Flash-1017 and its `-fast` version | 22 Oct, 21 Nov | A dated snapshot in a line that is replaced quickly (below). |
+
+DeepSeek's Flash models on Nebius:
+
+| model | what happened |
+|---|---|
+| V4-Flash | removed 31 August, replaced by V4-Flash-0731 |
+| V4-Flash-0731 | removed 9 November, so it lasted 101 days at most |
+| V4.1-Flash | [published 10 September](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash), removed 9 November: 60 days at most |
+| V4.1-Flash-1017 | the named replacement for both. Listed for 64 days so far |
+
+"Low" means low for the next batch, not for a year. MiniMax-M3 and Nemotron-3-Super were both
+named as replacements in August and removed in December. The gaps between batches were 70, 70
+and 42 days, so the next one could come in February or March 2027.
+
+DeepSeek's high risk is acceptable because Nebius has named a newer DeepSeek Flash each time.
+Moving means changing one name and running the golden set again, which cost $0.21 last time.
+
 ## Recommendation
 
-Provisional, until step 3 is done.
+1. **Main model for all three roles:** DeepSeek-V4.1-Flash-1017, with the vision settings above.
+2. **Backup:** Nemotron-3.5-Super-VL. Use it as the automatic fallback for classify in place of
+   Qwen3.8-27B, and switch to it by hand if DeepSeek is removed. It also costs less than Qwen.
+   Its pack results were weaker, so it is a stopgap.
+3. **If DeepSeek fails the image test:** keep it for agent and classify, and use Nemotron for vision.
+4. **Check Nebius's notices monthly.** They are linked in the table above.
 
-1. **Agent and classify: DeepSeek-V4.1-Flash-1017.** It has the best question and pack results
-   at about the old cost. It is slower than Nemotron, and may need a longer timeout.
-2. **Vision: Nemotron-3.5-Super-VL.** It finished 11 of 12 image calls, all under 6 seconds.
-   Keeping DeepSeek for vision would need a longer timeout, and so a longer wait per scan.
-3. **Before changing the default, run the golden set once on this mix.** With the scans
-   readable, DeepSeek will face the files it may have missed here.
-4. **Expect to do this again.** Check Nebius's notices monthly and keep the golden set ready.
-   DeepSeek Flash models were removed in both the August and November batches.
+We did not choose Nemotron alone, even though it is safer from removal, because it passed 42 of
+55 runs against DeepSeek's 53. GLM-5.3-Flash is half the price and worth testing next time, but
+nothing yet shows it is better for us.
+
+## Test plan
+
+Not started: each step needs the owner's approval. Image cases alone are not enough, because
+DeepSeek's 18/18 on packs came while some scans were missing.
+
+| step | what | passes if | expected cost |
+|---|---|---|---|
+| 1. Images only | The scans and photos from the test documents (12 image calls), read and classified 3 times with thinking off and a 60 s limit | at least 35 of 36 image calls finish, and in each pass at least 10 of the 11 files get the right document type and dates, checked against `evals/datasets/v1/documents.json` | about $0.05 |
+| 2. Full golden set | One run with the winning setup and Nemotron as fallback | overall at least 0.91, packs at least 16/18 | about $0.22 |
+
+**Total: about $0.30. Please approve up to $0.75.** Step 1 can't cost more than about $0.40 even
+if every reply hits the token limit, and step 2 would run with a $0.35 cap. The estimates use
+the DeepSeek run: $0.037 for the 53 reading and classifying calls that finished, and $0.209
+for the whole run. If step 1 fails, step 2 runs with Nemotron for vision.
 
 ## Sources
 
-Every eval number comes from these files. Prices and notices were read on 25 December 2026.
+Our own eval numbers come from the files below. Everything else is linked where it is used:
+Nebius's pages, the model cards and Artificial Analysis, all read on 25 December 2026.
 
 - MiniMax-M3: [2026-12-13T19-52-51Z.json](../evals/results/golden/2026-12-13T19-52-51Z.json)
 - Nemotron: [2026-12-25T14-48-04Z.json](../evals/results/golden/2026-12-25T14-48-04Z.json)
