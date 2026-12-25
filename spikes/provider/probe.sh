@@ -129,8 +129,8 @@ trap 'rm -rf "$WORK"' EXIT
 NEBIUS_API_KEY=""
 if [ "$DRY_RUN" -eq 0 ]; then
   if ! NEBIUS_API_KEY="$(/usr/bin/security find-generic-password -s "$KEYCHAIN_SERVICE" -w 2>/dev/null)"; then
-    echo "No Keychain item '$KEYCHAIN_SERVICE'. Add it once (prompts for the key):" >&2
-    echo "  (copy the key first, then) security add-generic-password -U -s $KEYCHAIN_SERVICE -a \"\$USER\" -w \"\$(pbpaste)\"" >&2
+    echo "No Keychain item '$KEYCHAIN_SERVICE'. Add it once in Keychain Access: follow the steps" >&2
+    echo "  under Braintrust > Keys in evals/README.md, with the name $KEYCHAIN_SERVICE." >&2
     exit 1
   fi
   # The interactive `security ... -w` prompt silently cuts input at about 128 characters,
