@@ -12,7 +12,7 @@ const SECURITY = "/usr/bin/security";
 /** Runs a command and returns its exit code and stdout. Swapped out in tests. */
 export type Runner = (command: string, args: string[]) => { status: number | null; stdout: string };
 
-const runSecurity: Runner = (command, args) => {
+export const runSecurity: Runner = (command, args) => {
   const run = spawnSync(command, args, { encoding: "utf8" });
   return { status: run.status, stdout: run.stdout ?? "" };
 };

@@ -39,7 +39,7 @@ to each `docpack` call through standard input. Add the Braintrust key once:
 security add-generic-password -U -s aidm-braintrust -a "$USER" -w "$(pbpaste)"
 ```
 
-With no key the run still works and ends with one line: `not uploaded to Braintrust: ...`.
+With no Braintrust key the run still works and ends with one line: `not uploaded to Braintrust: ...`.
 A failed upload prints the same kind of line; the local file is already written.
 
 **What gets sent:** synthetic fixture data only. Per run: the case id, kind, run number,

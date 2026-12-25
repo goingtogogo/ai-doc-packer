@@ -57,8 +57,8 @@ export function indexCorpus(ws: Workspace): void {
   }
 }
 
-/** The JSON a live `docpack` printed, or why it failed (exit code only: stderr may quote the
- * provider). The key goes through stdin: other programs can see arguments and env vars. */
+/** The JSON a live `docpack` printed, or why it failed (never what it printed: that may quote
+ * the provider). The key goes through stdin: other programs can see arguments and env vars. */
 export function runDocpack(args: string[], apiKey: string): unknown {
   const run = spawnSync(docpackBinary(), [...args, "--key-from-stdin"], {
     input: apiKey,
@@ -68,7 +68,12 @@ export function runDocpack(args: string[], apiKey: string): unknown {
   });
   if (run.error) throw new Error(`cannot run ${docpackBinary()}: build it with \`cargo build -p doc-packer-cli\``);
   if (run.status !== 0 || run.stdout.trim() === "") return `docpack ${args[0]} exited ${run.status}`;
-  return JSON.parse(run.stdout);
+  try {
+    return JSON.parse(run.stdout);
+  } catch {
+    // The parse error quotes what docpack printed, and its message would reach the console.
+    return `docpack ${args[0]} did not print JSON`;
+  }
 }
 
 /**
