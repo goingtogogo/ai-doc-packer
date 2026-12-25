@@ -63,6 +63,8 @@ Both take text and images, support tool calling and structured output, and are p
   be run again to confirm that.
 - The image test and the tuned run used a newer build. The prompts are the same. The API key is
   now passed to `docpack` instead of being read by each call.
+- The golden results files don't record the timeout or thinking settings. The tuned setup is
+  written out [below](#can-deepseek-do-everything), and the image test file holds a copy.
 - The results file did not hold latency, so we added it before these runs. MiniMax-M3 has no
   latency numbers.
 
@@ -114,7 +116,8 @@ The other 13 cases passed every run with every model.
 | **total** | **$0.197** | **$0.392** | **$0.209** | **$0.209** |
 
 Calls that time out return no token count, so the default DeepSeek run leaves out its 7
-timeouts. The tuned run read and classified every file for the same total.
+timeouts. The tuned run read and classified every file for the same total. All costs are estimates
+at list price: any discount for cached input is not counted.
 
 ### Speed
 
@@ -124,7 +127,7 @@ Median, with the slowest in brackets. MiniMax-M3 has no recorded times.
 |---|---|---|---|
 | one question (ask) | 2.5 s (5.9 s) | 4.6 s (8.7 s) | 2.9 s (5.4 s) |
 | one pack | 13.1 s (28.6 s) | 19.3 s (51.2 s) | 9.6 s (15.2 s) |
-| agent model call | 1.4 s (9.2 s) | 3.0 s (20.2 s) | 1.6 s (9.7 s) |
+| agent model call that succeeded | 1.4 s (9.2 s) | 3.0 s (20.2 s) | 1.6 s (9.7 s) |
 | classify call | 2.9 s (6.6 s) | 3.1 s (10.0 s) | 2.2 s (12.3 s) |
 | image call that succeeded | 5.0 s (5.7 s) | 14.5 s (18.9 s) | 2.5 s (3.7 s) |
 | image calls that failed | 1 of 12 (token limit) | 7 of 12 (timed out) | 0 of 12 |
@@ -161,13 +164,13 @@ the current passport file as its source. The date was right. The other two tries
 - It missed the end date on the P45. The tuned run got it right with the same classify
   settings, so that case can go either way.
 - We worried that its perfect pack score came from not seeing the scans, since every wrong file
-  the other two models picked was a scan or a photo. The tuned run settles this: it read all 12
-  and still scored 18/18.
+  recorded for the other two models was a scan or a photo (the results file keeps only the first
+  wrong slot of a run). The tuned run suggests not: it read all 12 and still scored 18/18.
 
 **Nemotron**
 
-- It gave the wrong employer for one P60 in all 3 runs, and missed the end date on the P45.
-- Six of its 18 pack runs failed. In three it picked the wrong file: twice a scanned copy of a
+- It did not name the right employer for one P60 in any of its 3 runs, and missed the end date on the P45.
+- Six of its 18 pack runs failed. In three a wrong file is recorded: twice a scanned copy of a
   payslip in place of another month's, once a photo in place of the driving licence PDF.
 - In the other three the rules-only picker made the pack. Three of its agent calls hit the
   token limit, which is the likely cause. A higher limit might help; we did not test it.
@@ -178,15 +181,15 @@ the current passport file as its source. The date was right. The other two tries
   a row of the table can be chance. That covers DeepSeek's 24/24 against 23/24 on questions,
   and its 18/18 against MiniMax-M3's 16/18 on packs.
 - The strongest results are the image calls (48 of 48) and packs, where DeepSeek passed 36 of
-  36 runs over its two full runs.
+  36 runs over its two full runs. In the first of those, 7 images were never read.
 - Classify has 7 cases with one try each, so one file moves the score by 0.14.
 - The Nemotron fallback has never been used in a run, so it is untested in that job.
 - The documents are synthetic. Real ones may be harder.
 
 ## Can DeepSeek do everything?
 
-**Yes, with the image settings below.** It was the best at questions and packs, and it now reads
-every scan in our test set. This is why it timed out before:
+**Yes, with the image settings below.** It had the highest scores on questions and packs in these runs, and it now reads
+every scan in our test set. These are the likely reasons it timed out before:
 
 | possible cause | finding |
 |---|---|
@@ -316,7 +319,8 @@ only classify has an automatic fallback. That is why the monthly check matters.
 
 1. **Main model for all three roles:** DeepSeek-V4.1-Flash-1017, with the setup above.
 2. **Backup:** Nemotron-3.5-Super-VL. Use it as the automatic fallback for classify in place of
-   Qwen3.8-27B, and switch to it by hand if DeepSeek is removed. It also costs less than Qwen.
+   Qwen3.8-27B, and switch to it by hand if DeepSeek is removed. Its price per token is
+   lower than Qwen's; we did not compare the cost per file.
    Its pack results were weaker, so it is a stopgap.
 3. **Check Nebius's notices monthly.** They are linked in the table above.
 
