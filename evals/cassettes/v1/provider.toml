@@ -1,0 +1,10 @@
+# The settings the replies in this folder were recorded with. A reply is found by model and
+# request, so the app's defaults miss them until they are recorded again (../README.md).
+[classify]
+model = "MiniMaxAI/MiniMax-M3"
+
+[vision]
+model = "MiniMaxAI/MiniMax-M3"
+
+# Empty on purpose: it drops the default `reasoning_effort`.
+[vision.extra]

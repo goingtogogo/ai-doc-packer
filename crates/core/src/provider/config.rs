@@ -14,14 +14,17 @@ pub const CONFIG_FILE_NAME: &str = "provider.toml";
 /// Nebius Token Factory, the default OpenAI-compatible endpoint.
 pub const DEFAULT_BASE_URL: &str = "https://api.tokenfactory.nebius.com/v1";
 
-/// The one model the spike chose for all three roles.
-pub const DEFAULT_MODEL: &str = "MiniMaxAI/MiniMax-M3";
+/// The model for all three roles (docs/model-choice-2026-12.md).
+pub const DEFAULT_MODEL: &str = "deepseek-ai/DeepSeek-V4.1-Flash-1017";
 
 /// The fallback chain's secondary model (spec §7 "Fallback chain").
-pub const DEFAULT_SECONDARY_MODEL: &str = "Qwen/Qwen3.8-27B";
+pub const DEFAULT_SECONDARY_MODEL: &str = "nvidia/Nemotron-3.5-Super-VL";
 
 /// Primary-model timeout from the fallback chain (spec §7).
 pub const DEFAULT_TIMEOUT_SECS: u64 = 20;
+
+/// For an image the timeout covers the whole reply, not only the silence before it.
+const VISION_TIMEOUT_SECS: u64 = 60;
 
 /// Spike budget for the probe's `json_schema` and `image+schema` calls
 /// (`MAX_TOKENS_SCHEMA` in `spikes/provider/probe.sh`), which passed in run 2.
@@ -55,7 +58,7 @@ impl ModelRole {
 /// Settings for one model role, or for the secondary model.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RoleConfig {
-    /// Full model id, for example `MiniMaxAI/MiniMax-M3`.
+    /// Full model id, for example `deepseek-ai/DeepSeek-V4.1-Flash-1017`.
     pub model: String,
     /// Thinking models need room here or they stop with `finish_reason=length`.
     pub max_tokens: u32,
@@ -69,28 +72,31 @@ pub struct RoleConfig {
 impl RoleConfig {
     /// Every role gets the schema budget (4000): plan has no spike budget to copy, and
     /// `propose_plan` writes a whole list.
-    pub fn default_for(_role: ModelRole) -> RoleConfig {
-        RoleConfig {
+    pub fn default_for(role: ModelRole) -> RoleConfig {
+        let mut config = RoleConfig {
             model: DEFAULT_MODEL.to_string(),
             max_tokens: SCHEMA_MAX_TOKENS,
             timeout_secs: DEFAULT_TIMEOUT_SECS,
             extra: Map::new(),
+        };
+        if role == ModelRole::Vision {
+            // With thinking on, 7 of 12 test images hit the 20 s timeout.
+            config
+                .extra
+                .insert("reasoning_effort".to_string(), json!("none"));
+            config.timeout_secs = VISION_TIMEOUT_SECS;
         }
+        config
     }
 
-    /// The default secondary: Qwen with thinking off. With thinking on it spent most of
-    /// its budget thinking in the spike (2842 output tokens on one `json_schema` call).
+    /// The default secondary: Nemotron with no thinking field, as in its golden run, where
+    /// all 54 classify calls gave a usable reply.
     pub fn default_secondary() -> RoleConfig {
-        let mut extra = Map::new();
-        extra.insert(
-            "chat_template_kwargs".to_string(),
-            json!({ "enable_thinking": false }),
-        );
         RoleConfig {
             model: DEFAULT_SECONDARY_MODEL.to_string(),
             max_tokens: SCHEMA_MAX_TOKENS,
             timeout_secs: DEFAULT_TIMEOUT_SECS,
-            extra,
+            extra: Map::new(),
         }
     }
 
@@ -113,8 +119,7 @@ pub struct ProviderConfig {
     pub classify: RoleConfig,
     pub plan: RoleConfig,
     pub vision: RoleConfig,
-    /// The fallback model (spec §7). A `[secondary.extra]` table replaces the defaults, so it
-    /// must repeat `enable_thinking = false`.
+    /// The fallback model (spec §7).
     pub secondary: RoleConfig,
 }
 
@@ -248,7 +253,7 @@ impl ProviderConfig {
 }
 
 /// A file's value replaces the default. For `extra` that means the whole map: writing
-/// `[secondary.extra]` drops the default `enable_thinking = false` unless you repeat it.
+/// `[vision.extra]` drops the default `reasoning_effort = "none"` unless you repeat it.
 fn merge_role(file: Option<RoleFile>, defaults: RoleConfig) -> RoleConfig {
     let Some(file) = file else {
         return defaults;
@@ -322,28 +327,38 @@ mod tests {
     const FAKE_KEY: &str = "sk-fake-0123456789abcdef";
 
     #[test]
-    fn defaults_follow_the_provider_spike() {
+    fn defaults_follow_the_model_choice() {
         let config = ProviderConfig::default();
         assert_eq!(config.base_url, "https://api.tokenfactory.nebius.com/v1");
         for role in ModelRole::ALL {
             let settings = config.role(role);
-            assert_eq!(settings.model, "MiniMaxAI/MiniMax-M3");
+            assert_eq!(settings.model, "deepseek-ai/DeepSeek-V4.1-Flash-1017");
             assert_eq!(settings.max_tokens, 4000);
+        }
+        for settings in [&config.classify, &config.plan] {
             assert_eq!(settings.timeout_secs, 20);
             assert!(settings.extra.is_empty());
         }
     }
 
     #[test]
-    fn default_secondary_is_qwen_with_thinking_off() {
+    fn default_vision_has_thinking_off_and_more_time() {
+        let vision = ProviderConfig::default().vision;
+        assert_eq!(vision.timeout_secs, 60);
+        assert_eq!(
+            Value::Object(vision.extra),
+            json!({"reasoning_effort": "none"})
+        );
+    }
+
+    #[test]
+    fn default_secondary_is_nemotron_with_no_extra_fields() {
         let secondary = ProviderConfig::default().secondary;
-        assert_eq!(secondary.model, "Qwen/Qwen3.8-27B");
+        assert_eq!(secondary.model, "nvidia/Nemotron-3.5-Super-VL");
         assert_eq!(secondary.max_tokens, 4000);
         assert_eq!(secondary.timeout_secs, 20);
-        assert_eq!(
-            Value::Object(secondary.extra),
-            json!({"chat_template_kwargs": {"enable_thinking": false}})
-        );
+        // Qwen's `enable_thinking: false` must not be sent to it by accident.
+        assert!(secondary.extra.is_empty());
     }
 
     #[test]
@@ -403,12 +418,12 @@ mod tests {
             base_url = "https://example.test/v1"
 
             [classify]
-            model = "Qwen/Qwen3.8-27B"
+            model = "nvidia/Nemotron-3.5-Super-VL"
             timeout_secs = 45
         "#;
         let config = ProviderConfig::from_toml(text).unwrap();
         assert_eq!(config.base_url, "https://example.test/v1");
-        assert_eq!(config.classify.model, "Qwen/Qwen3.8-27B");
+        assert_eq!(config.classify.model, "nvidia/Nemotron-3.5-Super-VL");
         assert_eq!(config.classify.timeout_secs, 45);
         // Not set in the file: still the default.
         assert_eq!(config.classify.max_tokens, 4000);
@@ -430,7 +445,7 @@ mod tests {
             Value::Object(request.extra),
             json!({"chat_template_kwargs": {"enable_thinking": false}})
         );
-        assert_eq!(request.model, "MiniMaxAI/MiniMax-M3");
+        assert_eq!(request.model, "deepseek-ai/DeepSeek-V4.1-Flash-1017");
         assert_eq!(request.max_tokens, Some(4000));
         assert_eq!(request.messages.len(), 1);
         assert_eq!(request.timeout_secs, Some(20));

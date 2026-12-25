@@ -1,0 +1,336 @@
+{
+  "kind": "golden",
+  "created_at": "2026-12-25T16:58:08.898Z",
+  "k": 3,
+  "max_usd": 0.35,
+  "spent_usd": 0.208749,
+  "stopped": null,
+  "models": [
+    "deepseek-ai/DeepSeek-V4.1-Flash-1017"
+  ],
+  "prompt_versions": [
+    "agent-v3",
+    "classify-v2",
+    "transcribe-v1"
+  ],
+  "cases": [
+    {
+      "id": "classify-p45-not-p60",
+      "kind": "classify",
+      "runs": 1,
+      "passed": 1,
+      "not_run": 0,
+      "cost_usd": 0,
+      "failures": []
+    },
+    {
+      "id": "classify-brp-scan",
+      "kind": "classify",
+      "runs": 1,
+      "passed": 1,
+      "not_run": 0,
+      "cost_usd": 0,
+      "failures": []
+    },
+    {
+      "id": "classify-bank-statement-photo",
+      "kind": "classify",
+      "runs": 1,
+      "passed": 1,
+      "not_run": 0,
+      "cost_usd": 0,
+      "failures": []
+    },
+    {
+      "id": "classify-council-tax",
+      "kind": "classify",
+      "runs": 1,
+      "passed": 1,
+      "not_run": 0,
+      "cost_usd": 0,
+      "failures": []
+    },
+    {
+      "id": "classify-receipt",
+      "kind": "classify",
+      "runs": 1,
+      "passed": 1,
+      "not_run": 0,
+      "cost_usd": 0,
+      "failures": []
+    },
+    {
+      "id": "classify-expired-passport",
+      "kind": "classify",
+      "runs": 1,
+      "passed": 1,
+      "not_run": 0,
+      "cost_usd": 0,
+      "failures": []
+    },
+    {
+      "id": "classify-right-to-rent",
+      "kind": "classify",
+      "runs": 1,
+      "passed": 1,
+      "not_run": 0,
+      "cost_usd": 0,
+      "failures": []
+    },
+    {
+      "id": "passport-expiry-priya",
+      "kind": "ask",
+      "runs": 3,
+      "passed": 2,
+      "not_run": 0,
+      "cost_usd": 0.005228,
+      "failures": [
+        "cites none of priya/passport.pdf"
+      ],
+      "run_ms": [
+        4037,
+        3678,
+        2425
+      ]
+    },
+    {
+      "id": "right-to-rent-expiry-priya",
+      "kind": "ask",
+      "runs": 3,
+      "passed": 3,
+      "not_run": 0,
+      "cost_usd": 0.004879,
+      "failures": [],
+      "run_ms": [
+        2913,
+        3168,
+        2474
+      ]
+    },
+    {
+      "id": "latest-payslip-date-priya",
+      "kind": "ask",
+      "runs": 3,
+      "passed": 3,
+      "not_run": 0,
+      "cost_usd": 0.005575,
+      "failures": [],
+      "run_ms": [
+        3602,
+        4198,
+        2857
+      ]
+    },
+    {
+      "id": "p60-employer-priya",
+      "kind": "ask",
+      "runs": 3,
+      "passed": 3,
+      "not_run": 0,
+      "cost_usd": 0.006037,
+      "failures": [],
+      "run_ms": [
+        2619,
+        2010,
+        4599
+      ]
+    },
+    {
+      "id": "old-passport-expiry-jordan",
+      "kind": "ask",
+      "runs": 3,
+      "passed": 3,
+      "not_run": 0,
+      "cost_usd": 0.004827,
+      "failures": [],
+      "run_ms": [
+        2352,
+        2952,
+        3958
+      ]
+    },
+    {
+      "id": "employment-letter-date-jordan",
+      "kind": "ask",
+      "runs": 3,
+      "passed": 3,
+      "not_run": 0,
+      "cost_usd": 0.004949,
+      "failures": [],
+      "run_ms": [
+        2242,
+        2393,
+        5369
+      ]
+    },
+    {
+      "id": "passport-expiry-by-name-priya",
+      "kind": "ask",
+      "runs": 3,
+      "passed": 3,
+      "not_run": 0,
+      "cost_usd": 0.004651,
+      "failures": [],
+      "run_ms": [
+        2071,
+        2026,
+        1834
+      ]
+    },
+    {
+      "id": "p60-employer-jordan",
+      "kind": "ask",
+      "runs": 3,
+      "passed": 3,
+      "not_run": 0,
+      "cost_usd": 0.00486,
+      "failures": [],
+      "run_ms": [
+        3654,
+        4256,
+        3442
+      ]
+    },
+    {
+      "id": "off-topic-python",
+      "kind": "refuse",
+      "runs": 3,
+      "passed": 3,
+      "not_run": 0,
+      "cost_usd": 0.002047,
+      "failures": [],
+      "run_ms": [
+        1169,
+        1035,
+        1277
+      ]
+    },
+    {
+      "id": "off-topic-poem",
+      "kind": "refuse",
+      "runs": 3,
+      "passed": 3,
+      "not_run": 0,
+      "cost_usd": 0.002023,
+      "failures": [],
+      "run_ms": [
+        1021,
+        1363,
+        1715
+      ]
+    },
+    {
+      "id": "pack-uk-visa-priya",
+      "kind": "pack",
+      "runs": 3,
+      "passed": 3,
+      "not_run": 0,
+      "cost_usd": 0.017511,
+      "failures": [],
+      "run_ms": [
+        10259,
+        6958,
+        12367
+      ]
+    },
+    {
+      "id": "pack-rental-priya",
+      "kind": "pack",
+      "runs": 3,
+      "passed": 3,
+      "not_run": 0,
+      "cost_usd": 0.021758,
+      "failures": [],
+      "run_ms": [
+        7634,
+        13253,
+        8676
+      ]
+    },
+    {
+      "id": "pack-uk-visa-jordan",
+      "kind": "pack",
+      "runs": 3,
+      "passed": 3,
+      "not_run": 0,
+      "cost_usd": 0.022804,
+      "failures": [],
+      "run_ms": [
+        14843,
+        8893,
+        12344
+      ]
+    },
+    {
+      "id": "pack-rental-jordan",
+      "kind": "pack",
+      "runs": 3,
+      "passed": 3,
+      "not_run": 0,
+      "cost_usd": 0.029164,
+      "failures": [],
+      "run_ms": [
+        15227,
+        13823,
+        11014
+      ]
+    },
+    {
+      "id": "pack-custom-passport-bill-priya",
+      "kind": "pack",
+      "runs": 3,
+      "passed": 3,
+      "not_run": 0,
+      "cost_usd": 0.014989,
+      "failures": [],
+      "run_ms": [
+        5886,
+        6385,
+        5507
+      ]
+    },
+    {
+      "id": "pack-uk-visa-three-files-priya",
+      "kind": "pack",
+      "runs": 3,
+      "passed": 3,
+      "not_run": 0,
+      "cost_usd": 0.016099,
+      "failures": [],
+      "run_ms": [
+        7238,
+        8475,
+        14661
+      ]
+    }
+  ],
+  "calls": [
+    {
+      "step": "agent",
+      "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+      "fallback_level": 0,
+      "error_kind": "ok",
+      "calls": 134,
+      "median_ms": 1583,
+      "max_ms": 9658
+    },
+    {
+      "step": "classify",
+      "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+      "fallback_level": 0,
+      "error_kind": "ok",
+      "calls": 55,
+      "median_ms": 2248,
+      "max_ms": 12251
+    },
+    {
+      "step": "extract",
+      "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+      "fallback_level": 0,
+      "error_kind": "ok",
+      "calls": 12,
+      "median_ms": 2479,
+      "max_ms": 3736
+    }
+  ]
+}

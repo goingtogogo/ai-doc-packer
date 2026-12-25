@@ -48,7 +48,10 @@ fn the_model_call_span_nests_inside_the_step_span() {
         latency_ms: 42,
         ttft_ms: Some(7),
     })]);
-    let request = ChatRequest::new("MiniMaxAI/MiniMax-M3", vec![Message::user("hello")]);
+    let request = ChatRequest::new(
+        "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+        vec![Message::user("hello")],
+    );
     let pricing = Pricing::bundled().unwrap();
 
     // Scoped, not global, so nothing outlives the test; safe here as no other test runs.
@@ -73,6 +76,9 @@ fn the_model_call_span_nests_inside_the_step_span() {
     assert!(step_at < call_at, "{line}");
     assert!(line.contains("step=\"classify\""), "{line}");
     assert!(line.contains("fallback_level=2"), "{line}");
-    assert!(line.contains("model=\"MiniMaxAI/MiniMax-M3\""), "{line}");
+    assert!(
+        line.contains("model=\"deepseek-ai/DeepSeek-V4.1-Flash-1017\""),
+        "{line}"
+    );
     assert_eq!(line.matches("step{").count(), 1, "{line}");
 }
