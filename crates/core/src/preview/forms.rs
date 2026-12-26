@@ -5,9 +5,10 @@
 //! would close the app. So a changed document never leaves `fill`: it is turned into bytes at
 //! once, which does that drawing here, and those bytes are opened as a new document.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
 use objc2_foundation::{NSArray, NSNumber, NSString};
 use objc2_pdf_kit::{
     PDFAnnotation, PDFAnnotationKeyFlags, PDFDocument, PDFWidgetCellState, PDFWidgetControlType,
@@ -19,6 +20,8 @@ use super::{BoxId, BoxKind, CantFill, FormBox, Value, tick};
 
 /// More boxes on one page would make every frame slow.
 const MAX_BOXES: usize = 1_000;
+/// In points. macOS makes letters that don't fit smaller step by step, for ever if they are huge.
+const MAX_LETTERS: f64 = 1_000.0;
 
 impl PreviewFile {
     /// The boxes on `page` the user may fill in, if the file [can be](Self::can_fill). Password
@@ -29,10 +32,16 @@ impl PreviewFile {
             let boxes = boxes.filter_map(|(index, widget)| {
                 // One by one, so a damaged box doesn't take the others with it.
                 let kind = guarded(|| box_kind(&widget))??;
+                let id = BoxId { page, index };
+                let field = guarded(|| field_name(&widget, id))?;
                 // SAFETY: a plain read on the thread that owns the document.
                 let area = frame.to_area(guarded(|| unsafe { widget.bounds() })?);
-                let id = BoxId { page, index };
-                area.is_usable().then_some(FormBox { id, area, kind })
+                area.is_usable().then_some(FormBox {
+                    id,
+                    field,
+                    area,
+                    kind,
+                })
             });
             boxes.take(MAX_BOXES).collect::<Vec<_>>()
         });
@@ -48,18 +57,23 @@ impl PreviewFile {
     }
 }
 
+/// False if someone has signed the PDF: a changed copy would break the signature.
+pub fn may_change(original: &[u8]) -> bool {
+    tick::may_change(original)
+}
+
 /// The PDF `original` with these values in its boxes. A later value wins over an earlier one of
 /// the same field, as with the ticks of one question. Nothing comes out unless every value can
-/// be read back from the new PDF.
+/// be read back from the new PDF and all other boxes are as they were.
 pub fn fill(original: &[u8], values: &[(BoxId, Value)]) -> Result<Vec<u8>, CantFill> {
     let before = PreviewFile::from_pdf(original).map_err(|_| CantFill)?;
-    if !before.can_fill() {
+    if !before.can_fill() || !may_change(original) {
         return Err(CantFill);
     }
     let typed = guarded(|| type_in(&before, values)).flatten();
     let filled = tick::finish(&typed.ok_or(CantFill)?, values).ok_or(CantFill)?;
     let after = PreviewFile::from_pdf(&filled).map_err(|_| CantFill)?;
-    if same_document(&before, &after) && all_there(&after, values) {
+    if same_document(&before, &after) && only_these_changed(&before, &after, values) {
         Ok(filled)
     } else {
         Err(CantFill)
@@ -97,21 +111,91 @@ fn same_document(before: &PreviewFile, after: &PreviewFile) -> bool {
     facts_before.is_some() && facts_before == facts(after)
 }
 
-fn all_there(file: &PreviewFile, values: &[(BoxId, Value)]) -> bool {
-    let mut seen = HashSet::new();
-    values.iter().rev().all(|(id, value)| {
-        let read = guarded(|| {
-            let widget = widget(file, *id)?;
-            // SAFETY: a plain read.
-            let name = unsafe { widget.fieldName() }.map(|name| to_text(&name));
-            Some((name, box_kind(&widget)?))
-        });
-        let Some((name, kind)) = read.flatten() else {
+/// What a box holds, also one the user can't fill in.
+#[derive(PartialEq)]
+struct Reading {
+    /// The full name of its field, or its place if it has none. Boxes of one field share a value.
+    field: String,
+    text: String,
+    is_on: bool,
+    /// What the box calls "ticked".
+    on_name: String,
+    /// An answer that goes on together with others of its name, or a tick box.
+    goes_with_others: bool,
+}
+
+/// `None` for a damaged box.
+fn read(widget: &PDFAnnotation, id: BoxId) -> Option<Reading> {
+    // SAFETY: plain reads on the thread that owns the document.
+    guarded(|| unsafe {
+        let is_answer = widget.widgetControlType() == PDFWidgetControlType::RadioButtonControl;
+        Reading {
+            field: field_name(widget, id),
+            text: string_value(widget),
+            is_on: widget.buttonWidgetState() == PDFWidgetCellState::OnState,
+            on_name: to_text(&widget.buttonWidgetStateString()),
+            goes_with_others: !is_answer || widget.radiosInUnison(),
+        }
+    })
+}
+
+/// Every form box of the document.
+fn read_all(file: &PreviewFile) -> Option<HashMap<BoxId, Option<Reading>>> {
+    let doc = file.pdf()?;
+    // SAFETY: a plain read.
+    let pages = guarded(|| unsafe { doc.pageCount() })?;
+    let mut readings = HashMap::new();
+    for page in 0..pages {
+        let boxes = pdf_page(doc, page).map(|page| widgets(notes(&page)));
+        for (index, widget) in boxes.unwrap_or_default().iter().enumerate() {
+            let id = BoxId { page, index };
+            readings.insert(id, read(widget, id));
+        }
+    }
+    Some(readings)
+}
+
+/// Each field has the last value given to it, and every other box is as it was. Without this a
+/// form could be saved with both Yes and No ticked.
+pub(super) fn only_these_changed(
+    before: &PreviewFile,
+    after: &PreviewFile,
+    values: &[(BoxId, Value)],
+) -> bool {
+    let (Some(old), Some(new)) = (read_all(before), read_all(after)) else {
+        return false;
+    };
+    // The last value given to each field, and the box it was given in.
+    let mut filled = HashMap::new();
+    for (id, value) in values {
+        let Some(Some(reading)) = new.get(id) else {
             return false;
         };
-        // An earlier value of the same field was replaced by the later one.
-        let is_last = name.is_none_or(|name| seen.insert(name));
-        !is_last || value.is_in(&kind)
+        filled.insert(reading.field.as_str(), (*id, value));
+    }
+    let holds_its_value = |(id, value): &(BoxId, &Value)| {
+        let kind = widget(after, *id).and_then(|widget| guarded(|| box_kind(&widget))?);
+        kind.is_some_and(|kind| value.is_in(&kind))
+    };
+    if old.len() != new.len() || !filled.values().all(holds_its_value) {
+        return false;
+    }
+    new.iter().all(|(id, reading)| {
+        let field = reading.as_ref().map(|reading| reading.field.as_str());
+        let filled = field.and_then(|field| filled.get(field));
+        let (Some(reading), Some((filled_id, value))) = (reading, filled) else {
+            return old.get(id) == Some(reading);
+        };
+        let Some(Some(clicked)) = new.get(filled_id) else {
+            return false;
+        };
+        match value {
+            Value::Text(_) | Value::Choice(_) => reading.text == clicked.text,
+            Value::Tick(on) => {
+                let follows = reading.goes_with_others && reading.on_name == clicked.on_name;
+                !reading.is_on || (*on && (id == filled_id || follows))
+            }
+        }
     })
 }
 
@@ -120,7 +204,10 @@ impl Value {
         match (self, kind) {
             (Value::Text(text), BoxKind::Text { value, .. }) => text == value,
             (Value::Tick(want), BoxKind::Tick { on, .. }) => want == on,
-            (Value::Choice(want), BoxKind::Choice { chosen, .. }) => Some(*want) == *chosen,
+            // By their words, as a list may have the same ones twice.
+            (Value::Choice(want), BoxKind::Choice { options, chosen }) => {
+                chosen.is_some_and(|chosen| options.get(*want) == options.get(chosen))
+            }
             _ => false,
         }
     }
@@ -140,6 +227,21 @@ fn widgets(notes: Option<Retained<NSArray<PDFAnnotation>>>) -> Vec<Retained<PDFA
     notes.filter(is_widget).collect()
 }
 
+/// Raises for a damaged box, so only called in [`guarded`].
+fn string_value(widget: &PDFAnnotation) -> String {
+    // SAFETY: a plain read on the thread that owns the document.
+    let value = unsafe { widget.widgetStringValue() };
+    value.map(|value| to_text(&value)).unwrap_or_default()
+}
+
+/// As [`string_value`], raises for a damaged box.
+fn field_name(widget: &PDFAnnotation, id: BoxId) -> String {
+    // SAFETY: as above.
+    let name = unsafe { widget.fieldName() };
+    let own_place = || format!("\0{}/{}", id.page, id.index);
+    name.map_or_else(own_place, |name| to_text(&name))
+}
+
 /// `None` for a box the user can't fill in here.
 fn box_kind(widget: &PDFAnnotation) -> Option<BoxKind> {
     // SAFETY: plain reads on the thread that owns the document. The kind of field is asked with
@@ -149,13 +251,14 @@ fn box_kind(widget: &PDFAnnotation) -> Option<BoxKind> {
         if is_hidden(widget) || widget.isReadOnly() {
             return None;
         }
-        let value = || {
-            let value = widget.widgetStringValue();
-            value.map(|value| to_text(&value)).unwrap_or_default()
-        };
+        let font: Option<Retained<AnyObject>> = objc2::msg_send![widget, font];
+        let letters: f64 = font.map_or(0.0, |font| objc2::msg_send![&*font, pointSize]);
+        if letters > MAX_LETTERS {
+            return None;
+        }
         match to_text(&*field?).as_str() {
             "/Tx" if !widget.isPasswordField() => Some(BoxKind::Text {
-                value: value(),
+                value: string_value(widget),
                 many_lines: widget.isMultiline(),
                 max_length: usize::try_from(widget.maximumLength())
                     .ok()
@@ -172,7 +275,7 @@ fn box_kind(widget: &PDFAnnotation) -> Option<BoxKind> {
             "/Ch" => {
                 let options = widget.choices()?;
                 let options: Vec<String> = options.iter().map(|option| to_text(&option)).collect();
-                let value = value();
+                let value = string_value(widget);
                 let chosen = options.iter().position(|option| *option == value);
                 (!options.is_empty()).then_some(BoxKind::Choice { options, chosen })
             }

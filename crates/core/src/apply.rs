@@ -284,8 +284,9 @@ fn keep_reason(reason: UndoKeep) -> KeepReason {
         UndoKeep::DriveMissing => KeepReason::DriveMissing,
         UndoKeep::DiskChanged => KeepReason::DiskChanged,
         UndoKeep::IndexBusy => KeepReason::IndexBusy,
-        // The last two are for moves only.
+        // The last three are for moves and filled forms only.
         UndoKeep::Gone
+        | UndoKeep::OnlyCopy
         | UndoKeep::Failed(_)
         | UndoKeep::OldPlaceTaken
         | UndoKeep::OutsideFolders => KeepReason::CouldNotRemove,

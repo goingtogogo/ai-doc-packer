@@ -6,8 +6,33 @@ use pdf_extract::{Dictionary, Document, Object, ObjectId, Stream};
 use super::{BoxId, Value};
 
 const OFF: &[u8] = b"Off";
+/// What macOS calls "ticked" in a box that has no drawing for it.
+const UNDRAWN: &[u8] = b"Yes";
 /// Fields are rarely nested more than twice; a damaged file could go round in a circle.
 const MAX_DEPTH: usize = 10;
+
+/// Field flags, as numbered in the PDF standard.
+const RADIO: i64 = 1 << 15;
+const SAME_NAMES_TOGETHER: i64 = 1 << 25;
+
+/// True if someone has signed the PDF. An empty signature box doesn't count.
+fn is_signed(doc: &Document) -> bool {
+    let has_signature = |object: &Object| {
+        let field = object.as_dict().ok()?;
+        let value = doc.dereference(field.get(b"V").ok()?).ok()?.1;
+        let kind = inherited(doc, field, b"FT")?;
+        Some(kind.as_name().ok()? == b"Sig" && value.as_dict().is_ok())
+    };
+    doc.objects
+        .values()
+        .any(|object| has_signature(object) == Some(true))
+}
+
+/// False if the PDF is signed, as the signature would not hold for a changed copy, or if it
+/// can't be read well enough to tell.
+pub(super) fn may_change(pdf: &[u8]) -> bool {
+    Document::load_mem(pdf).is_ok_and(|doc| !is_signed(&doc))
+}
 
 /// `None` if a box isn't where it should be or has no such state.
 pub(super) fn finish(pdf: &[u8], values: &[(BoxId, Value)]) -> Option<Vec<u8>> {
@@ -47,9 +72,16 @@ fn forget_old_data(doc: &mut Document) -> Option<()> {
 fn set_tick(doc: &mut Document, id: BoxId, on: bool) -> Option<()> {
     let widget = widget(doc, id)?;
     let field = field_of(doc, widget)?;
+    let others = boxes_of(doc, field).into_iter().filter(|id| *id != widget);
+    let name_of = |id| on_state(doc, id).unwrap_or_else(|| UNDRAWN.to_vec());
+    let taken: Vec<_> = others.map(name_of).collect();
     let name = match on_state(doc, widget) {
+        // Apps tell answers apart by name alone, so with one name they would all go on.
+        Some(name) if taken.contains(&name) && !same_names_go_together(doc, field) => {
+            rename_on_state(doc, widget, &name, free_name(&taken))?
+        }
         Some(name) => name,
-        None => add_tick_drawing(doc, widget)?,
+        None => add_tick_drawing(doc, widget, free_name(&taken))?,
     };
     let value = if on { name } else { OFF.to_vec() };
     // The other boxes of the same question: those with the same name follow, the rest go off.
@@ -135,6 +167,66 @@ fn boxes_of(doc: &Document, field: ObjectId) -> Vec<ObjectId> {
     }
 }
 
+/// Tick boxes with one name are the same box in several places. Answers are not, unless the
+/// form says so.
+fn same_names_go_together(doc: &Document, field: ObjectId) -> bool {
+    let flags = doc.get_dictionary(field).ok();
+    let flags = flags.and_then(|field| inherited(doc, field, b"Ff")?.as_i64().ok());
+    let flags = flags.unwrap_or(0);
+    flags & RADIO == 0 || flags & SAME_NAMES_TOGETHER != 0
+}
+
+/// An entry of a field, or of the ones above it.
+fn inherited<'a>(
+    doc: &'a Document,
+    mut field: &'a Dictionary,
+    key: &[u8],
+) -> Option<&'a Object> {
+    for _ in 0..MAX_DEPTH {
+        if let Ok(value) = field.get(key) {
+            return Some(doc.dereference(value).ok()?.1);
+        }
+        let parent = field.get(b"Parent").and_then(Object::as_reference).ok()?;
+        field = doc.get_dictionary(parent).ok()?;
+    }
+    None
+}
+
+/// "Yes", or "Yes2" and so on if another box of the question has that name.
+fn free_name(taken: &[Vec<u8>]) -> Vec<u8> {
+    let mut name = UNDRAWN.to_vec();
+    let mut number = 2;
+    while taken.contains(&name) {
+        name = format!("Yes{number}").into_bytes();
+        number += 1;
+    }
+    name
+}
+
+/// Other boxes may use the same drawings, so this box gets its own list of them.
+fn rename_on_state(
+    doc: &mut Document,
+    widget: ObjectId,
+    old: &[u8],
+    new: Vec<u8>,
+) -> Option<Vec<u8>> {
+    let drawings = doc.get_dictionary(widget).ok()?.get(b"AP").ok()?;
+    let mut drawings = doc.dereference(drawings).ok()?.1.as_dict().ok()?.clone();
+    for (_, states) in drawings.iter_mut() {
+        let Ok((_, Object::Dictionary(own))) = doc.dereference(states) else {
+            continue;
+        };
+        let mut own = own.clone();
+        if let Some(drawing) = own.remove(old) {
+            own.set(new.clone(), drawing);
+        }
+        *states = Object::Dictionary(own);
+    }
+    let widget = doc.get_dictionary_mut(widget).ok()?;
+    widget.set("AP", drawings);
+    Some(new)
+}
+
 /// The name a box uses for "ticked". Each form picks its own, such as `Yes` or `Ja`.
 fn on_state(doc: &Document, widget: ObjectId) -> Option<Vec<u8>> {
     let drawings = doc.get_dictionary(widget).ok()?.get(b"AP").ok()?;
@@ -148,7 +240,7 @@ fn on_state(doc: &Document, widget: ObjectId) -> Option<Vec<u8>> {
 }
 
 /// Some boxes come without a drawing for "ticked", and other apps would then show nothing.
-fn add_tick_drawing(doc: &mut Document, widget: ObjectId) -> Option<Vec<u8>> {
+fn add_tick_drawing(doc: &mut Document, widget: ObjectId, name: Vec<u8>) -> Option<Vec<u8>> {
     let sides = doc.get_dictionary(widget).ok()?.get(b"Rect").ok()?;
     let sides = doc.dereference(sides).ok()?.1.as_array().ok()?;
     let sides: Vec<f32> = sides
@@ -175,10 +267,10 @@ fn add_tick_drawing(doc: &mut Document, widget: ObjectId) -> Option<Vec<u8>> {
     };
     let (on, off) = (drawing(tick), drawing("q Q".to_string()));
     let mut states = Dictionary::new();
-    states.set("Yes", on);
+    states.set(name.clone(), on);
     states.set(OFF, off);
     let mut drawings = Dictionary::new();
     drawings.set("N", states);
     doc.get_dictionary_mut(widget).ok()?.set("AP", drawings);
-    Some(b"Yes".to_vec())
+    Some(name)
 }

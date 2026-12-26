@@ -199,6 +199,113 @@ fn only_one_answer_of_a_question_stays_on() {
     assert_eq!(answer.unwrap().as_name().unwrap(), b"B");
 }
 
+/// Three answers of one question, each with its own entries besides the usual ones.
+fn question(flags: u32, answers: [&str; 3]) -> Vec<u8> {
+    let answers = [0, 1, 2].map(|row| at(row, &format!("/Parent 11 0 R {}", answers[row])));
+    let kids = "/Kids [8 0 R 9 0 R 10 0 R]";
+    let question = format!("/Subtype /None /FT /Btn /Ff {flags} /T (q) /V /Off {kids}");
+    form_pdf(&[&answers[0], &answers[1], &answers[2]], &[&question])
+}
+
+const ANSWERS: u32 = 1 << 15;
+const DRAWN: &str = "/AS /Off /AP << /N << /Yes 6 0 R /Off 7 0 R >> >>";
+
+fn ticked(pdf: &[u8]) -> Vec<bool> {
+    let is_on = |ix| holds(pdf, id(ix), &Value::Tick(true));
+    (0..3).map(is_on).collect()
+}
+
+#[test]
+fn one_answer_never_ticks_the_others() {
+    for drawing in ["", DRAWN] {
+        let pdf = question(ANSWERS, [drawing; 3]);
+        let filled = fill(&pdf, &[(id(1), Value::Tick(true))]).unwrap();
+        assert_eq!(ticked(&filled), [false, true, false]);
+        for (ix, is_on) in [false, true, false].into_iter().enumerate() {
+            assert_eq!(ink(&filled, id(ix)) > 100, is_on, "{ix} of {drawing:?}");
+        }
+        // The copy can be opened and answered again.
+        let again = fill(&filled, &[(id(2), Value::Tick(true))]).unwrap();
+        assert_eq!(ticked(&again), [false, false, true]);
+    }
+}
+
+#[test]
+fn answers_go_together_only_if_the_form_says_so() {
+    let together = ANSWERS | 1 << 25;
+    // Tick boxes with one name are one box in several places.
+    for flags in [together, 0] {
+        let pdf = question(flags, [DRAWN; 3]);
+        let filled = fill(&pdf, &[(id(1), Value::Tick(true))]).unwrap();
+        assert_eq!(ticked(&filled), [true; 3]);
+    }
+}
+
+#[test]
+fn a_change_to_another_box_is_noticed() {
+    let (first, tick) = (at(0, "/FT /Tx /T (first)"), at(1, TICK));
+    let locked = at(2, "/FT /Tx /T (locked) /Ff 1");
+    let pdf = |first: &str| form_pdf(&[first, &tick, &locked], &[]);
+    let before = pdf(&first);
+    let noticed = |after: &[u8], values: &[(BoxId, Value)]| {
+        let [before, after] = [&before, after].map(|pdf| PreviewFile::from_pdf(pdf).unwrap());
+        !super::forms::only_these_changed(&before, &after, values)
+    };
+    let wanted = [(id(0), text("x"))];
+    let filled = fill(&before, &wanted).unwrap();
+    assert!(!noticed(&filled, &wanted));
+    assert!(noticed(&filled, &[(id(0), text("y"))]));
+    let more = fill(&filled, &[(id(1), Value::Tick(true))]).unwrap();
+    assert!(noticed(&more, &wanted));
+    let other_locked = String::from_utf8(before.clone()).unwrap();
+    let other_locked = other_locked.replace("/Ff 1 ", "/Ff 1 /V (new) ");
+    assert!(noticed(other_locked.as_bytes(), &[]));
+
+    // Two answers on, as an app would read them.
+    let answers = |second: &str| {
+        let answer = |name: &str| format!("/AS /Off /AP << /N << /{name} 6 0 R /Off 7 0 R >> >>");
+        let pdf = question(ANSWERS, [&answer("A"), &answer(second), &answer("C")]);
+        let pdf = String::from_utf8(pdf).unwrap().replace("/V /Off", "/V /A  ");
+        PreviewFile::from_pdf(pdf.as_bytes()).unwrap()
+    };
+    let is_fine = |second| {
+        let picked = [(id(0), Value::Tick(true))];
+        super::forms::only_these_changed(&answers("B"), &answers(second), &picked)
+    };
+    assert!(is_fine("B") && !is_fine("A"));
+}
+
+#[test]
+fn a_signed_form_is_not_filled() {
+    let name = at(0, "/FT /Tx /T (name)");
+    let empty = at(1, "/FT /Sig /T (signature)");
+    let signature = "/V << /Type /Sig /ByteRange [0 1 2 3] /Contents <00> >>";
+    let signed = at(1, &format!("/FT /Sig /T (signature) {signature}"));
+    // The kind of field can be on its parent.
+    let above = at(1, &format!("/Parent 10 0 R /T (signature) {signature}"));
+    let parent = "/Subtype /None /FT /Sig /Kids [9 0 R]";
+    let wanted = [(id(0), text("x"))];
+    let unsigned = form_pdf(&[&name, &empty], &[]);
+    assert!(may_change(&unsigned) && fill(&unsigned, &wanted).is_ok());
+    for pdf in [
+        form_pdf(&[&name, &signed], &[]),
+        form_pdf(&[&name, &above], &[parent]),
+    ] {
+        assert!(!may_change(&pdf));
+        assert_eq!(fill(&pdf, &wanted), Err(CantFill));
+    }
+    assert!(!may_change(b"not a PDF"));
+}
+
+#[test]
+fn a_choice_with_the_same_words_twice_can_be_made() {
+    let options = "/FT /Ch /T (town) /Opt [[(a) (Newport)] [(b) (Newport)]]";
+    let pdf = form_pdf(&[&at(0, options)], &[]);
+    let filled = fill(&pdf, &[(id(0), Value::Choice(1))]).unwrap();
+    let code = entries(&filled, "town").get(b"V").cloned().unwrap();
+    assert_eq!(code.as_str().unwrap(), b"b");
+}
+
 #[test]
 fn a_choice_shows_its_words_and_saves_its_code() {
     let country = "/FT /Ch /Ff 131072 /T (country) /V (fr) /I [1] \
@@ -245,13 +352,14 @@ fn passwords_signatures_buttons_and_locked_boxes_are_left_alone() {
     ];
     let left_alone: Vec<String> = (0..).zip(left_alone).map(|(row, it)| at(row, it)).collect();
     let hidden = at(6, "/FT /Tx /T (hidden)").replace("/F 4", "/F 2");
-    let last = at(7, "/FT /Tx /T (last)");
+    let huge = at(7, "/FT /Tx /T (huge) /DA (/Helv 99999999999 Tf 0 g)");
+    let last = at(8, "/FT /Tx /T (last)");
     let mut all: Vec<&str> = left_alone.iter().map(String::as_str).collect();
-    all.extend([hidden.as_str(), &last]);
+    all.extend([hidden.as_str(), &huge, &last]);
     let pdf = form_pdf(&all, &[]);
     let found: Vec<BoxId> = boxes(&pdf, 0).iter().map(|form_box| form_box.id).collect();
-    assert_eq!(found, [id(6)]);
-    for index in 0..6 {
+    assert_eq!(found, [id(7)]);
+    for index in 0..7 {
         assert_eq!(fill(&pdf, &[(id(index), text("x"))]), Err(CantFill));
     }
 }

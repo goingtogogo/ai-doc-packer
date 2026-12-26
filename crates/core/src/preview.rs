@@ -13,7 +13,7 @@ mod text;
 #[cfg(target_os = "macos")]
 mod tick;
 #[cfg(target_os = "macos")]
-pub use forms::fill;
+pub use forms::{fill, may_change};
 #[cfg(target_os = "macos")]
 pub use macos::{PreviewFile, guarded};
 
@@ -158,6 +158,8 @@ pub struct BoxId {
 #[derive(Clone, PartialEq)]
 pub struct FormBox {
     pub id: BoxId,
+    /// Boxes with the same one share a value, or are the answers of one question.
+    pub field: String,
     pub area: Area,
     pub kind: BoxKind,
 }
@@ -265,8 +267,29 @@ impl PreviewFile {
 }
 
 #[cfg(not(target_os = "macos"))]
+pub fn may_change(_original: &[u8]) -> bool {
+    false
+}
+
+#[cfg(not(target_os = "macos"))]
 pub fn fill(_original: &[u8], _values: &[(BoxId, Value)]) -> Result<Vec<u8>, CantFill> {
     Err(CantFill)
+}
+
+/// A text's length as PDF and macOS count it: an emoji is two.
+pub fn text_length(text: &str) -> usize {
+    text.encode_utf16().count()
+}
+
+/// As much of the start of `text` as fits.
+pub fn shortened(text: &str, max_length: usize) -> String {
+    let mut left = max_length;
+    let fits = |letter: &char| {
+        let fits = letter.len_utf16() <= left;
+        left -= if fits { letter.len_utf16() } else { left };
+        fits
+    };
+    text.chars().take_while(fits).collect()
 }
 
 /// The bytes of a PDF the preview may open, for [`fill`].

@@ -1,9 +1,8 @@
 //! "Save a filled copy" (ADR 0010).
 
-use super::file_safety::save_as_new;
 use super::*;
 
-const FILLED: &[u8] = b"passport bytes and what the user typed";
+const FILLED: &[u8] = b"passport bytes and what the user typed %%EOF";
 
 fn save(s: &Setup) -> ActionReport {
     save_filled_copy(&s.db, &s.roots(), &s.path("passport.pdf"), FILLED).unwrap()
@@ -58,36 +57,39 @@ fn a_filled_copy_is_saved_only_inside_an_added_folder() {
 }
 
 #[test]
-fn undo_removes_an_unchanged_filled_copy_even_without_its_original() {
+fn a_form_with_a_very_long_name_can_be_saved() {
     let s = Setup::new();
-    let report = save(&s);
-    fs::remove_file(s.path("passport.pdf")).unwrap();
-    let undone = undo_action(&s.db, &s.roots(), report.operation_id).unwrap();
-    assert_eq!(undone.kind, ActionKind::Fill);
-    assert_eq!(undone.undone, [s.path("passport (filled).pdf")]);
-    assert_eq!(names(&s.root), ["visa"]);
+    for (letter, kept) in [('a', 238), ('😀', 119)] {
+        let long: String = std::iter::repeat_n(letter, 251 / letter.len_utf16()).collect();
+        let form = s.path(&format!("{long}.pdf"));
+        fs::write(&form, b"form").unwrap();
+        for ending in ["", "-2"] {
+            let report = save_filled_copy(&s.db, &s.roots(), &form, FILLED).unwrap();
+            let start: String = std::iter::repeat_n(letter, kept).collect();
+            let name = format!("{start} (filled){ending}.pdf");
+            assert_eq!(report.done[0].to, s.path(&name));
+        }
+    }
 }
 
 #[test]
-fn undo_keeps_a_filled_copy_that_changed_or_is_out_of_reach() {
+fn undo_never_touches_a_filled_copy() {
     let s = Setup::new();
     let copy = s.path("passport (filled).pdf");
     let report = save(&s);
     let reason = |roots: &[PathBuf]| {
         let undone = undo_action(&s.db, roots, report.operation_id).unwrap();
+        assert_eq!(undone.kind, ActionKind::Fill);
         assert!(undone.undone.is_empty());
+        assert_eq!(undone.kept[0].path, copy);
         undone.kept[0].reason.clone()
     };
-    let elsewhere = std::slice::from_ref(&s.outside);
-    assert_eq!(reason(elsewhere), UndoKeep::OutsideFolders);
-    save_as_new(&copy, FILLED);
-    assert_eq!(reason(&s.roots()), UndoKeep::Replaced);
-    fs::write(&copy, b"signed and sent").unwrap();
-    assert!(matches!(
-        reason(&s.roots()),
-        UndoKeep::Replaced | UndoKeep::Changed
-    ));
-    assert_eq!(fs::read(&copy).unwrap(), b"signed and sent");
+    let before = Stamp::at(&copy).unwrap();
+    assert_eq!(reason(&s.roots()), UndoKeep::OnlyCopy);
+    assert_eq!(reason(&[]), UndoKeep::OnlyCopy);
+    assert!(before.still_at(&copy));
+    fs::remove_file(&copy).unwrap();
+    assert_eq!(reason(&s.roots()), UndoKeep::Gone);
 }
 
 /// The save of a filled copy up to where the app quit, with `written` of its bytes there.
@@ -146,6 +148,28 @@ fn a_filled_copy_that_cannot_be_read_at_the_start_stays() {
     remove_unfinished_copies(&s.db, &s.roots()).unwrap();
     assert!(hidden.exists());
     assert_eq!(s.db.unfinished_copies().unwrap(), [hidden]);
+}
+
+/// The footer says where the hidden copy is, so the user may sign or edit it before they give
+/// it a name.
+#[test]
+fn a_hidden_filled_copy_that_was_edited_is_never_removed() {
+    let s = Setup::new();
+    let hidden = quit_while_saving(&s, FILLED);
+    let longer = [FILLED, b" signed"].concat();
+    for edited in [b"signed %%EOF".as_slice(), &longer] {
+        fs::write(&hidden, edited).unwrap();
+        let kept = remove_unfinished_copies(&s.db, &s.roots()).unwrap();
+        assert_eq!(kept[0].hidden, hidden);
+        assert_eq!(fs::read(&hidden).unwrap(), edited);
+    }
+
+    // Also if the disk made a second write of it necessary, and that one is whole.
+    let s = Setup::new();
+    let (hidden, _) = quit_in_the_second_write(&s, FILLED);
+    fs::write(&hidden, b"signed %%EOF").unwrap();
+    remove_unfinished_copies(&s.db, &s.roots()).unwrap();
+    assert_eq!(fs::read(&hidden).unwrap(), b"signed %%EOF");
 }
 
 /// A quit on an exFAT disk, where the whole hidden copy is copied once more to its real name.
