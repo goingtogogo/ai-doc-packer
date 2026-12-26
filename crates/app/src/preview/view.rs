@@ -12,6 +12,7 @@ use gpui_kit::{
 
 use super::state::{Details, Picture};
 use super::{Preview, PreviewEvent};
+use crate::keymap::PREVIEW_BUTTONS_CONTEXT;
 use crate::theme::{color, tokens};
 use crate::ui::hint;
 
@@ -121,6 +122,7 @@ fn strip(details: Option<&Details>, expanded: bool, cx: &mut Context<Preview>) -
             .children(details.unsure.then_some(dot))
     });
     v_flex()
+        .key_context(PREVIEW_BUTTONS_CONTEXT)
         .flex_shrink_0()
         .px(px(tokens().layout.preview_padding))
         .py_2()
@@ -161,6 +163,7 @@ fn failed(err: PreviewError, cx: &mut Context<Preview>) -> AnyElement {
         PreviewError::CantShow => CANT_SHOW,
     };
     message(text, cx)
+        .key_context(PREVIEW_BUTTONS_CONTEXT)
         .child(
             Button::new("open-in-quick-look")
                 .label("Open in Quick Look")

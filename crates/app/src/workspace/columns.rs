@@ -118,6 +118,7 @@ mod tests {
         assert_eq!(dragged(right_edge - 420.0), 420.0);
         assert_eq!(dragged(right_edge), 300.0);
         let widest = dragged(0.0);
+        assert_eq!(widest, 1340.0 - 350.0 - 240.0 - 3.0 * 12.0);
         assert_eq!(fit(1340.0, Mode::Open, widest).list, Some(240.0));
     }
 }

@@ -1,6 +1,8 @@
 //! Every action the app has, and the keys bound to them (spec §6).
 
-use gpui_kit::{App, KeyBinding, Menu, MenuItem};
+use gpui_kit::{App, KeyBinding, Menu, MenuItem, NoAction};
+use objc2::MainThreadMarker;
+use objc2_app_kit::{NSApplication, NSEventType};
 
 /// Key context of the file list: ↑/↓ and `/` only fire while the list has focus, so
 /// typing `/` in a text box still types it.
@@ -8,6 +10,9 @@ pub const LIST_CONTEXT: &str = "FileList";
 /// The list's key context while a name is being edited, so Space, `/`, ⌘C and the
 /// arrows go to the text box, not to the list.
 pub const RENAMING_CONTEXT: &str = "FileListRenaming";
+
+/// Around the preview's buttons, so Space presses the one with the keyboard.
+pub const PREVIEW_BUTTONS_CONTEXT: &str = "PreviewButtons";
 
 gpui_kit::actions!(
     file_list,
@@ -63,6 +68,7 @@ fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("left", CloseFolder, Some(LIST_CONTEXT)),
         KeyBinding::new("/", FocusFilter, Some(LIST_CONTEXT)),
         KeyBinding::new("space", TogglePreview, Some(LIST_CONTEXT)),
+        KeyBinding::new("space", NoAction, Some(PREVIEW_BUTTONS_CONTEXT)),
         // Finder's key for it.
         KeyBinding::new("cmd-y", OpenInQuickLook, Some(LIST_CONTEXT)),
         // Wins over the Esc below while the list has focus; with no preview open it
@@ -94,6 +100,13 @@ fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("ctrl-cmd-f", ToggleFullScreen, None),
     ]
+}
+
+/// The key being handled is held down. GPUI doesn't tell an action, so this asks macOS.
+pub fn is_key_repeat() -> bool {
+    let event = MainThreadMarker::new()
+        .and_then(|main| NSApplication::sharedApplication(main).currentEvent());
+    event.is_some_and(|event| event.r#type() == NSEventType::KeyDown && event.isARepeat())
 }
 
 /// The menu bar. A Mac app needs one: Quit and leaving full screen live there, and

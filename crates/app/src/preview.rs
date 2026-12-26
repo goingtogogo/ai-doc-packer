@@ -84,6 +84,11 @@ impl Preview {
         cx.notify();
     }
 
+    #[cfg(test)]
+    pub fn drawn_px(&self) -> u32 {
+        self.drawn_px
+    }
+
     /// The file on screen.
     pub fn path(&self) -> Option<&Path> {
         self.state.path()

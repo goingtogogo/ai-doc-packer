@@ -12,7 +12,7 @@ use crate::agent_panel::{AgentPanel, PanelEvent};
 use crate::file_list::{FileList, FileListEvent};
 use crate::follow::Follower;
 use crate::indexer::FilesToLabel;
-use crate::keymap::OpenInQuickLook;
+use crate::keymap::{OpenInQuickLook, is_key_repeat};
 use crate::library::{Library, LibraryEvent, NotReady};
 use crate::pipeline::Message;
 use crate::preview::{Preview, PreviewEvent};
@@ -59,12 +59,17 @@ pub struct Workspace {
     _follow: Task<()>,
     _watch: Task<()>,
     _check: Task<()>,
+    _window_settles: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl Workspace {
-    pub fn new(started: Instant, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let library = cx.new(Library::new);
+    pub fn new(
+        started: Instant,
+        library: Entity<Library>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let saved = library.read(cx).settings();
         let appearance = cx
             .global::<Appearance>()
@@ -82,15 +87,11 @@ impl Workspace {
             cx.subscribe_in(&preview, window, Self::on_preview_event),
             // The status lines show the library, the list's counts and the panel's meter.
             cx.observe_in(&library, window, |workspace, _, window, cx| {
-                // A folder's classify run may be waiting for the panel's first-run notice,
-                // which Settings or an expanded preview would hide.
+                // A folder's classify run may be waiting for the panel's first-run notice.
                 workspace
                     .panel
                     .update(cx, |panel, cx| panel.redraw_notice(cx));
-                if workspace.panel.read(cx).notice_waiting() {
-                    workspace.leave_expanded(cx);
-                    workspace.close_settings(window, cx);
-                }
+                workspace.uncover_notice(window, cx);
                 workspace.check_waiting_drops(window, cx);
                 cx.notify()
             }),
@@ -101,9 +102,11 @@ impl Workspace {
                 cx.notify()
             }),
             cx.observe_in(&panel, window, |workspace, _, window, cx| {
+                workspace.uncover_notice(window, cx);
                 workspace.check_waiting_drops(window, cx);
                 cx.notify()
             }),
+            cx.observe_window_bounds(window, |workspace, _, cx| workspace.window_changed(cx)),
             cx.observe_window_activation(window, |workspace, window, cx| {
                 if window.is_window_active() {
                     workspace.watch_folders(cx);
@@ -130,6 +133,7 @@ impl Workspace {
             _follow: Self::follow_disk(on_change, cx),
             _watch: Task::ready(()),
             _check: Task::ready(()),
+            _window_settles: Task::ready(()),
             _subscriptions: subscriptions,
         };
         workspace.watch_folders(cx);
@@ -323,9 +327,7 @@ impl Workspace {
 
     /// ⤢: the document fills the window, or goes back to its column.
     fn toggle_expanded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.preview.read(cx).is_expanded() {
-            self.leave_expanded(cx);
-        } else {
+        if !self.leave_expanded(window, cx) {
             self.preview
                 .update(cx, |preview, cx| preview.set_expanded(true, cx));
             // The chat may have had the keyboard, and it is hidden now.
@@ -340,15 +342,26 @@ impl Workspace {
             .update(cx, |list, cx| list.select_file_beside(down, cx));
     }
 
-    /// True if the document filled the window until now.
-    fn leave_expanded(&mut self, cx: &mut Context<Self>) -> bool {
+    /// True if the document filled the window until now. The list gets the keyboard, as a
+    /// button in the preview may have had it.
+    fn leave_expanded(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let expanded = self.preview.read(cx).is_expanded();
         if expanded {
             self.preview
                 .update(cx, |preview, cx| preview.set_expanded(false, cx));
+            self.file_list.update(cx, |list, cx| list.focus(window, cx));
             cx.notify();
         }
         expanded
+    }
+
+    /// The first-run notice waits for an answer in the chat, which Settings or an expanded
+    /// preview would hide.
+    fn uncover_notice(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.panel.read(cx).notice_waiting() {
+            self.leave_expanded(window, cx);
+            self.close_settings(window, cx);
+        }
     }
 
     /// The keyboard stays where it is: the user may be typing in the chat.
@@ -358,8 +371,11 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Space.
+    /// Space. Holding it down counts once, or the window would jump between two widths.
     fn toggle_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if is_key_repeat() {
+            return;
+        }
         if self.preview.read(cx).is_open() {
             self.close_preview(cx);
         } else {
@@ -369,12 +385,14 @@ impl Workspace {
 
     /// Esc in the list: back from the whole window, then closes the column. With the column
     /// closed the key goes on, so it still shuts Settings.
-    fn escape_preview(&mut self, cx: &mut Context<Self>) {
-        if self.leave_expanded(cx) {
+    fn escape_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.leave_expanded(window, cx) {
             return;
         }
         if self.preview.read(cx).is_open() {
             self.close_preview(cx);
+            // One of the preview's buttons may have had the keyboard.
+            self.file_list.update(cx, |list, cx| list.focus(window, cx));
         } else {
             cx.propagate();
         }
@@ -390,9 +408,12 @@ impl Workspace {
         match event {
             PreviewEvent::ToggleExpanded => self.toggle_expanded(window, cx),
             PreviewEvent::Close { by_keyboard } => {
+                // While the list is hidden its focus is around the preview, buttons included.
+                let list = self.file_list.read(cx).focus_handle();
+                let had_keyboard = *by_keyboard || list.contains_focused(window, cx);
                 self.close_preview(cx);
-                // The × had the keyboard, and it is gone now.
-                if *by_keyboard {
+                // The × or another button had the keyboard, and it is gone now.
+                if had_keyboard {
                     self.file_list.update(cx, |list, cx| list.focus(window, cx));
                 }
             }
@@ -498,7 +519,7 @@ impl Workspace {
 
     fn toggle_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Settings needs the chat's place. If it was open behind the document, it shows again.
-        let was_expanded = self.leave_expanded(cx);
+        let was_expanded = self.leave_expanded(window, cx);
         if self.settings_open && !was_expanded {
             self.close_settings(window, cx);
         } else {
@@ -533,7 +554,7 @@ impl Workspace {
     }
 
     fn focus_agent_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.leave_expanded(cx);
+        self.leave_expanded(window, cx);
         self.settings_open = false;
         self.panel
             .update(cx, |panel, cx| panel.focus_input(window, cx));
@@ -562,6 +583,9 @@ fn newest_is_action(action: Option<i64>, apply: Option<i64>) -> bool {
         (None, _) => false,
     }
 }
+
+#[cfg(test)]
+mod window_tests;
 
 #[cfg(test)]
 mod tests {

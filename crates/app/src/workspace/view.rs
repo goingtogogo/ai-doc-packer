@@ -67,14 +67,21 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &FocusAgentInput, window, cx| {
                 this.focus_agent_input(window, cx)
             }))
-            .on_action(cx.listener(|this, _: &AddFolder, _, cx| this.add_folder(cx)))
-            .on_action(cx.listener(|this, _: &NewChat, _, cx| {
+            // These four show their result in the chat or the footer, so both come back first.
+            .on_action(cx.listener(|this, _: &AddFolder, window, cx| {
+                this.leave_expanded(window, cx);
+                this.add_folder(cx)
+            }))
+            .on_action(cx.listener(|this, _: &NewChat, window, cx| {
+                this.leave_expanded(window, cx);
                 this.panel.update(cx, |panel, cx| panel.clear(cx))
             }))
             .on_action(
                 cx.listener(|this, _: &TogglePreview, window, cx| this.toggle_preview(window, cx)),
             )
-            .on_action(cx.listener(|this, _: &ClosePreview, _, cx| this.escape_preview(cx)))
+            .on_action(
+                cx.listener(|this, _: &ClosePreview, window, cx| this.escape_preview(window, cx)),
+            )
             // The list runs these itself; they get here only while it is hidden.
             .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.select_file(true, cx)))
             .on_action(cx.listener(|this, _: &SelectPrev, _, cx| this.select_file(false, cx)))
@@ -92,10 +99,14 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|this, _: &CloseSettings, window, cx| this.close_settings(window, cx)),
             )
-            .on_action(
-                cx.listener(|this, _: &ApplyPlan, _, cx| this.request_file_op(FileOp::Apply, cx)),
-            )
-            .on_action(cx.listener(|this, _: &UndoApply, _, cx| this.undo(cx)))
+            .on_action(cx.listener(|this, _: &ApplyPlan, window, cx| {
+                this.leave_expanded(window, cx);
+                this.request_file_op(FileOp::Apply, cx)
+            }))
+            .on_action(cx.listener(|this, _: &UndoApply, window, cx| {
+                this.leave_expanded(window, cx);
+                this.undo(cx)
+            }))
             .child(self.render_top_bar(columns.chat.is_some(), cx))
             // The file list is a white card; the chat sits on the base itself and ends
             // where the card does. The footer runs under the card only.

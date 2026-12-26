@@ -1,6 +1,8 @@
 //! The window gets wider when the preview opens and goes back when it closes
 //! (docs/specs/preview.md, section 4). Its height never changes.
 
+use std::time::Duration;
+
 use gpui_kit::Context;
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
@@ -24,7 +26,23 @@ pub struct Widened {
     after: Span,
 }
 
+/// After the last size change, macOS has finished leaving full screen.
+const SETTLED: Duration = Duration::from_secs(1);
+
 impl Workspace {
+    /// The window moved or changed size. If the preview was closed in full screen, the old
+    /// width is still waiting to be put back.
+    pub(super) fn window_changed(&mut self, cx: &mut Context<Self>) {
+        if self.widened.is_none() || self.preview.read(cx).is_open() {
+            return;
+        }
+        // Each change starts the wait again: the frame moves while full screen ends.
+        self._window_settles = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SETTLED).await;
+            let _ = this.update(cx, |workspace, cx| workspace.fit_window_to_preview(cx));
+        });
+    }
+
     /// Called when the preview opens or closes.
     pub(super) fn fit_window_to_preview(&mut self, cx: &mut Context<Self>) {
         // In its own task: macOS calls GPUI back while it resizes, which fails inside an update.
@@ -34,7 +52,20 @@ impl Workspace {
             };
             let frame = this.update(cx, |workspace, cx| {
                 let open = workspace.preview.read(cx).is_open();
-                next_frame(&window, open, &mut workspace.widened)
+                let screen = span(window.screen()?.visibleFrame());
+                let mut frame = window.frame();
+                let next = next_size(Now {
+                    window: span(frame),
+                    screen,
+                    open,
+                    full_screen: window.styleMask().contains(NSWindowStyleMask::FullScreen),
+                    widened: workspace.widened,
+                });
+                workspace.widened = next.widened;
+                let span = next.window?;
+                frame.origin.x = span.left;
+                frame.size.width = span.width;
+                Some(frame)
             });
             if let Ok(Some(frame)) = frame {
                 window.setFrame_display(frame, true);
@@ -48,26 +79,51 @@ fn main_window() -> Option<Retained<NSWindow>> {
     NSApplication::sharedApplication(MainThreadMarker::new()?).mainWindow()
 }
 
-/// The window's new frame; `None` if it should stay as it is.
-fn next_frame(window: &NSWindow, open: bool, widened: &mut Option<Widened>) -> Option<NSRect> {
-    let last = widened.take();
-    if window.styleMask().contains(NSWindowStyleMask::FullScreen) {
-        return None;
-    }
-    let mut frame = window.frame();
-    let now = span(frame);
-    let next = if open {
-        let screen = span(window.screen()?.visibleFrame());
-        let wanted = f64::from(tokens().layout.window_width_with_preview);
-        let after = widen(now, screen, wanted)?;
-        *widened = Some(Widened { before: now, after });
-        after
-    } else {
-        put_back(now, last?)?
+/// What the window's size depends on.
+#[derive(Debug, Clone, Copy)]
+struct Now {
+    window: Span,
+    screen: Span,
+    /// The preview is open.
+    open: bool,
+    full_screen: bool,
+    widened: Option<Widened>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Next {
+    /// `None` if the window should stay as it is.
+    window: Option<Span>,
+    widened: Option<Widened>,
+}
+
+fn next_size(now: Now) -> Next {
+    let stay = Next {
+        window: None,
+        widened: now.widened,
     };
-    frame.origin.x = next.left;
-    frame.size.width = next.width;
-    Some(frame)
+    if now.full_screen {
+        return stay;
+    }
+    match (now.open, now.widened) {
+        // Closed and opened again in full screen: still as wide as it made the window.
+        (true, Some(_)) => stay,
+        (true, None) => {
+            let wanted = f64::from(tokens().layout.window_width_with_preview);
+            let after = widen(now.window, now.screen, wanted);
+            Next {
+                window: after,
+                widened: after.map(|after| Widened {
+                    before: now.window,
+                    after,
+                }),
+            }
+        }
+        (false, widened) => Next {
+            window: widened.and_then(|widened| put_back(now.window, widened)),
+            widened: None,
+        },
+    }
 }
 
 fn span(frame: NSRect) -> Span {
@@ -158,5 +214,63 @@ mod tests {
         assert_eq!(put_back(at(30.0, 1340.0), widened), Some(at(30.0, 1040.0)));
         // Resized by the user: nothing does.
         assert_eq!(put_back(at(60.0, 1300.0), widened), None);
+    }
+
+    const SMALL: Span = Span {
+        left: 200.0,
+        width: 1040.0,
+    };
+    const WIDE: Span = Span {
+        left: 200.0,
+        width: 1340.0,
+    };
+    const SCREEN: Span = Span {
+        left: 0.0,
+        width: 2000.0,
+    };
+
+    fn step(window: Span, open: bool, full_screen: bool, widened: Option<Widened>) -> Next {
+        next_size(Now {
+            window,
+            screen: SCREEN,
+            open,
+            full_screen,
+            widened,
+        })
+    }
+
+    #[test]
+    fn opening_widens_and_closing_puts_the_width_back() {
+        let opened = step(SMALL, true, false, None);
+        assert_eq!(opened.window, Some(WIDE));
+        let closed = step(WIDE, false, false, opened.widened);
+        assert_eq!((closed.window, closed.widened), (Some(SMALL), None));
+    }
+
+    #[test]
+    fn a_preview_closed_in_full_screen_gives_the_width_back_afterwards() {
+        let opened = step(SMALL, true, false, None);
+        let closed = step(SCREEN, false, true, opened.widened);
+        assert_eq!((closed.window, closed.widened), (None, opened.widened));
+
+        let left = step(WIDE, false, false, closed.widened);
+        assert_eq!((left.window, left.widened), (Some(SMALL), None));
+    }
+
+    #[test]
+    fn a_preview_opened_again_in_full_screen_still_remembers_the_width() {
+        let opened = step(SMALL, true, false, None);
+        let closed = step(SCREEN, false, true, opened.widened);
+        let again = step(SCREEN, true, true, closed.widened);
+        let left = step(WIDE, true, false, again.widened);
+        assert_eq!((left.window, left.widened), (None, opened.widened));
+        assert_eq!(step(WIDE, false, false, left.widened).window, Some(SMALL));
+    }
+
+    #[test]
+    fn a_preview_opened_in_full_screen_changes_nothing() {
+        let opened = step(SCREEN, true, true, None);
+        assert_eq!((opened.window, opened.widened), (None, None));
+        assert_eq!(step(SMALL, false, false, opened.widened).window, None);
     }
 }
