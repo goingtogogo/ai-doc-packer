@@ -39,6 +39,12 @@ impl Consent {
         consent
     }
 
+    /// As if a model call had just asked.
+    #[cfg(test)]
+    pub fn ask(&self) {
+        *self.state.lock().unwrap() = ConsentState::Waiting;
+    }
+
     /// True while a model call waits for the user: the panel shows the notice then.
     pub fn is_waiting(&self) -> bool {
         self.state() == ConsentState::Waiting

@@ -12,7 +12,8 @@ use gpui_kit::{
 
 use super::state::{Details, Picture};
 use super::{Preview, PreviewEvent};
-use crate::theme::{Layout, color, tokens};
+use crate::keymap::PREVIEW_BUTTONS_CONTEXT;
+use crate::theme::{color, tokens};
 use crate::ui::hint;
 
 const NOTHING_SELECTED: &str = "Select a file to preview it";
@@ -24,8 +25,15 @@ const A4: f32 = 1.414;
 const BORDER: f32 = 1.0;
 
 /// The page's width on screen: the column less its padding, its border and the page's own.
-pub fn page_width(layout: &Layout) -> f32 {
-    layout.preview_width - 2.0 * (layout.preview_padding + BORDER + BORDER)
+/// An expanded page stops growing at a width that is still easy to read.
+pub fn page_width(column_width: f32, expanded: bool) -> f32 {
+    let layout = &tokens().layout;
+    let width = (column_width - 2.0 * (layout.preview_padding + BORDER + BORDER)).max(1.0);
+    if expanded {
+        width.min(layout.preview_page_max_width)
+    } else {
+        width
+    }
 }
 
 impl Render for Preview {
@@ -34,13 +42,13 @@ impl Render for Preview {
         let body = match shown {
             None => message(NOTHING_SELECTED, cx).into_any_element(),
             Some(shown) => match &shown.picture {
-                Picture::Drawing => page(A4, cx)
+                Picture::Drawing => page(self.page_width, A4, cx)
                     .children(self.rested.then(|| message("Loading…", cx)))
                     .into_any_element(),
                 Picture::Ready(picture) => {
                     let size = picture.size(0);
                     let shape = size.height.0 as f32 / size.width.0 as f32;
-                    page(shape, cx)
+                    page(self.page_width, shape, cx)
                         .child(img(picture.clone()).size_full())
                         .into_any_element()
                 }
@@ -59,7 +67,11 @@ impl Render for Preview {
             .border_color(cx.theme().border)
             .rounded(cx.theme().radius_lg)
             .overflow_hidden()
-            .child(strip(shown.map(|shown| &shown.details), cx))
+            .child(strip(
+                shown.map(|shown| &shown.details),
+                self.is_expanded(),
+                cx,
+            ))
             .child(
                 v_flex()
                     .id(ElementId::Name(SharedString::from(id)))
@@ -67,13 +79,23 @@ impl Render for Preview {
                     .min_h_0()
                     .p(px(tokens().layout.preview_padding))
                     .overflow_y_scroll()
+                    .items_center()
                     .child(body),
             )
     }
 }
 
-/// The file's name and the close button, with its type under them.
-fn strip(details: Option<&Details>, cx: &mut Context<Preview>) -> Div {
+/// The file's name and the expand and close buttons, with its type under them.
+fn strip(details: Option<&Details>, expanded: bool, cx: &mut Context<Preview>) -> Div {
+    let expand = Button::new("expand-preview")
+        .ghost()
+        .small()
+        .icon(if expanded {
+            IconName::Minimize
+        } else {
+            IconName::Maximize
+        })
+        .on_click(cx.listener(|_, _, _, cx| cx.emit(PreviewEvent::ToggleExpanded)));
     let close = Button::new("close-preview")
         .ghost()
         .small()
@@ -100,6 +122,7 @@ fn strip(details: Option<&Details>, cx: &mut Context<Preview>) -> Div {
             .children(details.unsure.then_some(dot))
     });
     v_flex()
+        .key_context(PREVIEW_BUTTONS_CONTEXT)
         .flex_shrink_0()
         .px(px(tokens().layout.preview_padding))
         .py_2()
@@ -109,14 +132,13 @@ fn strip(details: Option<&Details>, cx: &mut Context<Preview>) -> Div {
             h_flex()
                 .gap_2()
                 .child(div().flex_1().min_w_0().children(name))
-                .child(close),
+                .child(h_flex().flex_shrink_0().child(expand).child(close)),
         )
         .children(doc_type)
 }
 
 /// A white page with a thin edge, `shape` times as tall as it is wide.
-fn page(shape: f32, cx: &App) -> Div {
-    let width = page_width(&tokens().layout);
+fn page(width: f32, shape: f32, cx: &App) -> Div {
     v_flex()
         .flex_shrink_0()
         .w(px(width + 2.0 * BORDER))
@@ -141,6 +163,7 @@ fn failed(err: PreviewError, cx: &mut Context<Preview>) -> AnyElement {
         PreviewError::CantShow => CANT_SHOW,
     };
     message(text, cx)
+        .key_context(PREVIEW_BUTTONS_CONTEXT)
         .child(
             Button::new("open-in-quick-look")
                 .label("Open in Quick Look")
@@ -151,4 +174,17 @@ fn failed(err: PreviewError, cx: &mut Context<Preview>) -> AnyElement {
                 })),
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_page_fills_its_column_but_stops_growing_when_expanded() {
+        assert_eq!(page_width(360.0, false), 332.0);
+        assert_eq!(page_width(1200.0, false), 1172.0);
+        assert_eq!(page_width(1200.0, true), 900.0);
+        assert_eq!(page_width(700.0, true), 672.0);
+    }
 }

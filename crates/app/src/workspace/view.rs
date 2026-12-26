@@ -4,14 +4,15 @@
 use gpui_kit::component::breadcrumb::Breadcrumb;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::Input;
+use gpui_kit::component::resizable::resize_handle;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, TitleBar, h_flex, v_flex,
 };
 use gpui_kit::{
-    App, Context, Entity, FontWeight, InteractiveElement as _, IntoElement, ObjectFit,
-    ParentElement as _, Render, RenderOnce, StatefulInteractiveElement as _, Styled as _,
-    StyledImage as _, Window, div, img, px,
+    App, AppContext as _, Axis, Context, Div, DragMoveEvent, Empty, Entity, FontWeight,
+    InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _, Render, RenderOnce,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window, div, img, px,
 };
 
 use gpui_kit::assets::IconName as AssetIcon;
@@ -21,12 +22,14 @@ use crate::agent_panel::view::BUTTON_PADDING;
 use crate::assets::{BACKGROUND, GRAIN};
 use crate::file_list::FileList;
 use crate::keymap::{
-    AddFolder, ApplyPlan, ClosePreview, CloseSettings, FocusAgentInput, NewChat, ToggleFullScreen,
-    TogglePreview, ToggleSettings, UndoApply,
+    AddFolder, ApplyPlan, ClosePreview, CloseSettings, FocusAgentInput, LIST_CONTEXT, NewChat,
+    OpenInQuickLook, SelectNext, SelectPrev, ToggleFullScreen, TogglePreview, ToggleSettings,
+    UndoApply,
 };
 use crate::library::Library;
 use crate::meter::{cost_text, details_text};
 use crate::theme::{Appearance, color, tokens};
+use crate::workspace::columns::dragged_preview;
 use crate::workspace::{FileOp, Workspace};
 
 impl Render for Workspace {
@@ -45,6 +48,16 @@ impl Render for Workspace {
         };
 
         let gap = tokens().layout.panel_gap;
+        let columns = self.columns(window, cx);
+        if let Some(width) = columns.list {
+            self.file_list.update(cx, |list, _| list.set_width(width));
+        }
+        let preview = columns.preview.map(|width| {
+            self.preview.update(cx, |preview, cx| {
+                preview.fit(width, window.scale_factor(), cx)
+            });
+            self.preview_column(width, columns.list.is_some(), cx)
+        });
         v_flex()
             .size_full()
             .relative()
@@ -54,14 +67,29 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &FocusAgentInput, window, cx| {
                 this.focus_agent_input(window, cx)
             }))
-            .on_action(cx.listener(|this, _: &AddFolder, _, cx| this.add_folder(cx)))
-            .on_action(cx.listener(|this, _: &NewChat, _, cx| {
+            // These four show their result in the chat or the footer, so both come back first.
+            .on_action(cx.listener(|this, _: &AddFolder, window, cx| {
+                this.leave_expanded(window, cx);
+                this.add_folder(cx)
+            }))
+            .on_action(cx.listener(|this, _: &NewChat, window, cx| {
+                this.leave_expanded(window, cx);
                 this.panel.update(cx, |panel, cx| panel.clear(cx))
             }))
             .on_action(
                 cx.listener(|this, _: &TogglePreview, window, cx| this.toggle_preview(window, cx)),
             )
-            .on_action(cx.listener(|this, _: &ClosePreview, _, cx| this.escape_preview(cx)))
+            .on_action(
+                cx.listener(|this, _: &ClosePreview, window, cx| this.escape_preview(window, cx)),
+            )
+            // The list runs these itself; they get here only while it is hidden.
+            .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.select_file(true, cx)))
+            .on_action(cx.listener(|this, _: &SelectPrev, _, cx| this.select_file(false, cx)))
+            .on_action(cx.listener(|this, _: &OpenInQuickLook, window, cx| {
+                if let Some(path) = this.preview.read(cx).path() {
+                    window.preview_file(path, &OpenInQuickLook);
+                }
+            }))
             .on_action(|_: &ToggleFullScreen, window, _| window.toggle_fullscreen())
             .on_action(
                 cx.listener(|this, _: &ToggleSettings, window, cx| {
@@ -71,11 +99,15 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|this, _: &CloseSettings, window, cx| this.close_settings(window, cx)),
             )
-            .on_action(
-                cx.listener(|this, _: &ApplyPlan, _, cx| this.request_file_op(FileOp::Apply, cx)),
-            )
-            .on_action(cx.listener(|this, _: &UndoApply, _, cx| this.undo(cx)))
-            .child(self.render_top_bar(cx))
+            .on_action(cx.listener(|this, _: &ApplyPlan, window, cx| {
+                this.leave_expanded(window, cx);
+                this.request_file_op(FileOp::Apply, cx)
+            }))
+            .on_action(cx.listener(|this, _: &UndoApply, window, cx| {
+                this.leave_expanded(window, cx);
+                this.undo(cx)
+            }))
+            .child(self.render_top_bar(columns.chat.is_some(), cx))
             // The file list is a white card; the chat sits on the base itself and ends
             // where the card does. The footer runs under the card only.
             .child(
@@ -85,7 +117,15 @@ impl Render for Workspace {
                     .min_h_0()
                     .pl(px(gap))
                     .gap(px(gap))
-                    .child(
+                    .on_drag_move(cx.listener(
+                        |this, drag: &DragMoveEvent<PreviewEdge>, window, cx| {
+                            let window_width = f32::from(window.viewport_size().width);
+                            let x = f32::from(drag.event.position.x);
+                            this.preview_width = dragged_preview(x, window_width, &tokens().layout);
+                            cx.notify();
+                        },
+                    ))
+                    .children(columns.list.map(|_| {
                         v_flex()
                             .flex_1()
                             .min_w_0()
@@ -95,25 +135,22 @@ impl Render for Workspace {
                             .border_color(cx.theme().border)
                             .rounded(cx.theme().radius_lg)
                             .overflow_hidden()
-                            .child(self.file_list.clone()),
-                    )
-                    .children(self.preview.read(cx).is_open().then(|| {
-                        div()
-                            .w(px(tokens().layout.preview_width))
-                            .flex_shrink_0()
-                            .h_full()
-                            .child(self.preview.clone())
+                            .child(self.file_list.clone())
                     }))
-                    .child(
+                    .children(preview)
+                    .children(columns.chat.map(|width| {
                         div()
-                            .w(px(tokens().layout.chat_width))
+                            .w(px(width))
                             .flex_shrink_0()
                             .h_full()
                             // Not clipped: the message box's focus ring reaches past the bottom.
-                            .child(right),
-                    ),
+                            .child(right)
+                    })),
             )
-            .child(
+            .child(if columns.chat.is_none() {
+                // The document fills the window: only the space the footer's edge leaves.
+                div().h(px(gap)).flex_shrink_0()
+            } else {
                 h_flex()
                     .w_full()
                     .pl(px(gap))
@@ -126,14 +163,48 @@ impl Render for Workspace {
                         new_files: self.follower.question(),
                         waiting: self.waiting_drops.text(),
                     }))
-                    .child(div().w(px(tokens().layout.chat_width)).flex_shrink_0()),
-            )
+                    .child(div().w(px(tokens().layout.chat_width)).flex_shrink_0())
+            })
     }
 }
 
+/// What dragging the preview's left edge carries.
+struct PreviewEdge;
+
 impl Workspace {
-    /// One row with the window's traffic lights: where you are, search, then the packs.
-    fn render_top_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The preview, with an edge to drag while the list is beside it.
+    fn preview_column(&self, width: f32, list_shown: bool, cx: &mut Context<Self>) -> Div {
+        let column = div()
+            .relative()
+            .w(px(width))
+            .flex_shrink_0()
+            .h_full()
+            .child(self.preview.clone());
+        if !list_shown {
+            // The hidden list's keyboard focus and keys, so ↑/↓, Space and Esc go on working.
+            return column
+                .track_focus(&self.file_list.read(cx).focus_handle())
+                .key_context(LIST_CONTEXT);
+        }
+        let handle = resize_handle("preview-edge", Axis::Horizontal)
+            .on_drag(PreviewEdge, |_, _, _, cx| cx.new(|_| Empty));
+        // Lies on the card's own border, between its round corners.
+        let corner = cx.theme().radius_lg;
+        let edge = div().absolute().left_0().top(corner).bottom(corner);
+        column.child(edge.child(handle))
+    }
+
+    /// One row with the window's traffic lights: where you are, search, then the packs. Just
+    /// the traffic lights while the document fills the window.
+    fn render_top_bar(&self, full: bool, cx: &mut Context<Self>) -> TitleBar {
+        // No fill or line of its own: the bar sits on the background.
+        let bar = TitleBar::new()
+            .h(px(tokens().layout.top_bar_height))
+            .bg(gpui_kit::transparent_black())
+            .border_b_0();
+        if !full {
+            return bar;
+        }
         let file_list = self.file_list.read(cx);
         let folders = file_list.breadcrumb();
         let filter = file_list.filter();
@@ -150,61 +221,54 @@ impl Workspace {
 
         // Two parts with the same widths as the columns below, so search ends where the
         // list ends and the packs start where the chat starts.
-        // No fill or line of its own: the bar sits on the background.
-        TitleBar::new()
-            .h(px(tokens().layout.top_bar_height))
-            .bg(gpui_kit::transparent_black())
-            .border_b_0()
-            .child(
-                h_flex()
-                    .size_full()
-                    .gap(px(tokens().layout.panel_gap))
-                    .child(
-                        h_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .gap_3()
-                            .child(
-                                h_flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .gap_2()
-                                    .text_lg()
-                                    .font_weight(FontWeight(tokens().font.heading_weight))
-                                    .child(Icon::new(IconName::Folder).size_5().text_color(muted))
-                                    .child(place),
-                            )
-                            .child(
-                                div()
-                                    .w(px(tokens().layout.search_width))
-                                    .flex_shrink_0()
-                                    .child(
-                                        Input::new(&filter)
-                                            .cleanable(true)
-                                            .rounded(cx.theme().radius)
-                                            .bg(color(&tokens().colors.background))
-                                            .gap_1()
-                                            .prefix(
-                                                Icon::new(IconName::Search)
-                                                    .small()
-                                                    .text_color(muted),
-                                            ),
-                                    ),
-                            ),
-                    )
-                    .child(
-                        h_flex()
-                            .w(px(tokens().layout.chat_width))
-                            .flex_shrink_0()
-                            .h_full()
-                            // The chat's padding less the button's own, so the label ends
-                            // where the message box does.
-                            .pl(px(tokens().layout.chat_padding_x))
-                            .pr(px(tokens().layout.chat_padding_x - BUTTON_PADDING))
-                            .child(buttons),
-                    ),
-            )
+        bar.child(
+            h_flex()
+                .size_full()
+                .gap(px(tokens().layout.panel_gap))
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .gap_3()
+                        .child(
+                            h_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap_2()
+                                .text_lg()
+                                .font_weight(FontWeight(tokens().font.heading_weight))
+                                .child(Icon::new(IconName::Folder).size_5().text_color(muted))
+                                .child(place),
+                        )
+                        .child(
+                            div()
+                                .w(px(tokens().layout.search_width))
+                                .flex_shrink_0()
+                                .child(
+                                    Input::new(&filter)
+                                        .cleanable(true)
+                                        .rounded(cx.theme().radius)
+                                        .bg(color(&tokens().colors.background))
+                                        .gap_1()
+                                        .prefix(
+                                            Icon::new(IconName::Search).small().text_color(muted),
+                                        ),
+                                ),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .w(px(tokens().layout.chat_width))
+                        .flex_shrink_0()
+                        .h_full()
+                        // The chat's padding less the button's own, so the label ends
+                        // where the message box does.
+                        .pl(px(tokens().layout.chat_padding_x))
+                        .pr(px(tokens().layout.chat_padding_x - BUTTON_PADDING))
+                        .child(buttons),
+                ),
+        )
     }
 }
 
