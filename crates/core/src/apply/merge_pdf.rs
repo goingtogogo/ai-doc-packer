@@ -1,6 +1,8 @@
 //! Joins PDFs and images into one PDF in memory, with macOS PDFKit and CoreGraphics.
 //! It never sees a path: the caller reads the user's files and writes the result.
 
+use std::collections::HashSet;
+
 use objc2::AnyThread as _;
 use objc2::rc::Retained;
 use objc2_core_foundation::{
@@ -10,13 +12,13 @@ use objc2_core_graphics::{
     CGBitmapContextCreate, CGColorSpace, CGContext, CGDataConsumer, CGImage, CGImageAlphaInfo,
     CGPDFContextBeginPage, CGPDFContextClose, CGPDFContextCreate, CGPDFContextEndPage,
 };
-use objc2_foundation::NSData;
+use objc2_foundation::{NSData, NSString};
 use objc2_image_io::{CGImageDestination, CGImageSource, kCGImagePropertyOrientation};
-use objc2_pdf_kit::{PDFDisplayBox, PDFDocument, PDFPage};
+use objc2_pdf_kit::{PDFAnnotation, PDFDisplayBox, PDFDocument, PDFPage, PDFWidgetCellState};
 
 use super::export::{ExportError, ExportSkip};
 use crate::extract::FileKind;
-use crate::preview::{guarded, notes};
+use crate::preview::{guarded, is_ticked, notes, to_text, widgets};
 
 /// A4 portrait in PDF points (1/72 inch).
 const A4: CGSize = CGSize {
@@ -66,8 +68,13 @@ fn join_and_save(
         if pages != joined.pages {
             return Err(ExportError::MergeFailed);
         }
+        let bytes = data.ok_or(ExportError::MergeFailed)?.to_vec();
+        // Nor may an answer go missing quietly.
+        if !joined.ticks.is_empty() && !has_ticks(&bytes, &joined.ticks) {
+            return Err(ExportError::MergeFailed);
+        }
         Ok(Merged {
-            bytes: data.ok_or(ExportError::MergeFailed)?.to_vec(),
+            bytes,
             pages,
             skipped: joined.skipped,
         })
@@ -80,6 +87,8 @@ struct Joined {
     /// A page does not keep its document alive, so these stay as long as `output`.
     _sources: Vec<Retained<PDFDocument>>,
     pages: usize,
+    /// Which form boxes are ticked, in page order.
+    ticks: Vec<bool>,
     skipped: Vec<(usize, ExportSkip)>,
 }
 
@@ -89,6 +98,8 @@ fn join(documents: &[(FileKind, Vec<u8>)], damaged: &[usize]) -> Result<Joined, 
     let output = unsafe { PDFDocument::new() };
     let mut sources = Vec::new();
     let mut skipped = Vec::new();
+    let mut ticks = Vec::new();
+    let mut field_names = HashSet::new();
     let mut count = 0;
     for (index, (kind, bytes)) in documents.iter().enumerate() {
         if damaged.contains(&index) {
@@ -102,13 +113,27 @@ fn join(documents: &[(FileKind, Vec<u8>)], damaged: &[usize]) -> Result<Joined, 
                 .ok_or(ExportSkip::Unreadable)
                 .and_then(|jpeg| image_as_pdf(&jpeg)),
         };
+        let opened = opened.and_then(|(source, pages)| {
+            let boxes = form_boxes(&pages);
+            guarded(|| rename_taken_fields(&boxes, &mut field_names))
+                .ok_or(ExportSkip::Unreadable)?;
+            Ok((source, pages, boxes))
+        });
         match opened {
-            Ok((source, pages)) => {
+            Ok((source, pages, boxes)) => {
+                let ticked: Vec<bool> = boxes.iter().map(|form_box| is_ticked(form_box)).collect();
                 for page in &pages {
                     // SAFETY: `count` is the page count so far, so this appends.
                     unsafe { output.insertPage_atIndex(page, count) };
                     count += 1;
                 }
+                // The save goes by what `output` knows of each question, and it only learns that
+                // when a box is set. Without this it loses every answer but the first one.
+                for (form_box, _) in boxes.iter().zip(&ticked).filter(|(_, on)| **on) {
+                    // SAFETY: a plain call on the thread that owns both documents.
+                    unsafe { form_box.setButtonWidgetState(PDFWidgetCellState::OnState) };
+                }
+                ticks.extend(ticked);
                 sources.push(source);
             }
             Err(reason) => skipped.push((index, reason)),
@@ -121,13 +146,23 @@ fn join(documents: &[(FileKind, Vec<u8>)], damaged: &[usize]) -> Result<Joined, 
         output,
         _sources: sources,
         pages: count,
+        ticks,
         skipped,
     })
 }
 
 type OpenedPdf = (Retained<PDFDocument>, Vec<Retained<PDFPage>>);
+type FormBox = Retained<PDFAnnotation>;
 
 fn open_pdf(bytes: &[u8]) -> Result<OpenedPdf, ExportSkip> {
+    let (document, pages) = open_pages(bytes)?;
+    if !notes_can_be_drawn(&pages) {
+        return Err(ExportSkip::Unreadable);
+    }
+    Ok((document, pages))
+}
+
+fn open_pages(bytes: &[u8]) -> Result<OpenedPdf, ExportSkip> {
     let data = NSData::with_bytes(bytes);
     // SAFETY: plain PDFKit calls; page indexes are below the page count.
     unsafe {
@@ -141,7 +176,7 @@ fn open_pdf(bytes: &[u8]) -> Result<OpenedPdf, ExportSkip> {
             .map(|index| document.pageAtIndex(index))
             .collect();
         match pages {
-            Some(pages) if !pages.is_empty() && notes_can_be_drawn(&pages) => Ok((document, pages)),
+            Some(pages) if !pages.is_empty() => Ok((document, pages)),
             _ => Err(ExportSkip::Unreadable),
         }
     }
@@ -162,6 +197,56 @@ fn notes_can_be_drawn(pages: &[Retained<PDFPage>]) -> bool {
         Some(())
     });
     drawn.flatten().is_some()
+}
+
+/// Gives the form fields of a document new names if an earlier document has one of them. Fields
+/// with one name are one field in a PDF, so one form's ticks would show up in the other.
+fn rename_taken_fields(boxes: &[FormBox], taken: &mut HashSet<String>) {
+    let mut names = HashSet::new();
+    for form_box in boxes {
+        // SAFETY: a plain read on the thread that opened the document.
+        if let Some(name) = unsafe { form_box.fieldName() } {
+            names.insert(to_text(&name));
+        }
+    }
+    // One ending for the whole document, so boxes that share a field still do.
+    let mut ending = String::new();
+    let mut number = 2;
+    while names
+        .iter()
+        .any(|name| taken.contains(&format!("{name}{ending}")))
+    {
+        ending = format!("-{number}");
+        number += 1;
+    }
+    if !ending.is_empty() {
+        for form_box in boxes {
+            // SAFETY: as above, and the document is only in memory.
+            unsafe {
+                if let Some(name) = form_box.fieldName() {
+                    let new_name = format!("{}{ending}", to_text(&name));
+                    form_box.setFieldName(Some(&NSString::from_str(&new_name)));
+                }
+            }
+        }
+    }
+    taken.extend(names.iter().map(|name| format!("{name}{ending}")));
+}
+
+/// Every form box of these pages, in page order.
+fn form_boxes(pages: &[Retained<PDFPage>]) -> Vec<FormBox> {
+    pages.iter().flat_map(|page| widgets(notes(page))).collect()
+}
+
+/// True if every box in `ticks` that was ticked still is in the finished `pdf`. More may be: in
+/// some files only a box's look says it is ticked, and PDFKit counts that only after a save.
+fn has_ticks(pdf: &[u8], ticks: &[bool]) -> bool {
+    let Ok((_document, pages)) = open_pages(pdf) else {
+        return false;
+    };
+    let boxes = form_boxes(&pages);
+    let is_kept = |(form_box, was_on): (&FormBox, &bool)| !was_on || is_ticked(form_box);
+    boxes.len() == ticks.len() && boxes.iter().zip(ticks).all(is_kept)
 }
 
 /// Something to draw on; the picture is thrown away.
@@ -273,5 +358,7 @@ pub(super) fn convert_image(bytes: &[u8], format: &str) -> Option<Vec<u8>> {
     written.then(|| converted.to_vec())
 }
 
+#[cfg(test)]
+mod form_tests;
 #[cfg(test)]
 mod tests;

@@ -24,6 +24,8 @@ CLI indexed from other folders are dropped on the app's next run.
   type), filtering and selection.
 - `src/preview.rs` and `src/preview/`: the preview column, its drawing threads and the cache of
   drawn pages. Core's `preview` module does the drawing.
+- `src/workspace/unsaved_form.rs`: saving a filled form, and the question before leaving one.
+  `src/quit_event.rs`: Quit from the Dock and logging out ask too.
 - `src/settings.rs`: `app.toml` (folders, owner name and aliases).
 - `src/agent_panel.rs`: step indicators, streamed text, the image notice and the Plan
   card. Its pack buttons are drawn in the top bar.

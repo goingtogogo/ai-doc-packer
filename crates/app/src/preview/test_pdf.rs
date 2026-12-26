@@ -89,6 +89,67 @@ pub fn text_pdf(lines: &[&str]) -> String {
     write_pdf(&objects)
 }
 
+/// Two A4 pages. The first has, from the top: a text box, a tick box, a choice, a text box for
+/// at most 3 letters, one for many lines and a tick box that is the only answer of its question.
+/// The second has one text box. Each is 200 by 20 points, 50 from the left, 100 apart.
+pub fn form_pdf() -> String {
+    long_form_pdf(0)
+}
+
+/// The same with this many empty pages after it.
+pub fn long_form_pdf(empty_pages: usize) -> String {
+    let tick = |field: &str, on: &str| {
+        format!("{field} /V /Off /AS /Off /AP << /N << /{on} 6 0 R /Off 7 0 R >> >>")
+    };
+    let boxes = [
+        "/FT /Tx /T (name)".to_string(),
+        tick("/FT /Btn /T (tick)", "Yes"),
+        "/FT /Ch /Ff 131072 /T (choice) /Opt [(red) (green) (blue)]".to_string(),
+        "/FT /Tx /T (short) /MaxLen 3".to_string(),
+        "/FT /Tx /T (long) /Ff 4096".to_string(),
+        tick("/FT /Btn /Ff 49152 /T (answer)", "Yes"),
+        "/FT /Tx /T (second)".to_string(),
+    ];
+    let drawing = |content: &str| {
+        format!(
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 20 20] /Resources << >> /Length {} >>\n\
+             stream\n{content}\nendstream",
+            content.len()
+        )
+    };
+    let page = |boxes: &str| {
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Annots [{boxes}] >>")
+    };
+    let (first, second) = ("8 0 R 9 0 R 10 0 R 11 0 R 12 0 R 13 0 R", "14 0 R");
+    let empty: String = (15..15 + empty_pages)
+        .map(|object| format!("{object} 0 R "))
+        .collect();
+    let mut objects = vec![
+        format!(
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [{first} {second}] \
+             /DA (/Helv 12 Tf 0 g) /DR << /Font << /Helv 5 0 R >> >> >> >>"
+        ),
+        format!(
+            "<< /Type /Pages /Count {} /Kids [3 0 R 4 0 R {empty}] >>",
+            2 + empty_pages
+        ),
+        page(first),
+        page(second),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+        drawing("0 g 4 4 12 12 re f"),
+        drawing("q Q"),
+    ];
+    for (ix, entries) in boxes.iter().enumerate() {
+        let top = 842 - 100 * (ix % 6 + 1);
+        objects.push(format!(
+            "<< /Type /Annot /Subtype /Widget /F 4 /Rect [50 {} 250 {top}] {entries} >>",
+            top - 20
+        ));
+    }
+    objects.extend((0..empty_pages).map(|_| page("")));
+    write_pdf(&objects)
+}
+
 fn write_pdf(objects: &[String]) -> String {
     let mut pdf = "%PDF-1.4\n".to_string();
     let mut table = format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1);

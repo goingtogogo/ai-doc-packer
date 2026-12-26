@@ -1,7 +1,7 @@
 # Preview column: images and PDFs inside the app
 
 Issue #111. Status: **draft, with the owner's answers worked in** (section 12).
-Tickets 1 to 6 (section 11) are built. Numbers marked "spike" were measured; budgets are targets.
+Tickets 1 to 7 (section 11) are built. Numbers marked "spike" were measured; budgets are targets.
 
 ## 1. What we build
 
@@ -207,7 +207,25 @@ Text, search, links, forms and thumbnails are for PDFs. Printing and rotating al
   1,000 characters, as the question would not fit on the screen. A page has at most 300 links.
 - **Fill in forms.** Text boxes, tick boxes and choices can be filled in. **The original file
   never changes.** "Save a filled copy" writes `form (filled).pdf` next to it, with a suffix if
-  the name is taken. While typing in a box, keys go to the box, not the list. Leaving a file with unsaved values asks: save a copy, discard or cancel.
+  the name is taken. While typing in a box, keys go to the box, not the list. Leaving a file with
+  unsaved values asks: save a copy, discard or cancel. So do closing the column or the window,
+  quitting (also from the Dock) and logging out.
+  - The boxes have a light tint. A click opens a text box; `Enter`, `Esc` or a click elsewhere
+    leaves it. It keeps the keyboard when its page is scrolled away, and typing brings it back.
+    While the preview has the keyboard and something is not saved, `⌘Z` takes back typing only.
+    The save button shows while something is not saved, and the footer says where the copy went.
+  - The question never has the keyboard on "Discard", and it opens only after something the user
+    did, not when the file changes on disk. Quitting while a copy is being saved waits for it; a
+    second `⌘Q` asks whether to quit now.
+  - Password, signature and read-only boxes stay as they are. A PDF can't be filled in if it
+    forbids that, if it is signed already, or if macOS can't draw one of its notes, as a changed note is drawn later on
+    macOS's own thread, where an error would close the app.
+  - Every change makes a new PDF in memory from the original's bytes, and reads it back: every
+    other box must read as before. A tick or a choice that can't go in goes back; a text stays in
+    its box, marked red, and must be changed or cleared before saving. The column says so. The
+    other values stay. A PDF with changed values that are still "live" is never kept.
+  - If the file is edited, moved or deleted while something is not saved, the column stays on the
+    version the user filled in.
 - **Rotate.** `⌘L` and `⌘R` turn all pages a quarter left or right. This changes the view only; it
   isn't saved and resets on the next file.
 - **Thumbnails.** A button shows small pages down the left side of the preview; a click jumps to
@@ -227,6 +245,7 @@ Turned pages and form values count as a new version in the cache, so an old pict
 | `⌘+` (also `⌘=`), `⌘−`, `⌘0` | Zoom in, out, reset |
 | `⌘C` | Copies the selected text when the preview has focus; in the list it still copies files |
 | `⌘F`, `⌘P` | Search in the file, print |
+| `Tab` / `⇧Tab` in a form's text box | The next or previous text box |
 | `⌘L`, `⌘R` | Rotate left, right |
 | `⌘Y` | Open in Quick Look (Finder's key) |
 
@@ -253,8 +272,10 @@ original file.
 ## 10. Privacy and safety
 
 - **The original is never changed.** The only file the preview can write is a filled form copy, and
-  only when the user asks. It follows ADR 0009: inside an added folder, never overwrites, logged,
-  and `⌘Z` removes the copy only if it is unchanged.
+  only when the user asks. It follows ADR 0009: inside an added folder, never overwrites, logged.
+  `⌘Z` never removes it, as what was typed is only there (ADR 0010).
+- **The filled copy is a file like any other:** it is listed and labelled. Labelling and the chat
+  read a PDF's printed text, not what was typed into its boxes.
 - Only files in the index, so only inside folders the user added.
 - **Nothing is sent to the model.** The preview code has no link to the provider. The only ways
   out are the user's own: a web or email link they confirm, printing, and `⌘C`.
@@ -283,8 +304,7 @@ The app holds the threads, the cache and the column.
    GPUI.
 5. **core + app:** select, copy and search text, links.
 6. **app:** printing.
-7. **core + app:** fill in forms and save a copy, after an ADR that adds "save a filled copy" to
-   what the user may do (ADR 0009 covers only move, copy and rename).
+7. **core + app:** fill in forms and save a copy (ADR 0010 adds this to what the user may do).
 
 `docs/spec.md` §6 changed with ticket 2: the window's columns, what `Space` does and the
 keyboard list.

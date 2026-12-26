@@ -308,6 +308,22 @@ impl FileList {
         )
     }
 
+    /// The file `picked` is about.
+    pub fn picked_path(&self) -> Option<PathBuf> {
+        match self.picked() {
+            Picked::File(row) => Some(row.path.clone()),
+            _ => None,
+        }
+    }
+
+    /// Selects this file, if the list shows it.
+    pub fn select_path(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let line = (0..self.lines.len()).find(|ix| self.path_of(*ix).as_deref() == Some(path));
+        if line.is_some() {
+            self.select(line, cx);
+        }
+    }
+
     pub fn row(&self, path: &Path) -> Option<&Row> {
         self.rows.iter().find(|row| row.path == path)
     }

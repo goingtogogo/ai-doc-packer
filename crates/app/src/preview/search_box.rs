@@ -37,7 +37,7 @@ impl Preview {
 
     /// True if the search box was open. The page gets the keyboard if the box had it.
     pub fn close_search(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let typing = self.is_typing(window, cx);
+        let typing = self.is_typing_search(window, cx);
         let was_open = self.state.texts().is_searching();
         if was_open {
             self.state.change_texts(Texts::close_search);
@@ -57,8 +57,12 @@ impl Preview {
         }
     }
 
-    /// The search box has the keyboard, so the keys are for it.
+    /// The search box or a form box has the keyboard, so the keys are for it.
     pub fn is_typing(&self, window: &Window, cx: &App) -> bool {
+        self.is_typing_search(window, cx) || self.is_filling_in(window, cx)
+    }
+
+    fn is_typing_search(&self, window: &Window, cx: &App) -> bool {
         let input = self.search_input.read(cx);
         self.state.texts().is_searching() && input.focus_handle(cx).is_focused(window)
     }

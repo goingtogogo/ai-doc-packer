@@ -5,7 +5,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use doc_packer_core::preview::{Area, PageSize, Spot};
-use gpui_kit::{Pixels, Size, px, size};
+use gpui_kit::{Pixels, Point, Size, point, px, size};
 
 /// The page's thin edge, drawn outside the picture.
 pub const EDGE: f32 = 1.0;
@@ -193,6 +193,15 @@ impl Pages {
             self.inner_height(),
         );
         self.clamp((x, y))
+    }
+
+    /// A page's picture in the view: its left top corner, then its size.
+    pub fn picture_place(&self, page: usize, offset: (f32, f32)) -> (Point<Pixels>, Size<Pixels>) {
+        let (x, y) = self.clamp(offset);
+        let left = self.padding + x + self.picture_left();
+        let top = self.padding + y - self.offset_of(page) + EDGE;
+        let picture = size(px(self.page_width), px(self.picture_height(page)));
+        (point(px(left), px(top)), picture)
     }
 
     pub fn on_screen(&self, offset_y: f32) -> Range<usize> {

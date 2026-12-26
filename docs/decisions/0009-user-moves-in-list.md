@@ -96,9 +96,12 @@ Known limits:
   next start, if both use the same database (they do by default).
 
 ## Later: a pack exported as one PDF (#113)
-The export writes and removes its PDF with the same code. Two things differ:
+The export writes and removes its PDF with the same code. Three things differ:
 
 - **Many originals.** The log holds the path and hash of every document in the PDF. Undo and the
   clean-up at start remove the PDF only while all of them still hold the same bytes.
 - **Never in the index.** The PDF's hash is logged before the file exists. So even a whole PDF
   that a quit left unlogged is not listed, labelled or sent to the model.
+- **Forms keep their answers.** Fields with one name are one field in a PDF, so a later form with
+  the same field names gets new ones (`name-2`). If a tick is still lost, the form is left out and
+  named, or nothing is saved.

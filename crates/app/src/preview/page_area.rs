@@ -5,7 +5,7 @@ use gpui_kit::component::{ActiveTheme as _, ElementExt as _, h_flex, v_flex, v_v
 use gpui_kit::{
     AnyElement, Context, Div, InteractiveElement as _, IntoElement as _, ObjectFit,
     ParentElement as _, RenderImage, StatefulInteractiveElement as _, Styled as _,
-    StyledImage as _, div, img, px,
+    StyledImage as _, div, img, px, size,
 };
 
 use super::Preview;
@@ -25,10 +25,12 @@ impl Preview {
         let padding = px(tokens().layout.preview_padding);
         let origin = self.pages_origin.clone();
         div()
+            .debug_selector(|| "pages-view".to_string())
             .relative()
             .flex_1()
             .min_w_0()
             .h_full()
+            .overflow_hidden()
             .on_prepaint(move |bounds, _, _| origin.set(bounds.origin))
             .child(
                 v_virtual_list(
@@ -45,6 +47,7 @@ impl Preview {
                 .p(padding)
                 .gap(padding),
             )
+            .children(self.render_open_box(pages, cx))
             .scrollbar(&self.scroll, ScrollbarAxis::Both)
     }
 
@@ -69,6 +72,8 @@ impl Preview {
             .overflow_hidden()
             .children(inside);
         let sheet = self.with_text(sheet, page, cx);
+        let page_size = size(px(width), row.height - px(2.0 * EDGE));
+        let sheet = self.with_boxes(sheet, page, page_size, cx);
         Some(
             h_flex()
                 .flex_shrink_0()

@@ -308,3 +308,46 @@ fn a_pack_pdf_dragged_in_from_finder_is_copied_but_never_indexed() {
     s.db.reindex(&[&root]).unwrap();
     assert_eq!(s.indexed_paths(), [s.path("passport.pdf")]);
 }
+
+/// One start can find both, and each keeps its own rule.
+#[test]
+fn a_filled_form_always_stays_and_a_pack_pdf_only_if_an_original_is_lost() {
+    const FILLED: &[u8] = b"form with what the user typed %%EOF";
+    for is_lost in [false, true] {
+        let s = Setup::new();
+        let form = s.path("passport.pdf");
+        let mut hidden = start_copy(&Job {
+            db: &s.db,
+            operation_id: s.db.start_action(ActionKind::Fill, "/docs").unwrap(),
+            content: Content::Filled {
+                original: form.to_str().unwrap(),
+                pdf: FILLED,
+            },
+            folder: &s.root,
+            stem: "passport (filled)",
+            ext: "pdf",
+            log_as: LogAs::UserCopy {
+                add_to_index: false,
+            },
+        })
+        .unwrap();
+        hidden.file.write_all(FILLED).unwrap();
+        let filled = app_is_gone(hidden);
+        quit_export(&s, Quit::HiddenWhole);
+        if is_lost {
+            fs::remove_file(s.outside.join("p60.pdf")).unwrap();
+        }
+
+        let mut kept = remove_unfinished_copies(&s.db, &s.roots()).unwrap();
+
+        kept.sort_by_key(|kept| kept.is_pack_pdf);
+        assert_eq!(kept.len(), if is_lost { 2 } else { 1 });
+        assert!(kept[0].filled && !kept[0].is_pack_pdf);
+        assert_eq!(kept[0].hidden, filled);
+        assert_eq!(fs::read(&filled).unwrap(), FILLED);
+        assert_eq!(names(&s.path("visa")).len(), usize::from(is_lost));
+        if is_lost {
+            assert!(kept[1].is_pack_pdf && !kept[1].filled);
+        }
+    }
+}
