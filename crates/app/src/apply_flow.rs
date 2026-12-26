@@ -8,12 +8,13 @@ use doc_packer_core::apply::{
     ApplyError, ApplyPlan, KeepReason, PlanItem, UndoReport, apply, undo,
 };
 use doc_packer_core::db::IndexDb;
-use doc_packer_core::index::hash_file;
+use doc_packer_core::file_actions::SkipReason;
+use doc_packer_core::index::{file_name, hash_file};
 use doc_packer_core::packs::Pack;
 use doc_packer_core::picker::preferred_file_paths;
 use doc_packer_core::verify::{ItemStatus, files_to_copy};
 
-use crate::user_actions::count_text;
+use crate::user_actions::{count_text, error_text, skip_text};
 
 /// What an apply did, for the panel.
 #[derive(Debug, Clone, PartialEq)]
@@ -71,12 +72,26 @@ pub fn apply_saved_plan(db_path: &Path, plan_id: i64, pack: &Pack, target: &Path
         Err(ApplyError::Incomplete {
             operation_id,
             cause,
-        }) => failed(
-            format!("The apply stopped part-way ({cause}). Undo (⌘Z) removes what it copied."),
-            Some(operation_id),
+        }) => failed(stopped_text(&cause), Some(operation_id)),
+        Err(err) => failed(
+            format!("Nothing was copied: {}", error_text(&err.into())),
+            None,
         ),
-        Err(err) => failed(format!("Nothing was copied: {err}"), None),
     }
+}
+
+fn stopped_text(cause: &ApplyError) -> String {
+    let why = match cause {
+        ApplyError::NotCopied { path, reason } => {
+            format!("{}: {}", file_name(path), skip_text("copied", reason))
+        }
+        ApplyError::NoReadme(SkipReason::Failed(_)) => {
+            "README.txt: it could not be saved; try again".into()
+        }
+        ApplyError::NoReadme(reason) => format!("README.txt: {}", skip_text("saved", reason)),
+        other => other.to_string(),
+    };
+    format!("The apply stopped part-way. {why}. Undo (⌘Z) removes what was copied before that.")
 }
 
 /// Core's input for `plan_id`, and how many items are not ok. Fails before copying if a
@@ -150,8 +165,8 @@ pub fn build_apply_plan(
 #[derive(Debug, Clone, PartialEq)]
 pub struct UndoOutcome {
     pub lines: Vec<String>,
-    /// Some files were kept for a reason a second undo may clear (a failed delete), so
-    /// Undo stays available.
+    /// Some files were kept for a reason a second undo may clear (a failed delete, a disk
+    /// that is not connected), so Undo stays available.
     pub retry_possible: bool,
 }
 
@@ -202,10 +217,17 @@ pub fn undo_outcome(report: &UndoReport, readme: Option<&Path>) -> UndoOutcome {
             keep_reason_text(kept.reason)
         ));
     }
-    let retry_possible = report
-        .kept
-        .iter()
-        .any(|kept| kept.reason == KeepReason::CouldNotRemove);
+    let retry_possible = report.kept.iter().any(|kept| {
+        matches!(
+            kept.reason,
+            KeepReason::CouldNotRemove
+                | KeepReason::Unreadable
+                | KeepReason::SourceUnreadable
+                | KeepReason::DriveMissing
+                | KeepReason::DiskChanged
+                | KeepReason::IndexBusy
+        )
+    });
     UndoOutcome {
         lines,
         retry_possible,
@@ -229,9 +251,30 @@ pub fn keep_reason_text(reason: KeepReason) -> &'static str {
         KeepReason::Changed => "kept, it was edited after the copy",
         KeepReason::Replaced => "kept, another file now sits at this path",
         KeepReason::UsedByLaterApply => "kept, a later apply made this file",
-        KeepReason::Unreadable => "kept, it could not be read to check it",
+        KeepReason::Unreadable => {
+            "kept, it could not be read to check it; allow the app to read it in Finder (⌘I), \
+             then Undo again; earlier steps wait for this one; to skip it, restart the app"
+        }
         KeepReason::SourceGone => {
             "kept, its original is gone or changed, so this may be the last copy"
+        }
+        KeepReason::SourceUnreadable => {
+            "kept, its original can't be read right now; connect its disk, or allow the app to \
+             read it in Finder (⌘I), then Undo again; earlier steps wait for this one; to \
+             skip it, move this copy to the Trash, then Undo again"
+        }
+        KeepReason::DriveMissing => {
+            "kept, its disk is not connected; connect it, then Undo again; earlier steps wait for \
+             this one; to skip it, restart the app"
+        }
+        KeepReason::DiskChanged => {
+            "kept, macOS counts its disk as another one since it was reconnected or the Mac \
+             restarted, so the app can't be sure it is still the same file; if you don't need it, move it to the Trash, then Undo again; earlier steps \
+             wait for this one; to skip it, restart the app"
+        }
+        KeepReason::IndexBusy => {
+            "kept, another copy of the app or docpack is using the index; wait for it to finish, \
+             then Undo again"
         }
         KeepReason::CouldNotRemove => "kept, deleting it failed; Undo again to retry",
         KeepReason::MovedByYou => "kept, you moved or renamed it, so it is yours now",
@@ -442,7 +485,7 @@ requirements:
 
         assert!(applied.failed);
         assert!(applied.operation_id.is_some(), "{:?}", applied.lines);
-        assert!(applied.lines[0].contains("Undo (⌘Z) removes what it copied"));
+        assert!(applied.lines[0].contains("Undo (⌘Z) removes what was copied before that"));
         let undone = undo_operation(&setup.db_path, applied.operation_id.unwrap()).unwrap();
         assert_eq!(undone.lines, vec!["Undo removed 0 files.".to_string()]);
     }
@@ -530,6 +573,91 @@ requirements:
             applied.lines
         );
         assert!(!target.exists());
+    }
+
+    #[test]
+    fn an_original_that_cannot_be_read_now_leaves_undo_available() {
+        use std::os::unix::fs::PermissionsExt;
+        let setup = setup(ItemStatus::Ok);
+        let target = setup.data.path().join("pack");
+        let applied = apply_saved_plan(&setup.db_path, setup.plan_id, &setup.pack, &target);
+        let operation_id = applied.operation_id.unwrap();
+        let passport = setup.docs.path().join("passport.pdf");
+        fs::set_permissions(&passport, fs::Permissions::from_mode(0o000)).unwrap();
+
+        let undone = undo_operation(&setup.db_path, operation_id).unwrap();
+        assert!(undone.retry_possible, "{:?}", undone.lines);
+        assert!(undone.lines[1].contains("its original can't be read right now"));
+        assert!(undone.lines[1].contains("earlier steps wait for this one; to skip it"));
+        assert_eq!(files_in(&target), vec!["01-passport.pdf"]);
+
+        fs::set_permissions(&passport, fs::Permissions::from_mode(0o600)).unwrap();
+        let undone = undo_operation(&setup.db_path, operation_id).unwrap();
+        assert!(!undone.retry_possible);
+        assert!(files_in(&target).is_empty());
+    }
+
+    #[test]
+    fn a_disk_that_is_not_connected_leaves_undo_available() {
+        let report = UndoReport {
+            kept: vec![doc_packer_core::apply::KeptFile {
+                path: PathBuf::from("/Volumes/stick/01-passport.pdf"),
+                reason: KeepReason::DriveMissing,
+            }],
+            ..UndoReport::default()
+        };
+        let outcome = undo_outcome(&report, None);
+        assert!(outcome.retry_possible);
+        assert!(outcome.lines[1].contains("connect it, then Undo again; earlier steps wait"));
+    }
+
+    #[test]
+    fn an_apply_that_stops_says_which_file_and_what_to_do() {
+        let full = ApplyError::NotCopied {
+            path: PathBuf::from("/docs/p60.pdf"),
+            reason: SkipReason::DiskFull,
+        };
+        assert_eq!(
+            stopped_text(&full),
+            "The apply stopped part-way. p60.pdf: not copied, the disk is full; free some \
+             space, then try again. Undo (⌘Z) removes what was copied before that."
+        );
+    }
+
+    #[test]
+    fn a_failed_readme_is_not_blamed_on_a_document() {
+        let busy = stopped_text(&ApplyError::NoReadme(SkipReason::IndexBusy));
+        assert!(
+            busy.contains("README.txt: not saved, another copy of the app or docpack is using"),
+            "{busy}"
+        );
+        let failed = stopped_text(&ApplyError::NoReadme(SkipReason::Failed("raw".into())));
+        assert!(failed.contains("README.txt: it could not be saved; try again."));
+        assert!(!failed.contains("raw"));
+    }
+
+    #[test]
+    fn a_file_undo_could_not_check_keeps_its_step_and_names_the_way_out() {
+        for (reason, says) in [
+            (KeepReason::Unreadable, "to skip it, restart the app"),
+            (KeepReason::DriveMissing, "to skip it, restart the app"),
+            (
+                KeepReason::DiskChanged,
+                "can't be sure it is still the same file",
+            ),
+            (KeepReason::IndexBusy, "wait for it to finish"),
+        ] {
+            let report = UndoReport {
+                kept: vec![doc_packer_core::apply::KeptFile {
+                    path: PathBuf::from("/Volumes/stick/01-passport.pdf"),
+                    reason,
+                }],
+                ..UndoReport::default()
+            };
+            let outcome = undo_outcome(&report, None);
+            assert!(outcome.retry_possible, "{reason:?}");
+            assert!(outcome.lines[1].contains(says), "{:?}", outcome.lines);
+        }
     }
 
     #[test]

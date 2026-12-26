@@ -231,6 +231,10 @@ fn keep_reason(reason: KeepReason) -> &'static str {
         KeepReason::UsedByLaterApply => "used_by_later_apply",
         KeepReason::Unreadable => "unreadable",
         KeepReason::SourceGone => "source_gone",
+        KeepReason::SourceUnreadable => "source_unreadable",
+        KeepReason::DriveMissing => "drive_missing",
+        KeepReason::DiskChanged => "disk_changed",
+        KeepReason::IndexBusy => "index_busy",
         KeepReason::CouldNotRemove => "could_not_remove",
         KeepReason::MovedByYou => "moved_by_you",
     }

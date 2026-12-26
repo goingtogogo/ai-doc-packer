@@ -10,7 +10,7 @@ use tempfile::TempDir;
 
 use crate::file_list::FileListEvent;
 use crate::library::Library;
-use crate::settings::{Settings, settings_path};
+use crate::settings::{Settings, db_path, settings_path};
 use crate::user_actions::FileAction;
 use crate::workspace::Workspace;
 
@@ -110,4 +110,40 @@ fn a_drop_while_the_chat_panel_works_is_copied_when_it_is_done(cx: &mut TestAppC
     });
     setup.drop_letter(&workspace, cx);
     setup.assert_waits_then_copies(&workspace, cx);
+}
+
+#[gpui_kit::test]
+fn where_the_last_copy_is_stays_in_the_footer_through_the_first_runs(cx: &mut TestAppContext) {
+    let setup = Setup::new();
+    // What a quit leaves, and since then the original is gone and a new file is there.
+    let hidden = setup.docs.join(".doc-packer-1.part");
+    fs::write(&hidden, b"the whole lease").unwrap();
+    fs::write(setup.docs.join("new.pdf"), b"new").unwrap();
+    let db = db_path(&setup.dir.path().join("app-data"));
+    doc_packer_core::db::IndexDb::open(&db).unwrap();
+    let log = rusqlite::Connection::open(&db).unwrap();
+    log.execute_batch(&format!(
+        "INSERT INTO operations (id, kind, target_dir, created_at) VALUES (1, 'copy', '', 0);
+         INSERT INTO file_actions (operation_id, from_path, to_path, hash, dev, ino, state)
+         VALUES (1, '/gone/lease.pdf', '{}', '', 0, 0, 'copying');",
+        hidden.display()
+    ))
+    .unwrap();
+
+    let (workspace, cx) = setup.open_window(cx);
+    workspace.update(cx, |workspace, cx| {
+        workspace
+            .library
+            .update(cx, |library, cx| library.start_sync(cx));
+    });
+    cx.run_until_parked();
+    workspace.update(cx, |workspace, cx| {
+        workspace.library.update(cx, |library, _| {
+            assert!(!library.rows().is_empty(), "the new file was found");
+            // What a labelling run does before it starts.
+            library.clear_old_status();
+            let status = library.status();
+            assert!(status.contains(hidden.to_str().unwrap()), "{status}");
+        });
+    });
 }

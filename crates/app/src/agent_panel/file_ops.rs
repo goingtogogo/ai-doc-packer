@@ -6,6 +6,7 @@ use gpui_kit::{AppContext as _, Context, PathPromptOptions};
 
 use crate::agent_panel::{AgentPanel, Ending, FileNote};
 use crate::apply_flow::{ApplyOutcome, UndoOutcome, apply_saved_plan, undo_operation};
+use crate::user_actions::error_text;
 
 impl AgentPanel {
     /// ⌘↩: asks for a folder, then copies the Plan card's files into it on a background
@@ -108,22 +109,44 @@ impl AgentPanel {
         self.file_busy = false;
         self.file_note = Some(match result {
             Ok(outcome) => {
-                // Kept files that only failed to delete can be retried with Undo again;
-                // the other kept files stay kept on every try.
-                if !outcome.retry_possible && self.last_operation == Some(operation_id) {
-                    self.last_operation = None;
-                }
+                self.last_operation =
+                    next_undo(self.last_operation, operation_id, outcome.retry_possible);
                 FileNote {
                     lines: outcome.lines,
                     failed: false,
                 }
             }
             Err(err) => FileNote {
-                lines: vec![format!("Undo failed: {err:#}")],
+                lines: vec![format!("Undo failed: {}", error_text(&err))],
                 failed: true,
             },
         });
         self.scroll.scroll_to_bottom();
         cx.notify();
+    }
+}
+
+/// The apply ⌘Z acts on after an undo of `undone`: the same one again if some of its files
+/// may still go, also when the undo came from the chat.
+fn next_undo(last: Option<i64>, undone: i64, retry_possible: bool) -> Option<i64> {
+    if retry_possible {
+        last.or(Some(undone))
+    } else {
+        last.filter(|last| *last != undone)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn undo_again_works_after_an_undo_from_the_chat() {
+        assert_eq!(next_undo(None, 4, true), Some(4));
+        assert_eq!(next_undo(Some(4), 4, true), Some(4));
+        assert_eq!(next_undo(Some(4), 4, false), None);
+        // An apply of this session keeps its place.
+        assert_eq!(next_undo(Some(7), 4, true), Some(7));
+        assert_eq!(next_undo(Some(7), 4, false), Some(7));
     }
 }
