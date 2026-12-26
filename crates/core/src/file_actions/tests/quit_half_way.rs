@@ -104,7 +104,7 @@ fn half_written_letter(s: &Setup, now: &[u8]) -> (PathBuf, PathBuf) {
     let ino = Stamp::at(&letter).unwrap().id.1;
     let (hidden_text, to_text) = (hidden.path.to_str().unwrap(), letter.to_str().unwrap());
     s.db.log_half_written(1, hidden_text, to_text, ino).unwrap();
-    (letter, hidden.path)
+    (letter, app_is_gone(hidden))
 }
 
 #[test]

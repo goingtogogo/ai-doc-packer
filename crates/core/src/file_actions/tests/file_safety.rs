@@ -147,8 +147,7 @@ fn a_move_whose_log_cannot_be_saved_is_taken_back() {
 
 #[test]
 fn a_file_changed_after_the_rename_is_not_taken_back() {
-    let edit_in_place = |path: &Path, bytes: &[u8]| fs::write(path, bytes).unwrap();
-    let ways: [&dyn Fn(&Path, &[u8]); 2] = [&edit_in_place, &save_as_new];
+    let ways: [fn(&Path, &[u8]); 2] = [|path, bytes| fs::write(path, bytes).unwrap(), save_as_new];
     for change in ways {
         let s = Setup::new();
         let (hidden, to) = (s.path("visa/.hidden.part"), s.path("visa/letter.pdf"));

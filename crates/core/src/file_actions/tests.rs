@@ -630,6 +630,12 @@ fn cut_off_copy(s: &Setup) -> PathBuf {
     use std::io::Write;
     let mut copy = running_copy(s);
     copy.file.write_all(b"half of the by").unwrap();
+    app_is_gone(copy)
+}
+
+/// Closing the file is not enough: a process another test is just starting may share its lock.
+fn app_is_gone(copy: Hidden) -> PathBuf {
+    copy.file.unlock().unwrap();
     copy.path
 }
 
