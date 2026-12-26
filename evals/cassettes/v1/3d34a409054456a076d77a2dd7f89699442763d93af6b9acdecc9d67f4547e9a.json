@@ -1,0 +1,372 @@
+{
+  "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+  "prompt_version": "classify-v2",
+  "input_hash": "704454b707438662b9b52f880ef6c0f0e85826062822d338dba1684f5bbfc319",
+  "events": [
+    {
+      "choices": [
+        {
+          "delta": {
+            "content": "",
+            "role": "assistant"
+          },
+          "finish_reason": null,
+          "index": 0,
+          "logprobs": null
+        }
+      ],
+      "created": 1798229240,
+      "id": "chatcmpl-988d8a003470a3a1",
+      "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+      "object": "chat.completion.chunk",
+      "prompt_text": null,
+      "prompt_token_ids": null
+    },
+    {
+      "choices": [
+        {
+          "delta": {
+            "reasoning": "We",
+            "reasoning_content": "We"
+          },
+          "finish_reason": null,
+          "index": 0,
+          "logprobs": null,
+          "token_ids": null
+        }
+      ],
+      "created": 1798229240,
+      "id": "chatcmpl-988d8a003470a3a1",
+      "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+      "object": "chat.completion.chunk"
+    },
+    {
+      "choices": [
+        {
+          "delta": {
+            "reasoning": " need answer JSON only. Need",
+            "reasoning_content": " need answer JSON only. Need"
+          },
+          "finish_reason": null,
+          "index": 0,
+          "logprobs": null,
+          "token_ids": null
+        }
+      ],
+      "created": 1798229240,
+      "id": "chatcmpl-988d8a003470a3a1",
+      "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+      "object": "chat.completion.chunk"
+    },
+    {
+      "choices": [
+        {
+          "delta": {
+            "reasoning": " classify pays",
+            "reasoning_content": " classify pays"
+          },
+          "finish_reason": null,
+          "index": 0,
+          "logprobs": null,
+          "token_ids": null
+        }
+      ],
+      "created": 1798229240,
+      "id": "chatcmpl-988d8a003470a3a1",
+      "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+      "object": "chat.completion.chunk"
+    },
+    {
+      "choices": [
+        {
+          "delta": {
+            "reasoning": "lip. Fields",
+            "reasoning_content": "lip. Fields"
+          },
+          "finish_reason": null,
+          "index": 0,
+          "logprobs": null,
+          "token_ids": null
+        }
+      ],
+      "created": 1798229240,
+      "id": "chatcmpl-988d8a003470a3a1",
+      "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+      "object": "chat.completion.chunk"
+    },
+    {
+      "choices": [
+        {
+          "delta": {
+            "reasoning": ".",
+            "reasoning_content": "."
+          },
+          "finish_reason": null,
+          "index": 0,
+          "logprobs": null,
+          "token_ids": null
+        }
+      ],
+      "created": 1798229240,
+      "id": "chatcmpl-988d8a003470a3a1",
+      "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+      "object": "chat.completion.chunk"
+    },
+    {
+      "choices": [
+        {
+          "delta": {
+            "reasoning": " person",
+            "reasoning_content": " person"
+          },
+          "finish_reason": null,
+          "index": 0,
+          "logprobs": null,
+          "token_ids": null
+        }
+      ],
+      "created": 1798229240,
+      "id": "chatcmpl-988d8a003470a3a1",
+      "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+      "object": "chat.completion.chunk"
+    },
+    {
+      "choices": [
+        {
+          "delta": {
+            "reasoning": "_name Priya Sample",
+            "reasoning_content": "_name Priya Sample"
+          },
+          "finish_reason": null,
+          "index": 0,
+          "logprobs": null,
+          "token_ids": null
+        }
+      ],
+      "created": 1798229240,
+      "id": "chatcmpl-988d8a003470a3a1",
+      "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+      "object": "chat.completion.chunk"
+    },
+    {
+      "choices": [
+        {
+          "delta": {
+            "reasoning": "ton. issue_date? Pay date 27 November 2026 maybe document issued/dated. For payslip, issue_date could be pay date 2026-11-27. period_start 2026-11-01, period_end 2026",
+            "reasoning_content": "ton. issue_date? Pay date 27 November 2026 maybe document issued/dated. For payslip, issue_date could be pay date 2026-11-27. period_start 2026-11-01, period_end 2026"
+          },
+          "finish_reason": null,
+          "index": 0,
+          "logprobs": null,
+          "token_ids": null
+        }
+      ],
+      "created": 1798229240,
+      "id": "chatcmpl-988d8a003470a3a1",
+      "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+      "object": "chat.completion.chunk"
+    },
+    {
+      "choices": [
+        {
+          "delta": {
+            "reasoning": "-11-30. expiry null. issuer employer Quillfe",
+            "reasoning_content": "-11-30. expiry null. issuer employer Quillfe"
+          },
+          "finish_reason": null,
+          "index": 0,
+          "logprobs": null,
+          "token_ids": null
+        }
+      ],
+      "created": 1798229240,
+      "id": "chatcmpl-988d8a003470a3a1",
+      "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+      "object": "chat.completion.chunk"
+    },
+    {
+      "choices": [
+        {
+          "delta": {
+            "reasoning": "ather Analytics plc",
+            "reasoning_content": "ather Analytics plc"
+          },
+          "finish_reason": null,
+          "index": 0,
+          "logprobs": null,
+          "token_ids": null
+        }
+      ],
+      "created": 1798229240,
+      "id": "chatcmpl-988d8a003470a3a1",
+      "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+      "object": "chat.completion.chunk"
+    },
+    {
+      "choices": [
+        {
+          "delta": {
+            "reasoning": ". evidence",
+            "reasoning_content": ". evidence"
+          },
+          "finish_reason": null,
+          "index": 0,
+          "logprobs": null,
+          "token_ids": null
+        }
+      ],
+      "created": 1798229240,
+      "id": "chatcmpl-988d8a003470a3a1",
+      "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+      "object": "chat.completion.chunk"
+    },
+    {
+      "choices": [
+        {
+          "delta": {
+            "reasoning": " title",
+            "reasoning_content": " title"
+          },
+          "finish_reason": null,
+          "index": 0,
+          "logprobs": null,
+          "token_ids": null
+        }
+      ],
+      "created": 1798229240,
+      "id": "chatcmpl-988d8a003470a3a1",
+      "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+      "object": "chat.completion.chunk"
+    },
+    {
+      "choices": [
+        {
+          "delta": {
+            "reasoning": " \"Pay",
+            "reasoning_content": " \"Pay"
+          },
+          "finish_reason": null,
+          "index": 0,
+          "logprobs": null,
+          "token_ids": null
+        }
+      ],
+      "created": 1798229240,
+      "id": "chatcmpl-988d8a003470a3a1",
+      "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+      "object": "chat.completion.chunk"
+    },
+    {
+      "choices": [
+        {
+          "delta": {
+            "reasoning": " slip\" and pay period November",
+            "reasoning_content": " slip\" and pay period November"
+          },
+          "finish_reason": null,
+          "index": 0,
+          "logprobs": null,
+          "token_ids": null
+        }
+      ],
+      "created": 1798229240,
+      "id": "chatcmpl-988d8a003470a3a1",
+      "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+      "object": "chat.completion.chunk"
+    },
+    {
+      "choices": [
+        {
+          "delta": {
+            "reasoning": " 2026. confidence high",
+            "reasoning_content": " 2026. confidence high"
+          },
+          "finish_reason": null,
+          "index": 0,
+          "logprobs": null,
+          "token_ids": null
+        }
+      ],
+      "created": 1798229240,
+      "id": "chatcmpl-988d8a003470a3a1",
+      "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+      "object": "chat.completion.chunk"
+    },
+    {
+      "choices": [
+        {
+          "delta": {
+            "reasoning": ". Need ensure JSON",
+            "reasoning_content": ". Need ensure JSON"
+          },
+          "finish_reason": null,
+          "index": 0,
+          "logprobs": null,
+          "token_ids": null
+        }
+      ],
+      "created": 1798229240,
+      "id": "chatcmpl-988d8a003470a3a1",
+      "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+      "object": "chat.completion.chunk"
+    },
+    {
+      "choices": [
+        {
+          "delta": {
+            "content": "{\"confidence\":0.99,\"doc_type\":\"payslip\",\"evidence\":\"Title 'Pay slip', pay period November 2026\",\"expiry_date\":null,\"issue_date\":\"2026-11-27\",\"issuer\":\"Quillfeather Analytics plc\",\"period_end\":\"2026-11-30\",\"period_start\":\"2026-11-01\",",
+            "reasoning": " schema.",
+            "reasoning_content": " schema."
+          },
+          "finish_reason": null,
+          "index": 0,
+          "logprobs": null,
+          "token_ids": null
+        }
+      ],
+      "created": 1798229240,
+      "id": "chatcmpl-988d8a003470a3a1",
+      "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+      "object": "chat.completion.chunk"
+    },
+    {
+      "choices": [
+        {
+          "delta": {
+            "content": "\"person_name\":\"Priya Sampleton\"}"
+          },
+          "finish_reason": "stop",
+          "index": 0,
+          "logprobs": null,
+          "stop_reason": null,
+          "token_ids": null,
+          "weight_versions": null
+        }
+      ],
+      "created": 1798229240,
+      "id": "chatcmpl-988d8a003470a3a1",
+      "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+      "object": "chat.completion.chunk"
+    },
+    {
+      "choices": [],
+      "created": 1798229240,
+      "id": "chatcmpl-988d8a003470a3a1",
+      "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+      "object": "chat.completion.chunk",
+      "system_fingerprint": "vllm-0.1.dev1+g1fa793d07-tp2-e6e40bbc",
+      "usage": {
+        "completion_tokens": 193,
+        "completion_tokens_details": {
+          "reasoning_tokens": 109
+        },
+        "prompt_tokens": 1099,
+        "prompt_tokens_details": {
+          "cached_tokens": 896,
+          "created_cache_tokens": 128
+        },
+        "total_tokens": 1292
+      }
+    }
+  ]
+}

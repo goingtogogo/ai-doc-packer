@@ -81,13 +81,6 @@ fn expected_pairs() -> BTreeSet<Pair> {
     pairs
 }
 
-/// A dataset pair the finder misses on purpose: the vision model reads the photo's name as
-/// "Sam Sampleton", and a name clash must keep another person's statement out (#116).
-const KNOWN_MISS: (&str, &str) = (
-    "priya/WhatsApp Image 2026-12-01.jpg",
-    "priya/bank-statement-2026-11.pdf",
-);
-
 /// The v1 corpus indexed, extracted and classified from the recording.
 struct Replayed {
     db: IndexDb,
@@ -107,8 +100,8 @@ fn replay_v1() -> Replayed {
     let report = db.reindex(&[&corpus]).unwrap();
     assert!(report.errors.is_empty(), "{:?}", report.errors);
 
-    // The settings the cassettes were recorded with. Without this file: the defaults.
-    let config = ProviderConfig::load(&repo_path("evals/cassettes/v1/provider.toml")).unwrap();
+    // The built-in defaults name the model the cassettes were recorded with.
+    let config = ProviderConfig::default();
     let pricing = Pricing::bundled().unwrap();
     let provider = ReplayProvider::new(repo_path("evals/cassettes/v1"));
     let renderer = CoreGraphicsRenderer {
@@ -202,19 +195,16 @@ fn v1_duplicate_pairs_are_found_and_nothing_else() {
         .collect();
 
     // Off macOS a pair with a file that could not be read cannot be found.
-    let missed = pair(KNOWN_MISS.0, KNOWN_MISS.1, "near");
-    assert!(expected_pairs().contains(&missed));
     let expected: BTreeSet<Pair> = expected_pairs()
         .into_iter()
         .filter(|(a, b, _)| !failed.contains(a) && !failed.contains(b))
-        .filter(|p| *p != missed)
         .collect();
-    // Pinned, so a pair silently dropped from the check fails here: 9 of the dataset's 10
-    // when every file is read, at least 6 when the macOS-only files are not.
+    // Pinned, so a pair silently dropped from the check fails here: all 10 of the dataset
+    // when every file is read, at least 7 when the macOS-only files are not.
     if failed.is_empty() {
-        assert_eq!(expected.len(), 9);
+        assert_eq!(expected.len(), 10);
     }
-    assert!(expected.len() >= 6, "{expected:?}");
+    assert!(expected.len() >= 7, "{expected:?}");
     assert_eq!(found, expected);
 }
 
