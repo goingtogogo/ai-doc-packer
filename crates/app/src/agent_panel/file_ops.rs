@@ -9,6 +9,7 @@ use crate::agent_panel::{AgentPanel, Ending, FileNote};
 use crate::apply_flow::{
     ApplyOutcome, UndoOutcome, apply_saved_plan, export_saved_plan, undo_operation,
 };
+use crate::user_actions::error_text;
 
 /// What to make of the Plan card's files in the folder the user picks.
 #[derive(Clone, Copy)]
@@ -124,22 +125,47 @@ impl AgentPanel {
         self.file_busy = false;
         self.file_note = Some(match result {
             Ok(outcome) => {
-                // Kept files that only failed to delete can be retried with Undo again;
-                // the other kept files stay kept on every try.
-                if !outcome.retry_possible {
-                    self.operations.retain(|id| *id != operation_id);
-                }
+                after_undo(&mut self.operations, operation_id, outcome.retry_possible);
                 FileNote {
                     lines: outcome.lines,
                     failed: false,
                 }
             }
             Err(err) => FileNote {
-                lines: vec![format!("Undo failed: {err:#}")],
+                lines: vec![format!("Undo failed: {}", error_text(&err))],
                 failed: true,
             },
         });
         self.scroll.scroll_to_bottom();
         cx.notify();
+    }
+}
+
+/// The applies and exports ⌘Z still acts on after an undo of `undone`: that one stays while
+/// some of its files may still go, also when the undo came from the chat.
+fn after_undo(operations: &mut Vec<i64>, undone: i64, retry_possible: bool) {
+    if !retry_possible {
+        operations.retain(|id| *id != undone);
+    } else if operations.is_empty() {
+        operations.push(undone);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn undo_again_works_after_an_undo_from_the_chat() {
+        let after = |mut operations: Vec<i64>, undone, retry_possible| {
+            after_undo(&mut operations, undone, retry_possible);
+            operations
+        };
+        assert_eq!(after(vec![], 4, true), [4]);
+        assert_eq!(after(vec![4], 4, true), [4]);
+        assert!(after(vec![4], 4, false).is_empty());
+        // The other applies and exports of this session keep their place.
+        assert_eq!(after(vec![7], 4, true), [7]);
+        assert_eq!(after(vec![4, 7], 7, false), [4]);
     }
 }

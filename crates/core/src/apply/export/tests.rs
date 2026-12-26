@@ -2,7 +2,7 @@ use super::*;
 use std::fs;
 use tempfile::TempDir;
 
-use crate::apply::{PlanItem, undo};
+use crate::apply::{KeepReason, PlanItem, undo};
 
 struct Setup {
     _dir: TempDir,
@@ -63,7 +63,7 @@ fn a_name_clash_gets_a_suffix_and_undo_removes_only_our_file() {
     let s = setup();
     fs::write(s.out.join("uk-visa-application.pdf"), b"the user's own").unwrap();
 
-    let (operation_id, file) = save(&s.db, "UK visa application", &s.out, b"merged").unwrap();
+    let (operation_id, file) = save(&s.db, "UK visa application", &s.out, b"merged", &[]).unwrap();
 
     assert_eq!(file.path, s.out.join("uk-visa-application-2.pdf"));
     assert_eq!(fs::read(&file.path).unwrap(), b"merged");
@@ -79,7 +79,7 @@ fn a_name_clash_gets_a_suffix_and_undo_removes_only_our_file() {
 #[test]
 fn undo_keeps_an_exported_pdf_the_user_edited() {
     let s = setup();
-    let (operation_id, file) = save(&s.db, "Pack", &s.out, b"merged").unwrap();
+    let (operation_id, file) = save(&s.db, "Pack", &s.out, b"merged", &[]).unwrap();
     fs::write(&file.path, b"annotated").unwrap();
 
     let undone = undo(&s.db, operation_id).unwrap();
@@ -92,7 +92,7 @@ fn undo_keeps_an_exported_pdf_the_user_edited() {
 fn an_exported_pdf_in_an_added_folder_is_never_indexed() {
     let mut s = setup();
     fs::write(s.docs.join("passport.pdf"), b"passport").unwrap();
-    let (_, file) = save(&s.db, "Pack", &s.docs, b"merged").unwrap();
+    let (_, file) = save(&s.db, "Pack", &s.docs, b"merged", &[]).unwrap();
     // Also after the user renames it in Finder.
     let renamed = s.docs.join("for the upload form.pdf");
     fs::copy(&file.path, &renamed).unwrap();
@@ -120,7 +120,7 @@ fn an_export_that_takes_the_place_of_an_indexed_file_settles_after_one_index_run
     fs::write(s.docs.join("pack.pdf"), b"older file").unwrap();
     s.db.reindex(&[&s.docs]).unwrap();
     fs::remove_file(s.docs.join("pack.pdf")).unwrap();
-    let (_, file) = save(&s.db, "Pack", &s.docs, b"merged").unwrap();
+    let (_, file) = save(&s.db, "Pack", &s.docs, b"merged", &[]).unwrap();
     assert_eq!(file.path.file_name().unwrap(), "pack.pdf");
 
     assert!(!s.db.matches_disk(&[&s.docs]).unwrap());
@@ -274,6 +274,27 @@ mod macos {
         let undone = undo(&s.db, report.operation_id).unwrap();
         assert_eq!(undone.removed.len(), 1);
         assert!(names(&s.out).is_empty());
+    }
+
+    #[test]
+    fn only_the_documents_in_the_pdf_must_still_be_there_for_undo() {
+        let s = setup();
+        let files = [
+            ("a.pdf", text_pdf(&["First page"])),
+            ("damaged.pdf", b"not a pdf".to_vec()),
+            ("b.pdf", text_pdf(&["Last page"])),
+        ];
+        let report = export_pdf(&s.db, &s.plan(&files), &s.out).unwrap();
+        assert_eq!(report.skipped.len(), 1);
+        fs::remove_file(s.docs.join("damaged.pdf")).unwrap();
+        fs::remove_file(s.docs.join("b.pdf")).unwrap();
+
+        let undone = undo(&s.db, report.operation_id).unwrap();
+        assert_eq!(undone.kept[0].reason, KeepReason::SourceGone);
+
+        fs::write(s.docs.join("b.pdf"), &files[2].1).unwrap();
+        let undone = undo(&s.db, report.operation_id).unwrap();
+        assert_eq!(undone.removed, [report.file.path]);
     }
 
     #[test]

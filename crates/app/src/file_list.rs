@@ -224,7 +224,7 @@ impl FileList {
         self.select(prev, cx);
     }
 
-    /// ↑/↓ while the list is hidden: the next or previous file, past any folder.
+    /// ↑/↓ outside the list: the next or previous file, past any folder.
     pub fn select_file_beside(&mut self, down: bool, cx: &mut Context<Self>) {
         let file = file_beside(&self.lines, self.selection.head(), down);
         if file.is_some() {
@@ -300,11 +300,12 @@ impl FileList {
 
     /// What the preview column should show.
     pub fn picked(&self) -> Picked<'_> {
-        match selected_row(&self.lines, &self.rows, self.selection.head()) {
-            Some(row) => Picked::File(row),
-            None if self.selection.head().is_none() && self.search_typed => Picked::SearchTyped,
-            None => Picked::Nothing,
-        }
+        picked(
+            &self.lines,
+            &self.rows,
+            self.selection.head(),
+            self.search_typed,
+        )
     }
 
     pub fn row(&self, path: &Path) -> Option<&Row> {
@@ -375,6 +376,19 @@ fn selected_row<'a>(lines: &[Line], rows: &'a [Row], selected: Option<usize>) ->
     match lines.get(selected?)?.kind {
         LineKind::File(row_ix) => rows.get(row_ix),
         LineKind::Folder { .. } => None,
+    }
+}
+
+fn picked<'a>(
+    lines: &[Line],
+    rows: &'a [Row],
+    selected: Option<usize>,
+    search_typed: bool,
+) -> Picked<'a> {
+    match selected_row(lines, rows, selected) {
+        Some(row) => Picked::File(row),
+        None if selected.is_none() && search_typed => Picked::SearchTyped,
+        None => Picked::Nothing,
     }
 }
 
@@ -451,6 +465,19 @@ mod tests {
         assert_eq!(beside(Some(4)), [lease]);
         assert_eq!(beside(Some(0)), [passport]);
         assert!(beside(None).is_empty());
+    }
+
+    #[test]
+    fn typing_a_search_keeps_the_last_file_in_the_preview() {
+        let rows = [row("lease.pdf")];
+        let tree = Tree::build(&["/docs".into()], &rows, None);
+        let lines = open_lines(&tree); // docs/, lease
+        let picked = |selected, search_typed| picked(&lines, &rows, selected, search_typed);
+
+        assert!(matches!(picked(None, true), Picked::SearchTyped));
+        assert!(matches!(picked(None, false), Picked::Nothing));
+        assert!(matches!(picked(Some(0), true), Picked::Nothing));
+        assert!(matches!(picked(Some(1), true), Picked::File(row) if row.name == "lease.pdf"));
     }
 
     #[test]

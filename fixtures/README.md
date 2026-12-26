@@ -35,5 +35,7 @@ after editing a template, regenerate, run `test:determinism`, and commit PDFs an
 - `generator/raster.ts`: HTML → PNG/JPG/HEIC with a seeded scan or phone-photo look
 - `scanned-pdf/sample-scanned.pdf`: not generated; a copy of spike #39's 2-page synthetic scan
   (`spikes/scanned-pdf/`), read by core's macOS render test
+- `protected-pdf/`: not generated; two synthetic 2-page PDFs for the app's print tests.
+  `no-printing.pdf` opens but doesn't allow printing; `locked.pdf` needs a password (`user`)
 - `corpus/v1/`: generated files and `manifest.json` (sha256, doc type, dates written in each
   file, plus `variantOf`, `distractor`, `look` and `seed` where they apply)

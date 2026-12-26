@@ -486,7 +486,7 @@ ones are looked at again. Exit `0` even when files are kept; an unknown id is ex
 |---|---|---|
 | `removed` | array of strings | Deleted this run. |
 | `missing` | array of strings | Already gone when undo looked. |
-| `kept` | array | Left in place: `path` and a `reason` code: `changed` (edited since), `replaced` (another file now at the path), `used_by_later_apply`, `unreadable`, `source_gone` (the original is gone or changed, so this may be the last copy), `could_not_remove` (the delete failed; a later undo tries again). |
+| `kept` | array | Left in place: `path` and a `reason` code: `changed` (edited since), `replaced` (another file now at the path), `used_by_later_apply`, `unreadable`, `source_gone` (the original is gone or changed, so this may be the last copy), `source_unreadable` (the original can't be read right now, e.g. its disk is not connected; a later undo tries again), `drive_missing` (the copy's own disk is not connected; a later undo tries again), `disk_changed` (its disk has another device number since, e.g. after it was reconnected, so it may not be the same file; never deleted), `index_busy` (another app was writing the index; a later undo tries again), `moved_by_you` (moved or renamed in the app's list), `could_not_remove` (the delete failed; a later undo tries again). |
 | `already_undone` | integer | Files an earlier undo already removed or found missing. |
 
 ## `docpack dupes [--db <path>] [--json]`

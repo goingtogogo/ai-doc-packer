@@ -5,10 +5,11 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context as _;
-use doc_packer_core::db::IndexDb;
+use doc_packer_core::apply::ApplyError;
+use doc_packer_core::db::{DbError, IndexDb};
 use doc_packer_core::file_actions::{
-    ActionError, ActionKind, ActionReport, ActionUndoReport, SkipReason, UndoKeep,
-    copy_dropped_files, copy_files, move_files, rename_file, undo_action,
+    ActionError, ActionKind, ActionReport, ActionUndoReport, KeptCopy, SkipReason, UndoKeep,
+    copy_dropped_files, copy_files, move_files, remove_unfinished_copies, rename_file, undo_action,
 };
 use doc_packer_core::index::{file_name, hash_file};
 use doc_packer_core::types::DocType;
@@ -119,6 +120,52 @@ pub fn run_action(
     Ok(outcome(verb, &report))
 }
 
+/// Removes what a copy left behind if the app quit half-way, and says what it kept because
+/// the original is gone. Blocking: call it at start, on a background thread.
+pub fn clean_up(db_path: &Path, roots: &[PathBuf]) -> anyhow::Result<Option<String>> {
+    let kept = remove_unfinished_copies(&IndexDb::open(db_path)?, roots)?;
+    let lines: Vec<String> = kept.iter().map(kept_copy_text).collect();
+    Ok((!lines.is_empty()).then(|| lines.join(" · ")))
+}
+
+fn kept_copy_text(kept: &KeptCopy) -> String {
+    let name = file_name(&kept.original);
+    let hidden = kept.hidden.display();
+    if kept.is_pack_pdf {
+        let why = format!(
+            "the app quit while saving it, and {name}, a document in it, can't be read or has \
+             changed"
+        );
+        return match &kept.cut_off {
+            Some(cut_off) => format!(
+                "The whole pack PDF is in the hidden file {hidden}; {why}; to keep it, show \
+                 hidden files in Finder (⌘⇧.), delete the cut-off {} next to it, then rename \
+                 the hidden file to that name; if you don't need it, delete both",
+                file_name(cut_off)
+            ),
+            None => format!(
+                "What was saved of a pack PDF is in the hidden file {hidden}; {why}; to keep it, \
+                 show hidden files in Finder (⌘⇧.), rename it to pack.pdf and check that it \
+                 opens; if you don't need it, delete it"
+            ),
+        };
+    }
+    let why = "the app quit while copying it, and its original can't be read or has changed";
+    match &kept.cut_off {
+        Some(cut_off) => format!(
+            "The whole copy of {name} is in the hidden file {hidden}; {why}; to keep it, show \
+             hidden files in Finder (⌘⇧.), delete the cut-off {} next to it, then rename the \
+             hidden file to that name; if you don't need it, delete both",
+            file_name(cut_off)
+        ),
+        None => format!(
+            "What was copied of {name} is in the hidden file {hidden}; {why}; to keep it, show \
+             hidden files in Finder (⌘⇧.), rename it to {name} and check that it opens; if you \
+             don't need it, delete it"
+        ),
+    }
+}
+
 /// Copies files dropped from Finder. A failure is a plain message, never the raw error.
 fn run_drop(db_path: &Path, roots: &[PathBuf], files: &[PathBuf], target: &Path) -> ActionOutcome {
     let report = IndexDb::open(db_path)
@@ -139,12 +186,32 @@ fn run_drop(db_path: &Path, roots: &[PathBuf], files: &[PathBuf], target: &Path)
     }
 }
 
+const INDEX_BUSY: &str = "another copy of the app or docpack is using the index; wait for it to \
+     finish, then try again";
+
+/// An error of a move, copy, Apply or undo for the user: plain words if the index was busy.
+pub(crate) fn error_text(err: &anyhow::Error) -> String {
+    let db = if let Some(ActionError::Db(db)) = err.downcast_ref() {
+        Some(db)
+    } else if let Some(ApplyError::Db(db)) = err.downcast_ref() {
+        Some(db)
+    } else {
+        err.downcast_ref::<DbError>()
+    };
+    if db.is_some_and(DbError::is_busy) {
+        INDEX_BUSY.into()
+    } else {
+        format!("{err:#}")
+    }
+}
+
 fn drop_error_text(err: &ActionError, target: &Path) -> String {
     match err {
         ActionError::TargetOutside { .. } | ActionError::TargetNotFolder { .. } => format!(
             "Not copied: the folder {} is gone or no longer added; drop the files on another folder",
             file_name(target)
         ),
+        ActionError::Db(err) if err.is_busy() => format!("Not copied: {INDEX_BUSY}"),
         _ => "Not copied: something went wrong in the app; drop the files again".into(),
     }
 }
@@ -184,7 +251,8 @@ fn set_type(db: &IndexDb, file: &Path, doc_type: DocType) -> anyhow::Result<Acti
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UndoOutcome {
     pub message: String,
-    /// A file was kept only because the OS refused, so ⌘Z may try again.
+    /// A file was kept only because the OS refused or its original can't be read right now,
+    /// so ⌘Z may try again.
     pub retry_possible: bool,
 }
 
@@ -194,10 +262,18 @@ pub fn undo(db_path: &Path, roots: &[PathBuf], operation_id: i64) -> anyhow::Res
     let report = undo_action(&db, roots, operation_id)?;
     Ok(UndoOutcome {
         message: undo_message(&report),
-        retry_possible: report
-            .kept
-            .iter()
-            .any(|kept| matches!(kept.reason, UndoKeep::Failed(_))),
+        retry_possible: report.kept.iter().any(|kept| {
+            matches!(
+                kept.reason,
+                UndoKeep::Failed(_)
+                    | UndoKeep::SourceUnreadable
+                    | UndoKeep::SourceNoPermission
+                    | UndoKeep::DriveMissing
+                    | UndoKeep::DiskChanged
+                    | UndoKeep::Unreadable
+                    | UndoKeep::IndexBusy
+            )
+        }),
     })
 }
 
@@ -249,7 +325,7 @@ fn where_to(verb: &str, from: &Path, to: &Path) -> String {
     }
 }
 
-fn skip_text(verb: &str, reason: &SkipReason) -> String {
+pub(crate) fn skip_text(verb: &str, reason: &SkipReason) -> String {
     let verb = verb.to_lowercase();
     match reason {
         SkipReason::NotAFile => format!("not {verb}, only files can be {verb}"),
@@ -267,10 +343,25 @@ fn skip_text(verb: &str, reason: &SkipReason) -> String {
         SkipReason::DiskFull => {
             format!("not {verb}, the disk is full; free some space, then try again")
         }
+        SkipReason::FolderMoved => {
+            format!(
+                "not {verb}, its new folder is no longer there; it was moved or renamed, or its \
+                 disk was disconnected; check it, then try again"
+            )
+        }
+        SkipReason::ChangedMeanwhile(path) => format!(
+            "another app changed {} at the same time, so it was left as it is and ⌘Z can't undo \
+             it; check it in Finder",
+            file_name(path)
+        ),
         SkipReason::OutsideFolders => "not in a folder you added".into(),
         SkipReason::NotADocument => {
             format!("not {verb}, only PDFs and photos (PNG, JPG, HEIC) can be added")
         }
+        SkipReason::HiddenName => format!(
+            "not {verb}, a name that starts with \".\" or \"~$\" is hidden, so it would not show \
+             in the list; rename it, then drop it again"
+        ),
         SkipReason::NotUtf8 => "its path is not plain text".into(),
         SkipReason::AlreadyThere => "already there".into(),
         SkipReason::OtherDisk => "on another disk; copy it instead (⌘C, ⌘V)".into(),
@@ -278,6 +369,7 @@ fn skip_text(verb: &str, reason: &SkipReason) -> String {
             "this disk cannot move files without risking an overwrite; copy it instead (⌘C, ⌘V)"
                 .into()
         }
+        SkipReason::IndexBusy => format!("not {verb}, {INDEX_BUSY}"),
         SkipReason::Failed(_) => format!(
             "not {verb}, it could not be read or saved; check that it opens in Finder, \
              then try again"
@@ -301,13 +393,41 @@ fn undo_message(report: &ActionUndoReport) -> String {
     parts.join(" · ")
 }
 
+/// No full stop: the footer shows only a message's first sentence.
+const SKIP_THIS_STEP: &str = "earlier steps wait for this one; to skip it, move the copy to the \
+     Trash, then press ⌘Z";
+
+/// For a file the user may want to keep where it is.
+const SKIP_BY_RESTART: &str = "earlier steps wait for this one; to skip it, restart the app";
+
 fn keep_text(reason: &UndoKeep) -> String {
     match reason {
         UndoKeep::Gone => "it is no longer there".into(),
         UndoKeep::Changed => "it was edited after".into(),
         UndoKeep::Replaced => "another file is there now".into(),
-        UndoKeep::Unreadable => "it could not be read".into(),
+        UndoKeep::Unreadable => format!(
+            "it could not be read; change its permissions in Finder (⌘I), then press ⌘Z again; \
+             {SKIP_BY_RESTART}"
+        ),
         UndoKeep::SourceGone => "its original is gone or changed".into(),
+        UndoKeep::SourceUnreadable => format!(
+            "its original can't be read right now; connect its disk, then press ⌘Z again; \
+             {SKIP_THIS_STEP}"
+        ),
+        UndoKeep::SourceNoPermission => format!(
+            "the app is not allowed to read its original; change the original's permissions in \
+             Finder (⌘I), then press ⌘Z again; {SKIP_THIS_STEP}"
+        ),
+        UndoKeep::DriveMissing => {
+            format!("its disk is not connected; connect it, then press ⌘Z again; {SKIP_BY_RESTART}")
+        }
+        UndoKeep::DiskChanged => format!(
+            "macOS counts its disk as another one since it was reconnected or the Mac restarted, \
+             so the app can't be sure it is still the same file; undo this one yourself in Finder, then press ⌘Z again; {SKIP_BY_RESTART}"
+        ),
+        UndoKeep::IndexBusy => "another copy of the app or docpack is using the index; wait for \
+             it to finish, then press ⌘Z again"
+            .into(),
         UndoKeep::OldPlaceTaken => "another file now has its old name".into(),
         UndoKeep::OutsideFolders => "its folder is no longer added".into(),
         UndoKeep::Failed(message) => message.clone(),
@@ -522,6 +642,156 @@ mod tests {
     }
 
     #[test]
+    fn a_hidden_file_dropped_in_is_refused_with_what_to_do() {
+        let (dir, root, db) = setup();
+        let hidden = dir.path().join(".scan.pdf");
+        fs::write(&hidden, b"scan").unwrap();
+        let action = FileAction::CopyDropped {
+            files: vec![hidden],
+            target: root.join("visa"),
+        };
+        let done = run_action(&db, std::slice::from_ref(&root), &action).unwrap();
+        assert_eq!(
+            done.message,
+            ".scan.pdf: not copied, a name that starts with \".\" or \"~$\" is hidden, so it \
+             would not show in the list; rename it, then drop it again"
+        );
+    }
+
+    #[test]
+    fn a_step_that_waits_says_what_to_connect_and_how_to_skip_it() {
+        let text = keep_text(&UndoKeep::SourceUnreadable);
+        assert!(text.contains("connect its disk"), "{text}");
+        assert!(
+            text.contains("to skip it, move the copy to the Trash"),
+            "{text}"
+        );
+        let text = keep_text(&UndoKeep::DriveMissing);
+        assert!(text.contains("to skip it, restart the app"), "{text}");
+        for reason in [
+            UndoKeep::SourceUnreadable,
+            UndoKeep::SourceNoPermission,
+            UndoKeep::DriveMissing,
+            UndoKeep::DiskChanged,
+            UndoKeep::Unreadable,
+            UndoKeep::IndexBusy,
+        ] {
+            assert!(
+                !keep_text(&reason).contains(". "),
+                "the footer would cut it"
+            );
+        }
+    }
+
+    #[test]
+    fn a_busy_index_is_told_in_plain_words() {
+        let (_dir, root, db) = setup();
+        let roots = std::slice::from_ref(&root);
+        let copy = FileAction::Copy {
+            files: vec![root.join("passport.pdf")],
+            target: root.join("visa"),
+        };
+        let other_app = rusqlite::Connection::open(&db).unwrap();
+        other_app.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let (copied, dropped) = std::thread::scope(|scope| {
+            let copied = scope.spawn(|| run_action(&db, roots, &copy).unwrap_err());
+            let dropped = FileAction::CopyDropped {
+                files: vec![root.join("passport.pdf")],
+                target: root.join("visa"),
+            };
+            let dropped = run_action(&db, roots, &dropped).unwrap();
+            (copied.join().unwrap(), dropped)
+        });
+        assert_eq!(error_text(&copied), INDEX_BUSY);
+        assert_eq!(dropped.message, format!("Not copied: {INDEX_BUSY}"));
+        assert_eq!(error_text(&anyhow::anyhow!("other")), "other");
+    }
+
+    #[test]
+    fn a_kept_last_copy_is_named_with_what_to_do() {
+        let mut kept = KeptCopy {
+            is_pack_pdf: false,
+            original: "/docs/letter.pdf".into(),
+            hidden: "/stick/.doc-packer-1.part".into(),
+            cut_off: Some("/stick/01-letter.pdf".into()),
+        };
+        let whole = kept_copy_text(&kept);
+        assert!(
+            whole.starts_with(
+                "The whole copy of letter.pdf is in the hidden file /stick/.doc-packer-1.part; "
+            ),
+            "{whole}"
+        );
+        assert!(whole.contains("delete the cut-off 01-letter.pdf next to it, then rename"));
+        assert!(whole.ends_with("if you don't need it, delete both"));
+        kept.cut_off = None;
+        // It may be cut off too, so it is not called whole.
+        let unsure = kept_copy_text(&kept);
+        assert!(unsure.starts_with("What was copied of letter.pdf is in the hidden file"));
+        assert!(unsure.contains("check that it opens"));
+        for text in [whole, unsure] {
+            assert!(!text.contains(". "), "the footer would cut it: {text}");
+        }
+    }
+
+    #[test]
+    fn a_copy_that_fails_because_of_its_folder_does_not_blame_the_original() {
+        let moved = skip_text("Copied", &SkipReason::FolderMoved);
+        assert!(
+            moved.contains("its new folder is no longer there"),
+            "{moved}"
+        );
+        let changed = SkipReason::ChangedMeanwhile("/docs/letter-2.pdf".into());
+        let changed = skip_text("Copied", &changed);
+        assert!(changed.contains("changed letter-2.pdf"), "{changed}");
+    }
+
+    #[test]
+    fn undo_can_be_tried_again_when_the_original_could_not_be_read() {
+        use std::os::unix::fs::PermissionsExt;
+        let (dir, root, db) = setup();
+        let roots = std::slice::from_ref(&root);
+        let letter = dir.path().join("letter.pdf");
+        fs::write(&letter, b"letter").unwrap();
+        let action = FileAction::CopyDropped {
+            files: vec![letter.clone()],
+            target: root.join("visa"),
+        };
+        let operation = run_action(&db, roots, &action)
+            .unwrap()
+            .operation_id
+            .unwrap();
+
+        fs::set_permissions(&letter, fs::Permissions::from_mode(0o000)).unwrap();
+        let undone = undo(&db, roots, operation).unwrap();
+        assert!(undone.retry_possible);
+        assert_eq!(
+            undone.message,
+            "Undo removed the copy of 0 files · letter.pdf: kept, the app is not allowed to read \
+             its original; change the original's permissions in Finder (⌘I), then press ⌘Z \
+             again; earlier steps wait for this one; to skip it, move the copy to the Trash, \
+             then press ⌘Z"
+        );
+
+        fs::set_permissions(&letter, fs::Permissions::from_mode(0o644)).unwrap();
+        // The copy itself: the same.
+        let copy = root.join("visa/letter.pdf");
+        fs::set_permissions(&copy, fs::Permissions::from_mode(0o000)).unwrap();
+        let undone = undo(&db, roots, operation).unwrap();
+        assert!(undone.retry_possible, "{}", undone.message);
+        assert!(
+            undone
+                .message
+                .contains("letter.pdf: kept, it could not be read; change its")
+        );
+
+        fs::set_permissions(&copy, fs::Permissions::from_mode(0o644)).unwrap();
+        let undone = undo(&db, roots, operation).unwrap();
+        assert!(!undone.retry_possible);
+        assert!(!root.join("visa/letter.pdf").exists());
+    }
+
+    #[test]
     fn a_drop_on_its_own_folder_says_the_file_is_already_there() {
         let (_dir, root, db) = setup();
         let action = FileAction::CopyDropped {
@@ -599,5 +869,28 @@ mod tests {
             "{err:#}"
         );
         assert!(root.join("passport.pdf").exists());
+    }
+
+    #[test]
+    fn a_kept_pack_pdf_says_where_it_is_and_never_takes_an_originals_name() {
+        let mut kept = KeptCopy {
+            is_pack_pdf: true,
+            original: PathBuf::from("/docs/p60.jpg"),
+            hidden: PathBuf::from("/out/.doc-packer-1.part"),
+            cut_off: None,
+        };
+        let text = kept_copy_text(&kept);
+        assert!(
+            text.contains("hidden file /out/.doc-packer-1.part"),
+            "{text}"
+        );
+        assert!(text.contains("p60.jpg, a document in it, can't be read"));
+        assert!(text.contains("rename it to pack.pdf"));
+        kept.cut_off = Some(PathBuf::from("/out/uk-visa.pdf"));
+        let text = kept_copy_text(&kept);
+        assert!(
+            text.contains("delete the cut-off uk-visa.pdf next to it"),
+            "{text}"
+        );
     }
 }

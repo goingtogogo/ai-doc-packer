@@ -1,18 +1,21 @@
-//! Drawing the column: the strip with the file's name and type, then the page or a message.
+//! Drawing the column: the strip with the file's name and type, then the pages or a message,
+//! then the bar.
 
 use doc_packer_core::preview::PreviewError;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, ElementExt as _, IconName, Sizable as _, h_flex, v_flex,
+};
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Context, Div, ElementId, FontWeight, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window, div, img, px,
+    App, Context, Div, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
+    PinchEvent, Render, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 
-use super::state::{Details, Picture};
+use super::pages::EDGE;
+use super::state::{Content, Details};
 use super::{Preview, PreviewEvent};
-use crate::keymap::PREVIEW_BUTTONS_CONTEXT;
+use crate::keymap::{PREVIEW_BUTTONS_CONTEXT, PREVIEW_CONTEXT};
 use crate::theme::{color, tokens};
 use crate::ui::hint;
 
@@ -22,66 +25,83 @@ const CANT_SHOW: &str = "Can't show this file";
 
 /// Height over width of A4: the empty page before we know the real one.
 const A4: f32 = 1.414;
-const BORDER: f32 = 1.0;
-
-/// The page's width on screen: the column less its padding, its border and the page's own.
-/// An expanded page stops growing at a width that is still easy to read.
-pub fn page_width(column_width: f32, expanded: bool) -> f32 {
-    let layout = &tokens().layout;
-    let width = (column_width - 2.0 * (layout.preview_padding + BORDER + BORDER)).max(1.0);
-    if expanded {
-        width.min(layout.preview_page_max_width)
-    } else {
-        width
-    }
-}
 
 impl Render for Preview {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Scrolling only draws the view again, so this is where new pages are noticed.
+        self.scale = window.scale_factor();
+        self.draw_what_is_on_screen(cx);
+
         let shown = self.state.shown();
-        let body = match shown {
-            None => message(NOTHING_SELECTED, cx).into_any_element(),
-            Some(shown) => match &shown.picture {
-                Picture::Drawing => page(self.page_width, A4, cx)
-                    .children(self.rested.then(|| message("Loading…", cx)))
-                    .into_any_element(),
-                Picture::Ready(picture) => {
-                    let size = picture.size(0);
-                    let shape = size.height.0 as f32 / size.width.0 as f32;
-                    page(self.page_width, shape, cx)
-                        .child(img(picture.clone()).size_full())
-                        .into_any_element()
-                }
-                Picture::Failed(err) => failed(*err, cx),
-            },
+        let content = shown.map(|shown| &shown.content);
+        let inside = match (content, &self.pages) {
+            (None, _) => message(NOTHING_SELECTED, cx).into_any_element(),
+            (Some(Content::Failed(err)), _) => failed(*err, cx).into_any_element(),
+            (Some(Content::Pages(_)), Some(pages)) => h_flex()
+                .size_full()
+                .children(
+                    self.thumbs
+                        .as_ref()
+                        .map(|thumbs| self.render_thumbs(thumbs, cx)),
+                )
+                .child(self.render_pages(pages, cx))
+                .into_any_element(),
+            _ => self.empty_page(cx).into_any_element(),
         };
-        // One id per file, so each file starts at its top.
-        let id = match shown {
-            Some(shown) => shown.details.path.to_string_lossy().into_owned(),
-            None => String::new(),
-        };
+        let has_pages = matches!(content, Some(Content::Pages(_) | Content::Opening));
+        let bar = has_pages.then(|| self.render_bar(cx));
+        let view = cx.entity();
+        let body = v_flex()
+            .id("preview-body")
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .overflow_hidden()
+            .on_pinch(
+                cx.listener(|preview, event: &PinchEvent, _, cx| preview.pinched(event.delta, cx)),
+            )
+            // GPUI ignores a redraw asked for while it lays out, so this waits until after.
+            .on_prepaint(move |bounds, window, cx| {
+                window.defer(cx, move |_, cx| {
+                    view.update(cx, |preview, cx| preview.measured(bounds.size, cx))
+                })
+            })
+            .child(inside);
         v_flex()
+            .key_context(PREVIEW_CONTEXT)
+            .track_focus(&self.focus)
             .size_full()
             .bg(color(&tokens().colors.background))
             .border_1()
             .border_color(cx.theme().border)
             .rounded(cx.theme().radius_lg)
             .overflow_hidden()
-            .child(strip(
-                shown.map(|shown| &shown.details),
-                self.is_expanded(),
-                cx,
-            ))
-            .child(
-                v_flex()
-                    .id(ElementId::Name(SharedString::from(id)))
-                    .flex_1()
-                    .min_h_0()
-                    .p(px(tokens().layout.preview_padding))
-                    .overflow_y_scroll()
-                    .items_center()
-                    .child(body),
-            )
+            .child(strip(shown.map(|shown| &shown.details), self.expanded, cx))
+            .child(body)
+            .children(bar)
+    }
+}
+
+impl Preview {
+    /// Shows until the file is open, where its first page will be.
+    fn empty_page(&self, cx: &App) -> Div {
+        let path = self.state.path();
+        let width = path.map_or(0.0, |path| self.fit(path));
+        let view = path.map_or(0.0, |path| self.view_size(path).width);
+        let page = v_flex()
+            .debug_selector(|| "empty-page".into())
+            .flex_shrink_0()
+            .w(px(width + 2.0 * EDGE))
+            .h(px(width * A4 + 2.0 * EDGE))
+            .border_1()
+            .border_color(cx.theme().border)
+            .children(self.rested.then(|| loading(cx)));
+        let beside_thumbs = v_flex()
+            .w(px(view))
+            .items_center()
+            .p(px(tokens().layout.preview_padding))
+            .child(page);
+        h_flex().justify_end().child(beside_thumbs)
     }
 }
 
@@ -100,11 +120,7 @@ fn strip(details: Option<&Details>, expanded: bool, cx: &mut Context<Preview>) -
         .ghost()
         .small()
         .icon(IconName::Close)
-        .on_click(cx.listener(|_, event: &ClickEvent, _, cx| {
-            cx.emit(PreviewEvent::Close {
-                by_keyboard: event.is_keyboard(),
-            })
-        }));
+        .on_click(cx.listener(|_, _, _, cx| cx.emit(PreviewEvent::Close)));
     let name = details.map(|details| {
         let full = details.name.clone();
         div()
@@ -137,16 +153,6 @@ fn strip(details: Option<&Details>, expanded: bool, cx: &mut Context<Preview>) -
         .children(doc_type)
 }
 
-/// A white page with a thin edge, `shape` times as tall as it is wide.
-fn page(width: f32, shape: f32, cx: &App) -> Div {
-    v_flex()
-        .flex_shrink_0()
-        .w(px(width + 2.0 * BORDER))
-        .h(px(width * shape + 2.0 * BORDER))
-        .border_1()
-        .border_color(cx.theme().border)
-}
-
 /// Words in the middle of the space.
 fn message(text: &'static str, cx: &App) -> Div {
     v_flex()
@@ -157,7 +163,15 @@ fn message(text: &'static str, cx: &App) -> Div {
         .child(hint(text, cx))
 }
 
-fn failed(err: PreviewError, cx: &mut Context<Preview>) -> AnyElement {
+pub fn loading(cx: &App) -> Div {
+    message("Loading…", cx)
+}
+
+pub fn cant_show(cx: &mut Context<Preview>) -> Div {
+    failed(PreviewError::CantShow, cx)
+}
+
+fn failed(err: PreviewError, cx: &mut Context<Preview>) -> Div {
     let text = match err {
         PreviewError::Locked => LOCKED,
         PreviewError::CantShow => CANT_SHOW,
@@ -173,18 +187,4 @@ fn failed(err: PreviewError, cx: &mut Context<Preview>) -> AnyElement {
                     }
                 })),
         )
-        .into_any_element()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_page_fills_its_column_but_stops_growing_when_expanded() {
-        assert_eq!(page_width(360.0, false), 332.0);
-        assert_eq!(page_width(1200.0, false), 1172.0);
-        assert_eq!(page_width(1200.0, true), 900.0);
-        assert_eq!(page_width(700.0, true), 672.0);
-    }
 }

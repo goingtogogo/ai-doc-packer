@@ -18,10 +18,11 @@ mod traces;
 
 pub use file_actions::{ActionKind, LoggedAction};
 pub(crate) use file_actions::{
-    follow_move, give_back_to_apply, index_copy, log_action, set_undone, unindex,
+    follow_move, forget_unfinished, give_back_to_apply, index_copy, log_action, set_undone, unindex,
 };
 pub use files::{DuplicateGroup, ReindexProgress, ReindexReport, ReindexStep};
 use migrations::migrate;
+pub(crate) use operations::Original;
 pub use operations::{LoggedFile, LoggedFileState};
 pub use traces::StoredTraces;
 
@@ -63,6 +64,14 @@ pub enum DbError {
     /// back, so the index is exactly as it was before the run.
     #[error("re-index stopped before it finished")]
     Stopped,
+}
+
+impl DbError {
+    /// Another app or `docpack` was writing the index for longer than we wait.
+    pub fn is_busy(&self) -> bool {
+        matches!(self, DbError::Sqlite(err)
+            if err.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy))
+    }
 }
 
 /// An open index database.

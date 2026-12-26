@@ -1,15 +1,13 @@
 //! Export a pack as one PDF (issue #113): the plan's documents in pack order, no cover page.
 //! Logged like an apply, so [`super::undo`] removes it. Fully local: no model sees it.
 
-use std::io::{Read as _, Write as _};
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
-use super::{
-    ApplyError, ApplyPlan, CreatedFile, check_source, create_new_with_suffix, file_id, record,
-    slug, utf8,
-};
-use crate::db::IndexDb;
+use super::{ApplyError, ApplyPlan, CreatedFile, check_source, slug, utf8};
+use crate::db::{IndexDb, Original};
 use crate::extract::FileKind;
+use crate::file_actions::{Content, Job, LogAs, SkipReason, make_file};
 use crate::index::open_no_follow;
 
 /// What [`export_pdf`] did.
@@ -48,6 +46,8 @@ pub enum ExportError {
     NothingToExport,
     #[error("macOS could not build the PDF")]
     MergeFailed,
+    #[error("the PDF was not saved: {0}")]
+    NotSaved(SkipReason),
     #[error("exporting a PDF is not supported on this platform")]
     NotSupported,
 }
@@ -69,7 +69,16 @@ pub fn export_pdf(
         documents.push((kind, read_source(&item.source)?));
     }
     let merged = merge(&documents)?;
-    let (operation_id, file) = save(db, &plan.title, target_dir, &merged.bytes)?;
+    let mut originals = Vec::new();
+    for (index, (_, bytes)) in documents.iter().enumerate() {
+        if !merged.skipped.iter().any(|(skipped, _)| *skipped == index) {
+            originals.push(Original {
+                path: plan.items[index].source.clone(),
+                hash: blake3::hash(bytes).to_hex().to_string(),
+            });
+        }
+    }
+    let (operation_id, file) = save(db, &plan.title, target_dir, &merged.bytes, &originals)?;
     Ok(ExportReport {
         operation_id,
         file,
@@ -113,45 +122,39 @@ fn read_source(path: &Path) -> Result<Vec<u8>, ApplyError> {
     Ok(bytes)
 }
 
-/// Writes `bytes` as a new, logged file in `target_dir`, which must exist.
-fn save(
+/// Writes `bytes` as a new, logged file in `target_dir`, which must exist. `originals` are the
+/// documents in it.
+pub(crate) fn save(
     db: &IndexDb,
     title: &str,
     target_dir: &Path,
     bytes: &[u8],
-) -> Result<(i64, CreatedFile), ApplyError> {
+    originals: &[Original],
+) -> Result<(i64, CreatedFile), ExportError> {
     // As in `apply`: the log names the file the same way from any working directory.
     let target_dir = target_dir.canonicalize().map_err(|source| ApplyError::Io {
         path: target_dir.to_path_buf(),
         source,
     })?;
-    let target_text = utf8(&target_dir)?;
-
-    let (path, mut file) = create_new_with_suffix(&target_dir, &slug(title), "pdf")?;
-    let written = file.write_all(bytes).and_then(|()| file_id(&file));
-    let id = match written {
-        Ok(id) => id,
-        Err(source) => {
-            // Our own half-written file, made a moment ago: never left behind unlogged.
-            let _ = std::fs::remove_file(&path);
-            return Err(ApplyError::Io { path, source });
-        }
-    };
-    let operation_id = match db.start_apply(target_text) {
-        Ok(operation_id) => operation_id,
-        Err(err) => {
-            let _ = std::fs::remove_file(&path);
-            return Err(err.into());
-        }
-    };
+    let operation_id = db.start_apply(utf8(&target_dir)?).map_err(ApplyError::Db)?;
+    // Before the PDF exists, so a quit at any moment leaves nothing the index would take in.
     let hash = blake3::hash(bytes).to_hex().to_string();
-    // No source: like the README it is a file we made, not a copy of one document.
-    let mut files = Vec::new();
-    record(db, operation_id, &path, None, hash.clone(), id, &mut files)?;
+    db.log_export(operation_id, &hash, originals)
+        .map_err(ApplyError::Db)?;
+    let made = make_file(&Job {
+        db,
+        operation_id,
+        content: Content::Bytes(bytes),
+        folder: &target_dir,
+        stem: &slug(title),
+        ext: "pdf",
+        log_as: LogAs::Apply,
+    })
+    .map_err(ExportError::NotSaved)?;
     let file = CreatedFile {
-        path,
+        path: made.path,
         source: None,
-        hash,
+        hash: made.hash,
     };
     Ok((operation_id, file))
 }

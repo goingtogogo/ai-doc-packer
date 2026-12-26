@@ -1,6 +1,7 @@
 //! Walk the added folders and hash every supported document with BLAKE3 (spec §7.1).
 //! Symlinks are never followed, so a link can't lead outside the folders the user added.
 
+use std::ffi::OsStr;
 use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -218,10 +219,15 @@ pub(crate) fn open_no_follow(path: &Path) -> io::Result<File> {
     File::open(path)
 }
 
-fn is_hidden_or_system(entry: &DirEntry) -> bool {
+/// A name the walk skips: hidden, or an Office lock file (`~$lease.docx`).
+pub(crate) fn is_hidden_name(name: &OsStr) -> bool {
     // Compare raw bytes so names that are not valid UTF-8 are still checked.
-    let name = entry.file_name().as_encoded_bytes();
-    if name.starts_with(b".") || name.starts_with(b"~$") {
+    let name = name.as_encoded_bytes();
+    name.starts_with(b".") || name.starts_with(b"~$")
+}
+
+fn is_hidden_or_system(entry: &DirEntry) -> bool {
+    if is_hidden_name(entry.file_name()) {
         return true;
     }
     (entry.file_type().is_dir() && is_package_name(entry.path())) || has_hidden_flag(entry)

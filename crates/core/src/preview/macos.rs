@@ -1,5 +1,6 @@
 //! Drawing with macOS's own PDFKit and ImageIO.
 
+use std::f64::consts::FRAC_PI_2;
 use std::path::Path;
 
 use objc2::AnyThread as _;
@@ -20,7 +21,7 @@ use objc2_image_io::{
 };
 use objc2_pdf_kit::{PDFDisplayBox, PDFDocument, PDFPage};
 
-use super::{PageSize, Pixels, PreviewError, check_readable, size_in_pixels};
+use super::{FALLBACK_SIZE, PageSize, Pixels, PreviewError, check_readable, size_in_pixels};
 use crate::extract::FileKind;
 
 /// An open file. It stays on the thread that opened it: a PDFKit document must not be shared.
@@ -43,24 +44,29 @@ impl PreviewFile {
         .map(PreviewFile)
     }
 
-    /// Every page's size, first page first. An image is one page.
+    /// Every page's size, first page first; never one fewer than the file has. An image is
+    /// one page.
     pub fn page_sizes(&self) -> Vec<PageSize> {
         autoreleasepool(|_| match &self.0 {
             // SAFETY: plain PDFKit reads on the thread that owns the document.
             Kind::Pdf(doc) => (0..unsafe { doc.pageCount() })
-                .filter_map(|page| unsafe { doc.pageAtIndex(page) })
-                .map(|page| pdf_page_size(&page))
+                .map(|page| {
+                    unsafe { doc.pageAtIndex(page) }
+                        .map(|page| pdf_page_size(&page))
+                        .filter(|size| size.is_usable())
+                        .unwrap_or(FALLBACK_SIZE)
+                })
                 .collect(),
             Kind::Image(_, size) => vec![*size],
         })
     }
 
-    /// Draws `page` (from 0) `width_px` wide, on white. An image is never drawn larger than
-    /// it is.
-    pub fn draw(&self, page: usize, width_px: u32) -> Result<Pixels, PreviewError> {
+    /// Draws `page` (from 0) on white, turned clockwise by `turns` quarters and then
+    /// `width_px` wide. An image is never drawn larger than it is.
+    pub fn draw(&self, page: usize, width_px: u32, turns: u8) -> Result<Pixels, PreviewError> {
         autoreleasepool(|_| match &self.0 {
-            Kind::Pdf(doc) => draw_pdf_page(doc, page, width_px),
-            Kind::Image(source, size) if page == 0 => draw_image(source, *size, width_px),
+            Kind::Pdf(doc) => draw_pdf_page(doc, page, width_px, turns),
+            Kind::Image(source, size) if page == 0 => draw_image(source, *size, width_px, turns),
             Kind::Image(..) => Err(PreviewError::CantShow),
         })
     }
@@ -90,26 +96,28 @@ fn pdf_page_size(page: &PDFPage) -> PageSize {
 }
 
 fn upright(width: f64, height: f64, on_its_side: bool) -> PageSize {
-    if on_its_side {
-        PageSize {
-            width: height,
-            height: width,
-        }
-    } else {
-        PageSize { width, height }
-    }
+    PageSize { width, height }.turned(on_its_side.into())
 }
 
-fn draw_pdf_page(doc: &PDFDocument, page: usize, width_px: u32) -> Result<Pixels, PreviewError> {
-    // SAFETY: PDFKit returns nothing for a page past the end.
+fn draw_pdf_page(
+    doc: &PDFDocument,
+    page: usize,
+    width_px: u32,
+    turns: u8,
+) -> Result<Pixels, PreviewError> {
+    // SAFETY: a plain read. PDFKit may raise an exception for a page past the end.
+    if page >= unsafe { doc.pageCount() } {
+        return Err(PreviewError::CantShow);
+    }
+    // SAFETY: the page is inside the document.
     let page = unsafe { doc.pageAtIndex(page) }.ok_or(PreviewError::CantShow)?;
     let size = pdf_page_size(&page);
-    let (width, height) = size_in_pixels(size, width_px)?;
-    draw_on_white(width, height, |context| {
+    let turned = size_in_pixels(size.turned(turns), width_px)?;
+    draw_on_white(turned, turns, |context, area| {
         CGContext::scale_ctm(
             Some(context),
-            f64::from(width) / size.width,
-            f64::from(height) / size.height,
+            area.size.width / size.width,
+            area.size.height / size.height,
         );
         // SAFETY: a live context. PDFKit applies the page's rotation and crop box, and
         // draws form fields and notes, which CGPDFDocument leaves out.
@@ -153,8 +161,10 @@ fn draw_image(
     source: &CGImageSource,
     size: PageSize,
     width_px: u32,
+    turns: u8,
 ) -> Result<Pixels, PreviewError> {
-    let (width, height) = size_in_pixels(size, width_px.min(size.width as u32))?;
+    let turned = size.turned(turns);
+    let (width, height) = size_in_pixels(turned, width_px.min(turned.width as u32))?;
     let longest = CFNumber::new_i32(width.max(height) as i32);
     let yes = CFBoolean::new(true);
     // SAFETY: reads immutable ImageIO constants.
@@ -176,17 +186,17 @@ fn draw_image(
     if CGDataProvider::data(provider.as_deref()).is_none() {
         return Err(PreviewError::CantShow);
     }
-    draw_on_white(width, height, |context| {
-        CGContext::draw_image(Some(context), whole(width, height), Some(&image));
+    draw_on_white((width, height), turns, |context, area| {
+        CGContext::draw_image(Some(context), area, Some(&image));
     })
 }
 
-/// Runs `draw` on a white bitmap and returns its pixels. White, as pages and PNGs can be
-/// see-through.
+/// Runs `draw` on a white bitmap of this size and returns its pixels. White, as pages and
+/// PNGs can be see-through. `draw` gets the area to fill, and what it draws comes out turned.
 fn draw_on_white(
-    width: u32,
-    height: u32,
-    draw: impl FnOnce(&CGContext),
+    (width, height): (u32, u32),
+    turns: u8,
+    draw: impl FnOnce(&CGContext, CGRect),
 ) -> Result<Pixels, PreviewError> {
     let row_bytes = width as usize * 4;
     let mut bgra = vec![0u8; row_bytes * height as usize];
@@ -209,7 +219,7 @@ fn draw_on_white(
     CGContext::set_rgb_fill_color(Some(&context), 1.0, 1.0, 1.0, 1.0);
     CGContext::fill_rect(Some(&context), whole(width, height));
     CGContext::set_interpolation_quality(Some(&context), CGInterpolationQuality::High);
-    draw(&context);
+    draw(&context, turn(&context, width, height, turns));
     drop(context);
     Ok(Pixels {
         width,
@@ -223,4 +233,25 @@ fn whole(width: u32, height: u32) -> CGRect {
         CGPoint::new(0.0, 0.0),
         CGSize::new(f64::from(width), f64::from(height)),
     )
+}
+
+/// Turns everything drawn from now on clockwise by `turns` quarters, and returns the area
+/// that then covers the bitmap.
+fn turn(context: &CGContext, width: u32, height: u32, turns: u8) -> CGRect {
+    let (wide, high) = (f64::from(width), f64::from(height));
+    // CoreGraphics counts from the bottom left and turns around that corner, so the turned
+    // page is first moved back into the bitmap.
+    let (x, y) = match turns % 4 {
+        1 => (0.0, high),
+        2 => (wide, high),
+        3 => (wide, 0.0),
+        _ => (0.0, 0.0),
+    };
+    CGContext::translate_ctm(Some(context), x, y);
+    CGContext::rotate_ctm(Some(context), -FRAC_PI_2 * f64::from(turns % 4));
+    if turns.is_multiple_of(2) {
+        whole(width, height)
+    } else {
+        whole(height, width)
+    }
 }

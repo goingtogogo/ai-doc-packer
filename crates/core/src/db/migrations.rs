@@ -6,7 +6,7 @@ use rusqlite_migration::Migrations;
 
 /// Schema changes, applied in order. The database's `user_version` counts how many have
 /// run, so opening an older database brings it up to date. Only ever append to this list.
-pub(super) const MIGRATIONS: [&str; 9] = [
+pub(super) const MIGRATIONS: [&str; 10] = [
     // 1. mtime_ns: nanoseconds since the Unix epoch, so an unchanged file compares equal
     // exactly. indexed_at: seconds since the Unix epoch.
     "CREATE TABLE files (
@@ -137,6 +137,18 @@ pub(super) const MIGRATIONS: [&str; 9] = [
         hash     TEXT PRIMARY KEY NOT NULL,
         doc_type TEXT NOT NULL,
         set_at   INTEGER NOT NULL
+    );",
+    // 10. Exports as one PDF (#113), logged before the PDF is written. pdf_hash keeps it out of
+    // the index; the originals let undo and the clean-up keep what may be a last copy.
+    "CREATE TABLE exports (
+        operation_id INTEGER PRIMARY KEY REFERENCES operations (id),
+        pdf_hash     TEXT NOT NULL
+    );
+    CREATE TABLE export_originals (
+        operation_id INTEGER NOT NULL REFERENCES operations (id),
+        path         TEXT NOT NULL,
+        hash         TEXT NOT NULL,
+        PRIMARY KEY (operation_id, path)
     );",
 ];
 

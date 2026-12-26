@@ -29,7 +29,8 @@ gpui_kit::assets::icon_assets!(
         Wrench,
         FolderSearch,
         FolderPlus,
-        KeyRound
+        KeyRound,
+        LayoutPanelLeft
     ]
 );
 

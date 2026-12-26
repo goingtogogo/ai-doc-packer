@@ -172,3 +172,25 @@ fn migrating_a_version_8_database_keeps_classifications_and_adds_user_types() {
     assert!(!read.by_hand);
     assert_eq!(db.user_type("h").unwrap(), None);
 }
+
+#[test]
+fn migrating_a_version_9_database_keeps_applies_and_adds_exports() {
+    let (_db_dir, db_path) = temp_db();
+    let conn = Connection::open(&db_path).unwrap();
+    for sql in &MIGRATIONS[..9] {
+        conn.execute_batch(sql).unwrap();
+    }
+    conn.pragma_update(None, "user_version", 9).unwrap();
+    conn.execute_batch(
+        "INSERT INTO operations VALUES (1, 'apply', '/pack', 0);
+         INSERT INTO operation_files VALUES (1, '/pack/README.txt', NULL, 'h', 0, 0, 'created');",
+    )
+    .unwrap();
+    drop(conn);
+
+    let db = IndexDb::open(&db_path).unwrap();
+
+    assert_eq!(user_version(&db), MIGRATIONS.len() as i64);
+    assert_eq!(db.operation_files(1).unwrap().unwrap().len(), 1);
+    assert!(db.export_originals(1).unwrap().is_empty());
+}
