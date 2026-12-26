@@ -711,6 +711,18 @@ mod tests {
         );
 
         fs::set_permissions(&letter, fs::Permissions::from_mode(0o644)).unwrap();
+        // The copy itself: the same.
+        let copy = root.join("visa/letter.pdf");
+        fs::set_permissions(&copy, fs::Permissions::from_mode(0o000)).unwrap();
+        let undone = undo(&db, roots, operation).unwrap();
+        assert!(undone.retry_possible, "{}", undone.message);
+        assert!(
+            undone
+                .message
+                .contains("letter.pdf: kept, it could not be read; change its")
+        );
+
+        fs::set_permissions(&copy, fs::Permissions::from_mode(0o644)).unwrap();
         let undone = undo(&db, roots, operation).unwrap();
         assert!(!undone.retry_possible);
         assert!(!root.join("visa/letter.pdf").exists());
