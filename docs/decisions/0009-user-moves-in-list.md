@@ -80,8 +80,8 @@ user is told.
 - **An original or a copy that can't be read right now** (its drive is ejected, or no
   permission) keeps its ⌘Z step. Older steps wait for it until the user moves the copy to the
   Trash or restarts the app.
-- **A disk with another number.** macOS can give a stick a new device number when it is
-  reconnected. If only that differs, the file may still be another one, so undo never deletes
+- **A disk with another number.** macOS can give a disk a new device number when it is
+  reconnected, and maybe after a restart. If only that differs, the file may still be another one, so undo never deletes
   or moves it, says so, and keeps the step.
 
 Known limits:

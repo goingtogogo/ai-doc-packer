@@ -14,7 +14,7 @@ use doc_packer_core::packs::Pack;
 use doc_packer_core::picker::preferred_file_paths;
 use doc_packer_core::verify::{ItemStatus, files_to_copy};
 
-use crate::user_actions::{count_text, skip_text};
+use crate::user_actions::{count_text, error_text, skip_text};
 
 /// What an apply did, for the panel.
 #[derive(Debug, Clone, PartialEq)]
@@ -73,13 +73,10 @@ pub fn apply_saved_plan(db_path: &Path, plan_id: i64, pack: &Pack, target: &Path
             operation_id,
             cause,
         }) => failed(stopped_text(&cause), Some(operation_id)),
-        Err(ApplyError::Db(err)) if err.is_busy() => failed(
-            "Nothing was copied: another copy of the app or docpack is using the index. Wait for \
-             it to finish, then try again."
-                .into(),
+        Err(err) => failed(
+            format!("Nothing was copied: {}", error_text(&err.into())),
             None,
         ),
-        Err(err) => failed(format!("Nothing was copied: {err}"), None),
     }
 }
 
@@ -271,8 +268,8 @@ pub fn keep_reason_text(reason: KeepReason) -> &'static str {
              this one; to skip it, restart the app"
         }
         KeepReason::DiskChanged => {
-            "kept, its disk was disconnected since, so the app can't be sure it is still the same \
-             file; if you don't need it, move it to the Trash, then Undo again; earlier steps \
+            "kept, macOS counts its disk as another one since it was reconnected or the Mac \
+             restarted, so the app can't be sure it is still the same file; if you don't need it, move it to the Trash, then Undo again; earlier steps \
              wait for this one; to skip it, restart the app"
         }
         KeepReason::IndexBusy => {

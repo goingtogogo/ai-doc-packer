@@ -273,9 +273,8 @@ pub struct KeptCopy {
     pub cut_off: Option<PathBuf>,
 }
 
-/// Removes what copies left behind when the app quit or crashed half-way. Only paths the log
-/// says a copy was writing, only where [`may_clean`] allows it, and only while the original
-/// still holds the same bytes. Returns what it kept because of the original.
+/// Removes what a quit left of the copies in the log, where [`may_clean`] allows it and the
+/// original still holds the same bytes. Returns what it kept because of the original.
 pub fn remove_unfinished_copies(db: &IndexDb, roots: &[PathBuf]) -> Result<Vec<KeptCopy>, DbError> {
     let mut kept = Vec::new();
     // Before the hidden copies, which show whether these are ours.

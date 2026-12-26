@@ -6,6 +6,7 @@ use gpui_kit::{AppContext as _, Context, PathPromptOptions};
 
 use crate::agent_panel::{AgentPanel, Ending, FileNote};
 use crate::apply_flow::{ApplyOutcome, UndoOutcome, apply_saved_plan, undo_operation};
+use crate::user_actions::error_text;
 
 impl AgentPanel {
     /// ⌘↩: asks for a folder, then copies the Plan card's files into it on a background
@@ -116,7 +117,7 @@ impl AgentPanel {
                 }
             }
             Err(err) => FileNote {
-                lines: vec![format!("Undo failed: {err:#}")],
+                lines: vec![format!("Undo failed: {}", error_text(&err))],
                 failed: true,
             },
         });

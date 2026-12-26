@@ -5,7 +5,8 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context as _;
-use doc_packer_core::db::IndexDb;
+use doc_packer_core::apply::ApplyError;
+use doc_packer_core::db::{DbError, IndexDb};
 use doc_packer_core::file_actions::{
     ActionError, ActionKind, ActionReport, ActionUndoReport, KeptCopy, SkipReason, UndoKeep,
     copy_dropped_files, copy_files, move_files, remove_unfinished_copies, rename_file, undo_action,
@@ -135,7 +136,7 @@ fn kept_copy_text(kept: &KeptCopy) -> String {
         Some(cut_off) => format!(
             "The whole copy of {name} is in the hidden file {hidden}; {why}; to keep it, show \
              hidden files in Finder (⌘⇧.), delete the cut-off {} next to it, then rename the \
-             hidden file to that name",
+             hidden file to that name; if you don't need it, delete both",
             file_name(cut_off)
         ),
         None => format!(
@@ -166,12 +167,32 @@ fn run_drop(db_path: &Path, roots: &[PathBuf], files: &[PathBuf], target: &Path)
     }
 }
 
+const INDEX_BUSY: &str = "another copy of the app or docpack is using the index; wait for it to \
+     finish, then try again";
+
+/// An error of a move, copy, Apply or undo for the user: plain words if the index was busy.
+pub(crate) fn error_text(err: &anyhow::Error) -> String {
+    let db = if let Some(ActionError::Db(db)) = err.downcast_ref() {
+        Some(db)
+    } else if let Some(ApplyError::Db(db)) = err.downcast_ref() {
+        Some(db)
+    } else {
+        err.downcast_ref::<DbError>()
+    };
+    if db.is_some_and(DbError::is_busy) {
+        INDEX_BUSY.into()
+    } else {
+        format!("{err:#}")
+    }
+}
+
 fn drop_error_text(err: &ActionError, target: &Path) -> String {
     match err {
         ActionError::TargetOutside { .. } | ActionError::TargetNotFolder { .. } => format!(
             "Not copied: the folder {} is gone or no longer added; drop the files on another folder",
             file_name(target)
         ),
+        ActionError::Db(err) if err.is_busy() => format!("Not copied: {INDEX_BUSY}"),
         _ => "Not copied: something went wrong in the app; drop the files again".into(),
     }
 }
@@ -329,10 +350,7 @@ pub(crate) fn skip_text(verb: &str, reason: &SkipReason) -> String {
             "this disk cannot move files without risking an overwrite; copy it instead (⌘C, ⌘V)"
                 .into()
         }
-        SkipReason::IndexBusy => format!(
-            "not {verb}, another copy of the app or docpack is using the index; wait for it to \
-             finish, then try again"
-        ),
+        SkipReason::IndexBusy => format!("not {verb}, {INDEX_BUSY}"),
         SkipReason::Failed(_) => format!(
             "not {verb}, it could not be read or saved; check that it opens in Finder, \
              then try again"
@@ -385,8 +403,8 @@ fn keep_text(reason: &UndoKeep) -> String {
             format!("its disk is not connected; connect it, then press ⌘Z again; {SKIP_BY_RESTART}")
         }
         UndoKeep::DiskChanged => format!(
-            "its disk was disconnected since, so the app can't be sure it is still the same \
-             file; undo this one yourself in Finder, then press ⌘Z again; {SKIP_BY_RESTART}"
+            "macOS counts its disk as another one since it was reconnected or the Mac restarted, \
+             so the app can't be sure it is still the same file; undo this one yourself in Finder, then press ⌘Z again; {SKIP_BY_RESTART}"
         ),
         UndoKeep::IndexBusy => "another copy of the app or docpack is using the index; wait for \
              it to finish, then press ⌘Z again"
@@ -647,6 +665,30 @@ mod tests {
     }
 
     #[test]
+    fn a_busy_index_is_told_in_plain_words() {
+        let (_dir, root, db) = setup();
+        let roots = std::slice::from_ref(&root);
+        let copy = FileAction::Copy {
+            files: vec![root.join("passport.pdf")],
+            target: root.join("visa"),
+        };
+        let other_app = rusqlite::Connection::open(&db).unwrap();
+        other_app.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let (copied, dropped) = std::thread::scope(|scope| {
+            let copied = scope.spawn(|| run_action(&db, roots, &copy).unwrap_err());
+            let dropped = FileAction::CopyDropped {
+                files: vec![root.join("passport.pdf")],
+                target: root.join("visa"),
+            };
+            let dropped = run_action(&db, roots, &dropped).unwrap();
+            (copied.join().unwrap(), dropped)
+        });
+        assert_eq!(error_text(&copied), INDEX_BUSY);
+        assert_eq!(dropped.message, format!("Not copied: {INDEX_BUSY}"));
+        assert_eq!(error_text(&anyhow::anyhow!("other")), "other");
+    }
+
+    #[test]
     fn a_kept_last_copy_is_named_with_what_to_do() {
         let mut kept = KeptCopy {
             original: "/docs/letter.pdf".into(),
@@ -661,6 +703,7 @@ mod tests {
             "{whole}"
         );
         assert!(whole.contains("delete the cut-off 01-letter.pdf next to it, then rename"));
+        assert!(whole.ends_with("if you don't need it, delete both"));
         kept.cut_off = None;
         // It may be cut off too, so it is not called whole.
         let unsure = kept_copy_text(&kept);

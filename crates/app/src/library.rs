@@ -19,7 +19,7 @@ use crate::indexer::{
 };
 use crate::rows::{ListGeneration, Row};
 use crate::settings::{self, Settings};
-use crate::user_actions::{FileAction, clean_up, run_action, undo};
+use crate::user_actions::{FileAction, clean_up, error_text, run_action, undo};
 
 /// Why a chat message can't start: something to wait for or do first, or a real fault.
 #[derive(Debug, Clone, PartialEq)]
@@ -271,7 +271,7 @@ impl Library {
                         }
                         library.show_result(outcome.message, is_drop);
                     }
-                    Err(err) => library.replace_status(format!("{err:#}")),
+                    Err(err) => library.replace_status(error_text(&err)),
                 }
                 // The index already has the new paths; show them.
                 library.load_rows(cx);
@@ -309,7 +309,7 @@ impl Library {
                     }
                     Err(err) => {
                         library.actions.push(step);
-                        format!("Undo failed: {err:#}")
+                        format!("Undo failed: {}", error_text(&err))
                     }
                 };
                 library.replace_status(message);
