@@ -331,8 +331,8 @@ fn set_type(db: &IndexDb, file: &Path, doc_type: DocType) -> anyhow::Result<Acti
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UndoOutcome {
     pub message: String,
-    /// The files it put back or removed, at the path they had until then.
-    pub undone: Vec<PathBuf>,
+    /// The files it moved back.
+    pub moved: Vec<Moved>,
     /// A file was kept only because the OS refused or its original can't be read right now,
     /// so ⌘Z may try again.
     pub retry_possible: bool,
@@ -342,9 +342,16 @@ pub struct UndoOutcome {
 pub fn undo(db_path: &Path, roots: &[PathBuf], operation_id: i64) -> anyhow::Result<UndoOutcome> {
     let db = IndexDb::open(db_path)?;
     let report = undo_action(&db, roots, operation_id)?;
+    let moved = match report.kind {
+        ActionKind::Move | ActionKind::Rename => {
+            let undone = report.undone.iter().cloned();
+            undone.map(|file| (file.to, file.from)).collect()
+        }
+        ActionKind::Copy | ActionKind::Fill => Vec::new(),
+    };
     Ok(UndoOutcome {
         message: undo_message(&report),
-        undone: report.undone.clone(),
+        moved,
         retry_possible: report.kept.iter().any(|kept| {
             matches!(
                 kept.reason,

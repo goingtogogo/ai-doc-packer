@@ -279,6 +279,13 @@ impl TestWindow {
             .update(|_, cx| self.workspace.read(cx).library.read(cx).is_acting())
     }
 
+    fn status(&mut self) -> String {
+        self.cx.update(|_, cx| {
+            let library = self.workspace.read(cx).library.read(cx);
+            library.status().to_string()
+        })
+    }
+
     /// The user's own rename in the list.
     fn rename(&mut self, name: &str, new_name: &str) {
         self.act(FileAction::Rename {
@@ -823,6 +830,22 @@ fn an_undo_that_leaves_an_edited_file_alone_stays_on_it(cx: &mut TestAppContext)
     window.press("cmd-z");
     window.wait_for("the undo", |window| !window.is_acting());
     window.cx.run_until_parked();
-    assert!(window.path_of("z.pdf").exists());
+    assert!(window.status().contains("z.pdf: kept, it was edited after"));
     window.check_file("z.pdf");
+}
+
+/// The first undo is refused, so the second takes the file back over both renames.
+#[gpui_kit::test]
+fn an_undo_after_a_refused_one_is_followed_too(cx: &mut TestAppContext) {
+    let mut window = TestWindow::open(cx, WIDE);
+    window.on_screen();
+    window.rename("a.pdf", "x.pdf");
+    window.rename("x.pdf", "y.pdf");
+    fs::write(window.path_of("x.pdf"), blank_pdf(1, A4)).unwrap();
+    for name in ["y.pdf", "a.pdf"] {
+        window.press("cmd-z");
+        window.wait_for("the undo", |window| !window.is_acting());
+        window.cx.run_until_parked();
+        window.check_file(name);
+    }
 }

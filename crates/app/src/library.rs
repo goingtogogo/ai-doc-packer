@@ -19,7 +19,7 @@ use crate::indexer::{
 };
 use crate::rows::{ListGeneration, Row};
 use crate::settings::{self, Settings};
-use crate::user_actions::{FileAction, Moved, clean_up, error_text, run_action, undo};
+use crate::user_actions::{FileAction, Moved, clean_up, error_text, new_path, run_action, undo};
 
 /// Why a chat message can't start: something to wait for or do first, or a real fault.
 #[derive(Debug, Clone, PartialEq)]
@@ -276,7 +276,6 @@ impl Library {
                             library.actions.push(UndoStep {
                                 operation_id,
                                 paths: outcome.paths,
-                                moved: outcome.moved.clone(),
                             });
                         }
                         library.moved.extend(outcome.moved);
@@ -315,12 +314,7 @@ impl Library {
                 library.acting = false;
                 let message = match result {
                     Ok(outcome) => {
-                        let back = step
-                            .moved
-                            .iter()
-                            .map(|(from, to)| (to.clone(), from.clone()));
-                        let back = back.filter(|(from, _)| outcome.undone.contains(from));
-                        library.moved.extend(back);
+                        library.moved.extend(outcome.moved);
                         // Like Apply: a file the OS refused can be tried again with ⌘Z.
                         if outcome.retry_possible {
                             library.actions.push(step);
@@ -338,6 +332,11 @@ impl Library {
             });
         });
         cx.notify();
+    }
+
+    /// Where a file from the list is, also right after a move, before the list shows it.
+    pub fn path_now(&self, path: PathBuf) -> PathBuf {
+        new_path(path, &self.moved)
     }
 
     pub fn db_path(&self) -> Option<PathBuf> {
@@ -769,7 +768,6 @@ impl Library {
 struct UndoStep {
     operation_id: i64,
     paths: Vec<PathBuf>,
-    moved: Vec<Moved>,
 }
 
 /// Drops the steps that touch a path outside `folders`.
@@ -950,7 +948,6 @@ mod tests {
         let step = |id: i64, paths: &[&str]| UndoStep {
             operation_id: id,
             paths: paths.iter().map(PathBuf::from).collect(),
-            moved: Vec::new(),
         };
         let mut steps = vec![
             step(1, &["/old/a.pdf", "/docs/a.pdf"]),

@@ -8,6 +8,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use async_channel::Receiver;
+use doc_packer_core::index::file_name;
 use doc_packer_core::preview::{Area, BoxId, PageSize, PreviewError, Value};
 use gpui_kit::{RenderImage, SharedString};
 
@@ -307,6 +308,7 @@ impl State {
             return;
         }
         shown.details.path = to.to_path_buf();
+        shown.details.name = file_name(to).into();
         if let Some(old) = shown.file.take() {
             let new = old.moved_to(to);
             self.cache.file_moved(&old, &new);
@@ -1563,6 +1565,7 @@ mod tests {
         std::fs::rename(&old, &new).unwrap();
         state.file_moved(&new);
         assert_eq!(state.path(), Some(new.as_path()));
+        assert_eq!(state.shown().unwrap().details.name, "z.pdf");
         assert!(is_ready(&mut state));
         assert!(!state.look_again(), "the file itself did not change");
         state.look_at(Look {

@@ -62,13 +62,6 @@ impl TestWindow {
         self.type_text(name);
     }
 
-    fn status(&mut self) -> String {
-        self.cx.update(|_, cx| {
-            let library = self.workspace.read(cx).library.read(cx);
-            library.status().to_string()
-        })
-    }
-
     fn answer(&mut self, answer: &str) {
         let (question, _) = self.cx.pending_prompt().expect("a question");
         assert_eq!(question, QUESTION);
@@ -799,4 +792,20 @@ fn an_unsaved_form_can_be_read_and_searched_after_its_file_is_gone(cx: &mut Test
     window.paste("tax");
     window.wait_for_count(Some(Count::NoMatches));
     assert_eq!(window.boxes()[0], "Jordan");
+}
+
+/// Each run does the save and the rename in another order.
+#[gpui_kit::test(iterations = 12)]
+fn a_rename_during_a_save_gives_the_copy_the_new_name(cx: &mut TestAppContext) {
+    let mut window = TestWindow::with_form(cx, WIDE);
+    window.click_middle(TICK);
+    window.start_saving();
+    window.rename("a.pdf", "z.pdf");
+    window.wait_for("the save", |window| !window.is_acting());
+    if window.is_unsaved() {
+        // The app was busy with the rename.
+        window.save();
+    }
+    let files = ["b.pdf", "visa", "z (filled).pdf", "z.pdf"];
+    assert_eq!(window.files(), files);
 }

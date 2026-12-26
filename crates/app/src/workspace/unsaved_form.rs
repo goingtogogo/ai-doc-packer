@@ -292,6 +292,10 @@ impl Workspace {
                 }
                 Some(filled) if made.refused.is_empty() => {
                     let pdf = filled.pdf.clone();
+                    // The user may have renamed or moved it meanwhile.
+                    let shown = workspace.preview.read(cx).path();
+                    let original = shown.map_or(original, |path| path.to_path_buf());
+                    let original = workspace.library.read(cx).path_now(original);
                     let action = FileAction::SaveFilled { original, pdf };
                     workspace
                         .library
