@@ -290,9 +290,8 @@ mod tests {
         let locked = fixture("protected-pdf/locked.pdf");
         let whole = fs::read(fixture("corpus/v1/jordan/IMG_0412.HEIC")).unwrap();
         let cut_short = write(&dir, "cut.heic", &whole[..whole.len() / 2]);
-        for path in [link, locked, cut_short] {
-            assert_eq!(read(&path).err(), Some(PrintError::CantPrint), "{path:?}");
-        }
+        let errors = [link, locked, cut_short].map(|path| read(&path).err());
+        assert_eq!(errors, [Some(PrintError::CantPrint); 3]);
     }
 
     #[test]
