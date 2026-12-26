@@ -295,3 +295,16 @@ fn a_disk_without_a_safe_rename_gets_a_suffix_and_undo_removes_only_ours() {
     assert_eq!(names(&s.path("visa")), ["pack.pdf"]);
     assert_eq!(fs::read(&theirs).unwrap(), b"their own pack");
 }
+
+#[test]
+fn a_pack_pdf_dragged_in_from_finder_is_copied_but_never_indexed() {
+    let mut s = Setup::new();
+    let (_, file) = save(&s.db, "Pack", &s.outside, PDF, &originals(&s)).unwrap();
+    let visa = s.path("visa");
+    let report = copy_dropped_files(&s.db, &s.roots(), &[file.path], &visa).unwrap();
+    assert_eq!(report.done.len(), 1);
+    assert_eq!(names(&visa), ["pack.pdf"]);
+    let root = s.root.clone();
+    s.db.reindex(&[&root]).unwrap();
+    assert_eq!(s.indexed_paths(), [s.path("passport.pdf")]);
+}
