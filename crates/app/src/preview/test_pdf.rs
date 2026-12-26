@@ -28,6 +28,13 @@ pub fn mixed_pdf() -> String {
     pdf(&pages.map(String::from), "0 g 120 120 250 150 re f")
 }
 
+/// Two pages; macOS raises an exception when it draws the note on the second one.
+pub fn damaged_note_pdf() -> String {
+    let note = "/Annots [<< /Type /Annot /Subtype /Ink /Rect [0 0 50 50] /InkList 7 >>]";
+    let page = "/MediaBox [0 0 595 842]";
+    pdf(&[page.to_string(), format!("{page} {note}")], "")
+}
+
 /// `pages` holds each page's own entries; `drawing` is on all of them.
 fn pdf(pages: &[String], drawing: &str) -> String {
     let kids: String = (0..pages.len())

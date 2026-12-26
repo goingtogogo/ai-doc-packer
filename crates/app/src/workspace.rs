@@ -337,10 +337,11 @@ impl Workspace {
     /// ⤢: the document fills the window, or goes back to its column.
     fn toggle_expanded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.leave_expanded(window, cx) {
-            self.preview
-                .update(cx, |preview, cx| preview.set_expanded(true, cx));
-            // The chat may have had the keyboard, and it is hidden now.
-            self.file_list.update(cx, |list, cx| list.focus(window, cx));
+            // The list and the chat are hidden now, so the keys are for the document.
+            self.preview.update(cx, |preview, cx| {
+                preview.set_expanded(true, cx);
+                preview.focus(window, cx);
+            });
             cx.notify();
         }
     }

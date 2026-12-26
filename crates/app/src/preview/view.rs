@@ -31,6 +31,7 @@ impl Render for Preview {
         // Scrolling only draws the view again, so this is where new pages are noticed.
         self.scale = window.scale_factor();
         self.draw_what_is_on_screen(cx);
+        self.take_keyboard_from_closed_search(window, cx);
 
         let shown = self.state.shown();
         let content = shown.map(|shown| &shown.content);

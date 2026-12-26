@@ -1,6 +1,7 @@
 //! Drawing with macOS's own PDFKit and ImageIO.
 
 use std::f64::consts::FRAC_PI_2;
+use std::panic::AssertUnwindSafe;
 use std::path::Path;
 
 use objc2::AnyThread as _;
@@ -35,19 +36,20 @@ enum Kind {
 impl PreviewFile {
     pub fn open(path: &Path) -> Result<PreviewFile, PreviewError> {
         check_readable(path)?;
-        // Our threads have no pool of their own, so without one PDFKit's temporaries leak.
-        autoreleasepool(|_| match FileKind::of(path) {
+        let opened = guarded(|| match FileKind::of(path) {
             Some(FileKind::Pdf) => open_pdf(path),
             Some(FileKind::Png | FileKind::Jpeg | FileKind::Heic) => open_image(path),
             None => Err(PreviewError::CantShow),
-        })
-        .map(PreviewFile)
+        });
+        opened
+            .unwrap_or(Err(PreviewError::CantShow))
+            .map(PreviewFile)
     }
 
     /// Every page's size, first page first; never one fewer than the file has. An image is
     /// one page.
     pub fn page_sizes(&self) -> Vec<PageSize> {
-        autoreleasepool(|_| match &self.0 {
+        let sizes = guarded(|| match &self.0 {
             // SAFETY: plain PDFKit reads on the thread that owns the document.
             Kind::Pdf(doc) => (0..unsafe { doc.pageCount() })
                 .map(|page| {
@@ -58,17 +60,32 @@ impl PreviewFile {
                 })
                 .collect(),
             Kind::Image(_, size) => vec![*size],
-        })
+        });
+        sizes.unwrap_or_default()
     }
 
     /// Draws `page` (from 0) on white, turned clockwise by `turns` quarters and then
     /// `width_px` wide. An image is never drawn larger than it is.
     pub fn draw(&self, page: usize, width_px: u32, turns: u8) -> Result<Pixels, PreviewError> {
-        autoreleasepool(|_| match &self.0 {
+        let drawn = guarded(|| match &self.0 {
             Kind::Pdf(doc) => draw_pdf_page(doc, page, width_px, turns),
             Kind::Image(source, size) if page == 0 => draw_image(source, *size, width_px, turns),
             Kind::Image(..) => Err(PreviewError::CantShow),
-        })
+        });
+        drawn.unwrap_or(Err(PreviewError::CantShow))
+    }
+
+    /// False if a page with notes can't be drawn. macOS prints on a thread of its own, where
+    /// nothing catches PDFKit's exception and the app would close.
+    pub fn can_draw_notes(&self) -> bool {
+        let Some(doc) = self.pdf() else { return true };
+        let has_notes = |page: &usize| {
+            // SAFETY: a plain read.
+            let notes = guarded(|| Some(unsafe { pdf_page(doc, *page)?.annotations() }.count()));
+            notes.flatten() != Some(0)
+        };
+        let mut pages = (0..self.page_sizes().len()).filter(has_notes);
+        pages.all(|page| self.draw(page, 50, 0).is_ok())
     }
 
     pub(super) fn pdf(&self) -> Option<&PDFDocument> {
@@ -77,6 +94,13 @@ impl PreviewFile {
             Kind::Image(..) => None,
         }
     }
+}
+
+/// Runs PDFKit code; `None` if it raised an Objective-C exception, as it does for some damaged
+/// notes. Rust can't catch those by itself, so the whole app would close.
+pub fn guarded<T>(run: impl FnOnce() -> T) -> Option<T> {
+    // Our threads have no pool of their own, so without one PDFKit's temporaries leak.
+    autoreleasepool(|_| objc2::exception::catch(AssertUnwindSafe(run)).ok())
 }
 
 fn open_pdf(path: &Path) -> Result<Kind, PreviewError> {

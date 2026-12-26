@@ -168,26 +168,34 @@ fn work(job: &Job, open: &mut Option<OpenFile>) -> Done {
                 .and_then(|opened| opened.draw(key.page, key.width_px, key.turns))
                 .and_then(|pixels| into_image(pixels).ok_or(PreviewError::CantShow)),
         },
-        // A file that can't be read has no text; the page itself says what is wrong.
-        Job::Select { file, page, reach } => Done::Selected {
-            file: file.clone(),
-            page: *page,
-            reach: *reach,
-            text: opened.ok().and_then(|opened| match *reach {
-                Reach::Word(spot) => opened.word_at(*page, spot),
-                Reach::Between(from, to) => opened.text_between(*page, from, to),
-            }),
+        Job::Select { file, page, reach } => match opened {
+            Ok(opened) => Done::Selected {
+                file: file.clone(),
+                page: *page,
+                reach: *reach,
+                text: match *reach {
+                    Reach::Word(spot) => opened.word_at(*page, spot),
+                    Reach::Between(from, to) => opened.text_between(*page, from, to),
+                },
+            },
+            Err(err) => unreadable(file, err),
         },
-        Job::Links { file, page } => Done::Links {
-            file: file.clone(),
-            page: *page,
-            links: opened.map_or_else(|_| Vec::new(), |opened| opened.links(*page)),
+        Job::Links { file, page } => match opened {
+            Ok(opened) => Done::Links {
+                file: file.clone(),
+                page: *page,
+                links: opened.links(*page),
+            },
+            Err(err) => unreadable(file, err),
         },
-        Job::Find { file, page, words } => Done::Found {
-            file: file.clone(),
-            page: *page,
-            words: words.clone(),
-            matches: opened.map_or_else(|_| Vec::new(), |opened| opened.find(*page, words)),
+        Job::Find { file, page, words } => match opened {
+            Ok(opened) => Done::Found {
+                file: file.clone(),
+                page: *page,
+                words: words.clone(),
+                matches: opened.find(*page, words),
+            },
+            Err(err) => unreadable(file, err),
         },
     };
     // Looked up last, so an edit at any moment before this is noticed.
@@ -196,6 +204,14 @@ fn work(job: &Job, open: &mut Option<OpenFile>) -> Done {
         return Done::Changed(file.clone());
     }
     done
+}
+
+/// The file could be opened before and can't be now. "No matches" would be wrong then.
+fn unreadable(file: &Arc<FileVersion>, err: PreviewError) -> Done {
+    Done::Opened {
+        file: file.clone(),
+        sizes: Err(err),
+    }
 }
 
 /// `RgbaImage` is only the container: GPUI reads the bytes as blue, green, red, alpha.

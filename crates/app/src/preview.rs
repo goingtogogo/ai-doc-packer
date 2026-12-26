@@ -204,6 +204,10 @@ impl Preview {
         (selected, texts.count(pages))
     }
 
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        self.focus.focus(window, cx);
+    }
+
     /// The keyboard is on the pages or on one of the buttons.
     pub fn has_keyboard(&self, window: &Window, cx: &App) -> bool {
         self.focus.contains_focused(window, cx)

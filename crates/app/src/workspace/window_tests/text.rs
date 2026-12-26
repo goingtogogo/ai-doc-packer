@@ -1,6 +1,6 @@
 //! Selecting, searching and links in the preview, with the real keys and mouse.
 
-use gpui_kit::{MouseButton, MouseDownEvent, MouseUpEvent};
+use gpui_kit::{MouseButton, MouseDownEvent, MouseUpEvent, ScaledPixels};
 
 use super::*;
 use crate::preview::test_pdf::text_pdf;
@@ -23,10 +23,45 @@ impl TestWindow {
 
     /// The left edge of a letter of the first page's line, in the window.
     fn letter(&mut self, number: usize) -> Point<Pixels> {
+        self.place(LINE_LEFT + number as f32 * LETTER, LINE_MIDDLE)
+    }
+
+    /// Where a place on the first page is in the window: `x` and `y` are in points from the
+    /// top left of the upright page.
+    fn place(&mut self, x: f32, y: f32) -> Point<Pixels> {
+        let turned = self.on_screen().turns == 1;
         let page = self.bounds("page-0");
-        let points = f32::from(page.size.width) / A4.0 as f32;
-        let x = LINE_LEFT + number as f32 * LETTER;
-        page.origin + point(px(x * points), px(LINE_MIDDLE * points))
+        let (width, height) = (A4.0 as f32, A4.1 as f32);
+        let (x, y, width) = if turned {
+            (height - y, x, height)
+        } else {
+            (x, y, width)
+        };
+        let points = f32::from(page.size.width) / width;
+        page.origin + point(px(x * points), px(y * points))
+    }
+
+    /// How many marks are painted over the letters between these two.
+    fn marks(&mut self, from: usize, to: usize) -> usize {
+        let (from, to) = (self.letter(from), self.letter(to));
+        let (length, middle) = ((to - from).magnitude() as f32, from + (to - from) * 0.5);
+        self.cx.update(|window, cx| {
+            window.render_frame(cx);
+            let scale = window.scale_factor();
+            let quads = window.painted_quads().into_iter().map(|quad| quad.bounds);
+            let over_the_letters = |quad: &Bounds<ScaledPixels>| {
+                let [left, top, width, height] = [
+                    quad.origin.x,
+                    quad.origin.y,
+                    quad.size.width,
+                    quad.size.height,
+                ]
+                .map(|side| side.as_f32() / scale);
+                let quad = Bounds::new(point(px(left), px(top)), size(px(width), px(height)));
+                quad.contains(&middle) && (width.max(height) - length).abs() < 3.0
+            };
+            quads.filter(over_the_letters).count()
+        })
     }
 
     fn drag(&mut self, from: Point<Pixels>, to: Point<Pixels>) {
@@ -137,6 +172,7 @@ fn a_drag_selects_text_and_cmd_c_copies_it(cx: &mut TestAppContext) {
         window.wait_for_selection("tax");
         window.press("cmd-c");
         assert_eq!(window.copied().as_deref(), Some("tax"));
+        assert_eq!(window.marks(4, 7), 1);
 
         // A click clears it, and then there is nothing to copy.
         window
@@ -144,9 +180,22 @@ fn a_drag_selects_text_and_cmd_c_copies_it(cx: &mut TestAppContext) {
             .write_to_clipboard(gpui_kit::ClipboardItem::new_string("before".into()));
         window.cx.simulate_click(to, Modifiers::default());
         assert_eq!(window.texts().0, None);
+        assert_eq!(window.marks(4, 7), 0);
         window.press("cmd-c");
         assert_eq!(window.copied().as_deref(), Some("before"));
     }
+}
+
+#[gpui_kit::test]
+fn cmd_c_copies_the_selected_text_after_expanding(cx: &mut TestAppContext) {
+    let mut window = TestWindow::with_text(cx, WIDE);
+    let (from, to) = (window.letter(4), window.letter(7));
+    window.drag(from, to);
+    window.wait_for_selection("tax");
+    window.click("expand-preview");
+    assert!(window.is_expanded());
+    window.press("cmd-c");
+    assert_eq!(window.copied().as_deref(), Some("tax"));
 }
 
 #[gpui_kit::test]
@@ -161,16 +210,13 @@ fn a_selection_stays_on_its_page_and_follows_a_turn_and_zoom(cx: &mut TestAppCon
     window.press("cmd-=");
     window.press("cmd-0");
     assert_eq!(window.texts().0.as_deref(), Some("tax form"));
+    assert_eq!(window.marks(4, 12), 1);
     // On the turned page the line goes down, near the right edge.
-    let page = window.bounds("page-0");
-    let points = f32::from(page.size.width) / A4.1 as f32;
-    let at = |number: f32| {
-        let down = LINE_LEFT + number * LETTER;
-        let across = A4.1 as f32 - LINE_MIDDLE;
-        page.origin + point(px(across * points), px(down * points))
-    };
-    window.drag(at(0.0), at(3.0));
+    let (from, to) = (window.letter(0), window.letter(3));
+    assert!(from.x == to.x && from.y < to.y);
+    window.drag(from, to);
     window.wait_for_selection("one");
+    assert_eq!(window.marks(0, 3), 1);
 }
 
 #[gpui_kit::test]
@@ -179,6 +225,68 @@ fn a_double_click_selects_the_word(cx: &mut TestAppContext) {
     let at = window.letter(9) + point(px(2.0), px(0.0));
     window.double_click(at);
     window.wait_for_selection("form");
+}
+
+#[gpui_kit::test]
+fn a_double_click_selects_the_word_when_the_hand_moves(cx: &mut TestAppContext) {
+    let mut window = TestWindow::with_text(cx, WIDE);
+    let position = window.letter(9) + point(px(2.0), px(0.0));
+    window.cx.simulate_event(MouseDownEvent {
+        button: MouseButton::Left,
+        position,
+        click_count: 2,
+        ..MouseDownEvent::default()
+    });
+    for step in 1..5 {
+        let to = position + point(px(step as f32), px(0.0));
+        window
+            .cx
+            .simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
+    }
+    window.wait_for_selection("form");
+    window.rest();
+    assert_eq!(window.texts().0.as_deref(), Some("form"));
+}
+
+/// Zoomed in, the match is off the screen until the search goes to it.
+#[gpui_kit::test]
+fn a_match_is_marked_and_comes_into_view_on_a_turned_page(cx: &mut TestAppContext) {
+    let mut window = TestWindow::with_text(cx, WIDE);
+    window.press("cmd-r");
+    for _ in 0..6 {
+        window.press("cmd-=");
+    }
+    window.press("end");
+    assert!(window.on_screen().page > 1);
+    window.press("cmd-f");
+    window.type_text("one tax");
+    window.wait_for_count(Some(Count::Matches(1, 1)));
+    // The mark and the line around it, as it is the one Enter is on.
+    assert!(window.marks(0, 7) > 1);
+}
+
+#[gpui_kit::test]
+fn a_search_starts_at_the_page_in_view(cx: &mut TestAppContext) {
+    let mut window = TestWindow::with_text(cx, WIDE);
+    while window.on_screen().page < 2 {
+        window.press("pagedown");
+    }
+    assert!(window.on_screen().page < 4);
+    window.press("cmd-f");
+    window.type_text("tax");
+    window.wait_for_count(Some(Count::Matches(2, 2)));
+    assert_eq!(window.on_screen().page, 3);
+}
+
+/// It applies the chat's plan.
+#[gpui_kit::test]
+fn cmd_enter_does_not_go_to_the_next_match(cx: &mut TestAppContext) {
+    let mut window = TestWindow::with_text(cx, WIDE);
+    window.press("cmd-f");
+    window.type_text("tax");
+    window.wait_for_count(Some(Count::Matches(1, 2)));
+    window.press("cmd-enter");
+    assert_eq!(window.texts().1, Some(Count::Matches(1, 2)));
 }
 
 #[gpui_kit::test]
@@ -271,7 +379,9 @@ fn the_next_file_has_no_selection_and_no_search(cx: &mut TestAppContext) {
     window.type_text("tax");
     window.wait_for_count(Some(Count::Matches(1, 2)));
 
-    window.click_page();
+    // Not a click on the page, as that clears the selection too.
+    window.focus_list();
+    assert_eq!(window.texts().0.as_deref(), Some("tax"));
     window.go_to("b.pdf", "down");
     assert_eq!(window.texts(), (None, None));
     window.on_screen();
@@ -288,7 +398,8 @@ fn when_the_file_breaks_the_search_box_closes(cx: &mut TestAppContext) {
     window.press("cmd-=");
     window.wait_until(|shown| shown.failed);
     assert_eq!(window.texts().1, None);
-    assert!(window.list_has_keyboard());
+    // As when Esc closes the box.
+    assert!(window.preview_has_keyboard() && !window.list_has_keyboard());
     // There is nothing to search.
     window.press("cmd-f");
     assert_eq!(window.texts().1, None);
@@ -340,29 +451,39 @@ fn a_link_inside_the_file_goes_to_its_page(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_link_lies_over_its_place_on_the_page(cx: &mut TestAppContext) {
+    let mut window = TestWindow::with_text(cx, WIDE);
+    window.click_link("link-0");
+    window.cx.simulate_prompt_answer("Cancel");
+    for turned in [false, true] {
+        if turned {
+            window.press("cmd-r");
+        }
+        // It is 100 by 50 points, 50 from the left and 292 from the top.
+        let (from, to) = (window.place(50.0, 292.0), window.place(150.0, 342.0));
+        let expected = Bounds::from_corners(from.min(&to), from.max(&to));
+        let link = window.bounds("link-0");
+        for (is, should) in [
+            (link.left(), expected.left()),
+            (link.top(), expected.top()),
+            (link.right(), expected.right()),
+            (link.bottom(), expected.bottom()),
+        ] {
+            assert!(
+                (is - should).abs() < px(2.0),
+                "{link:?} is not {expected:?}"
+            );
+        }
+    }
+}
+
+#[gpui_kit::test]
 fn a_drag_that_starts_on_a_link_does_not_open_it(cx: &mut TestAppContext) {
     let mut window = TestWindow::with_text(cx, WIDE);
     window.click_link("link-0");
     window.cx.simulate_prompt_answer("Cancel");
     window.cx.run_until_parked();
-    let (link, page) = (window.bounds("link-0"), window.bounds("page-0"));
-    // It lies over its 100 by 50 points of the page, 50 from the left and 292 from the top.
-    let points = (f32::from(page.size.width) - 2.0) / A4.0 as f32;
-    let expected = Bounds::new(
-        page.origin + point(px(1.0 + 50.0 * points), px(1.0 + 292.0 * points)),
-        size(px(100.0 * points), px(50.0 * points)),
-    );
-    for (is, should) in [
-        (link.left(), expected.left()),
-        (link.top(), expected.top()),
-        (link.size.width, expected.size.width),
-        (link.size.height, expected.size.height),
-    ] {
-        assert!(
-            (is - should).abs() < px(1.5),
-            "{link:?} is not {expected:?}"
-        );
-    }
+    let link = window.bounds("link-0");
     window.drag(link.origin + point(px(3.0), px(3.0)), link.center());
     assert!(!window.cx.has_pending_prompt());
 }

@@ -2,17 +2,23 @@
 //! none, and that is no error.
 
 use objc2::msg_send;
-use objc2::rc::{Retained, autoreleasepool};
+use objc2::rc::Retained;
 use objc2_core_foundation::{CGPoint, CGRect};
-use objc2_foundation::{NSRange, NSURL};
+use objc2_foundation::{NSRange, NSString, NSURL};
 use objc2_pdf_kit::{
-    PDFAction, PDFActionGoTo, PDFActionURL, PDFAnnotation, PDFDestination, PDFDisplayBox,
-    PDFDocument, PDFPage, PDFSelection,
+    PDFAction, PDFActionGoTo, PDFActionURL, PDFAnnotation, PDFAnnotationKeySubtype, PDFDestination,
+    PDFDisplayBox, PDFDocument, PDFPage, PDFSelection,
 };
 use regex::Regex;
 
-use super::macos::{PreviewFile, pdf_page};
-use super::{Area, Link, LinkTarget, PageText, Spot};
+use super::macos::{PreviewFile, guarded, pdf_page};
+use super::{Area, Link, LinkTarget, MAX_MATCHES, PageText, Spot};
+
+/// More links on one page would make every frame slow.
+pub(super) const MAX_LINKS: usize = 300;
+
+/// The question about a longer address would not fit on the screen.
+pub(super) const MAX_ADDRESS: usize = 1_000;
 
 impl PreviewFile {
     /// The text from one spot on `page` (from 0) to another, or `None` if there is none.
@@ -35,14 +41,14 @@ impl PreviewFile {
     }
 
     /// Where `words` are on `page`: for each match, one area per line. Capital letters don't
-    /// matter, and a line break counts as a space.
+    /// matter, and a line break counts as a space. Stops at [`MAX_MATCHES`].
     pub fn find(&self, page: usize, words: &str) -> Vec<Vec<Area>> {
         let Some(pattern) = pattern(words) else {
             return Vec::new();
         };
         let matches = self.on_page(page, |page, frame| {
             // SAFETY: as above.
-            let text = unsafe { page.string() }.map(|text| text.to_string());
+            let text = unsafe { page.string() }.map(|text| to_text(&text));
             let ranges = utf16_ranges(&text.unwrap_or_default(), &pattern);
             let areas = |range| {
                 // SAFETY: as above; the range is inside the page's own text.
@@ -54,41 +60,42 @@ impl PreviewFile {
         matches.unwrap_or_default()
     }
 
-    /// The links on `page` that the preview may follow. Any other kind (a file, an app, a
-    /// script) is left out, so it does nothing.
+    /// The first links on `page` that the preview may follow. Any other kind (a file, an app, a
+    /// script) is left out, so it does nothing. So is one with a very long address.
     pub fn links(&self, page: usize) -> Vec<Link> {
         let links = self.on_page(page, |page, frame| {
             // SAFETY: as above.
             let annotations = unsafe { page.annotations() };
             let link = |annotation: Retained<PDFAnnotation>| {
-                // SAFETY: as above.
-                let (kind, action, bounds) = unsafe {
-                    (
-                        annotation.r#type()?,
-                        annotation.action()?,
-                        annotation.bounds(),
-                    )
-                };
-                if kind.to_string() != "Link" {
+                // SAFETY: as above. Not asked with `type()`, which raises an exception if the
+                // kind is damaged.
+                let kind = unsafe { annotation.valueForAnnotationKey(PDFAnnotationKeySubtype) }?;
+                if to_text(kind.downcast_ref::<NSString>()?) != "/Link" {
                     return None;
                 }
+                // SAFETY: as above.
+                let (action, bounds) = unsafe { (annotation.action()?, annotation.bounds()) };
                 Some(Link {
                     area: frame.to_area(bounds),
                     target: target(&action, page)?,
                 })
             };
-            annotations.iter().filter_map(link).collect()
+            // One by one, so a damaged link doesn't take the others with it.
+            let links = annotations
+                .iter()
+                .filter_map(|note| guarded(|| link(note))?);
+            links.take(MAX_LINKS).collect()
         });
         links.unwrap_or_default()
     }
 
     /// Runs `read` on a page of a PDF; `None` for an image or a page that isn't there.
     fn on_page<T>(&self, page: usize, read: impl FnOnce(&PDFPage, &Frame) -> T) -> Option<T> {
-        autoreleasepool(|_| {
+        guarded(|| {
             let page = pdf_page(self.pdf()?, page)?;
             let frame = Frame::of(&page)?;
             Some(read(&page, &frame))
-        })
+        })?
     }
 }
 
@@ -133,6 +140,13 @@ impl Frame {
     }
 }
 
+/// A PDF can hold half a letter, which `to_string` can't read. Here it becomes a "\u{fffd}" of
+/// the same length, so matches stay in place.
+fn to_text(string: &NSString) -> String {
+    let units = (0..string.length()).map(|ix| string.characterAtIndex(ix));
+    String::from_utf16_lossy(&units.collect::<Vec<u16>>())
+}
+
 fn page_text(
     selection: Option<Retained<PDFSelection>>,
     page: &PDFPage,
@@ -140,7 +154,7 @@ fn page_text(
 ) -> Option<PageText> {
     let selection = selection?;
     // SAFETY: a plain read.
-    let text = unsafe { selection.string() }?.to_string();
+    let text = to_text(&*unsafe { selection.string() }?);
     let areas = line_areas(&selection, page, frame);
     Some(PageText { text, areas })
 }
@@ -168,7 +182,7 @@ pub(super) fn pattern(words: &str) -> Option<Regex> {
 pub(super) fn utf16_ranges(text: &str, pattern: &Regex) -> Vec<NSRange> {
     let mut ranges = Vec::new();
     let (mut bytes, mut units) = (0, 0);
-    for found in pattern.find_iter(text) {
+    for found in pattern.find_iter(text).take(MAX_MATCHES) {
         units += text[bytes..found.start()].encode_utf16().count();
         let length = found.as_str().encode_utf16().count();
         ranges.push(NSRange::new(units, length));
@@ -200,7 +214,8 @@ fn page_number(document: &PDFDocument, page: &PDFPage) -> Option<usize> {
 }
 
 fn web_or_email(url: &NSURL) -> Option<String> {
-    let scheme = url.scheme()?.to_string().to_lowercase();
+    let scheme = to_text(&*url.scheme()?).to_lowercase();
     let allowed = ["http", "https", "mailto"].contains(&scheme.as_str());
-    allowed.then(|| url.absoluteString().map(|address| address.to_string()))?
+    let address = to_text(&*url.absoluteString()?);
+    (allowed && address.chars().count() <= MAX_ADDRESS).then_some(address)
 }

@@ -3,12 +3,12 @@
 
 use gpui_kit::{AppContext as _, Context, PromptLevel, Window};
 use objc2::AnyThread as _;
-use objc2::rc::{Retained, autoreleasepool};
+use objc2::rc::Retained;
 use objc2_app_kit::NSImage;
 use objc2_foundation::{NSData, NSPoint, NSRect, NSSize, NSURL};
 use objc2_pdf_kit::{PDFDisplayBox, PDFDocument, PDFPage};
 
-use doc_packer_core::preview::PreviewFile;
+use doc_packer_core::preview::{PreviewFile, guarded};
 
 use super::Preview;
 use super::cache::FileVersion;
@@ -61,7 +61,10 @@ impl PrintCopy {
         if !is_pdf(&file.path) {
             shown.draw(0, 100, 0).map_err(|_| PrintError::CantPrint)?;
         }
-        let copy = autoreleasepool(|_| {
+        if !shown.can_draw_notes() {
+            return Err(PrintError::CantPrint);
+        }
+        let copy = guarded(|| {
             let url = NSURL::from_file_path(&file.path)?;
             let data = NSData::dataWithContentsOfURL(&url)?;
             if is_pdf(&file.path) {
@@ -71,6 +74,7 @@ impl PrintCopy {
                 photo_page(&data)
             }
         })
+        .flatten()
         .ok_or(PrintError::CantPrint)?;
         // Looked up last, so an edit while it was being read is noticed.
         if FileVersion::look_up(&file.path).as_deref() != Some(file) {
@@ -80,7 +84,7 @@ impl PrintCopy {
         if !unsafe { copy.allowsPrinting() } {
             return Err(PrintError::NotAllowed);
         }
-        autoreleasepool(|_| make_pages_larger(&copy));
+        guarded(|| make_pages_larger(&copy)).ok_or(PrintError::CantPrint)?;
         Ok(PrintCopy(copy))
     }
 
@@ -181,7 +185,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::preview::test_pdf::{A4, blank_pdf, fixture, mixed_pdf};
+    use crate::preview::test_pdf::{A4, blank_pdf, damaged_note_pdf, fixture, mixed_pdf};
 
     fn read(path: &Path) -> Result<PrintCopy, PrintError> {
         PrintCopy::read(&FileVersion::look_up(path).unwrap())
@@ -305,5 +309,13 @@ mod tests {
         let before = FileVersion::look_up(&path).unwrap();
         fs::write(&path, blank_pdf(3, A4)).unwrap();
         assert_eq!(PrintCopy::read(&before).err(), Some(PrintError::CantPrint));
+    }
+
+    /// macOS draws the print on its own thread, where this would close the app.
+    #[test]
+    fn a_pdf_with_a_note_that_cannot_be_drawn_is_refused() {
+        let dir = TempDir::new().unwrap();
+        let path = write(&dir, "a.pdf", damaged_note_pdf());
+        assert_eq!(read(&path).err(), Some(PrintError::CantPrint));
     }
 }

@@ -6,7 +6,7 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use doc_packer_core::preview::{Area, Link, PageText, Spot};
+use doc_packer_core::preview::{Area, Link, MAX_MATCHES, PageText, Spot};
 use gpui_kit::SharedString;
 
 use super::cache::FileVersion;
@@ -19,6 +19,8 @@ type Matches = Rc<[Vec<Area>]>;
 pub struct Texts {
     /// The page and the spot where the user pressed the mouse last.
     start: Option<(usize, Spot)>,
+    /// That press was a double-click, so the word stays selected if the hand moves a little.
+    whole_word: bool,
     /// The selection still to be read.
     asked: Option<(usize, Reach)>,
     selected: Option<(usize, PageText)>,
@@ -40,6 +42,12 @@ struct Search {
     go_there: bool,
 }
 
+impl Search {
+    fn all_matches(&self) -> usize {
+        self.found.values().map(|matches| matches.len()).sum()
+    }
+}
+
 /// What the search box says about its words.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Count {
@@ -48,6 +56,8 @@ pub enum Count {
     NoMatches,
     /// Which match `Enter` is on, from 1, and how many there are so far.
     Matches(usize, usize),
+    /// The same, for a search that stopped at [`MAX_MATCHES`].
+    FirstMatches(usize),
 }
 
 /// What is marked on one page.
@@ -76,6 +86,7 @@ impl Texts {
     /// The mouse went down on `page`. Nothing is selected until it moves.
     pub fn press(&mut self, page: usize, spot: Spot) {
         self.start = Some((page, spot));
+        self.whole_word = false;
         self.asked = None;
         self.selected = None;
     }
@@ -87,13 +98,14 @@ impl Texts {
 
     /// The mouse was dragged to this spot of the page it started on.
     pub fn drag_to(&mut self, to: Spot) {
-        if let Some((page, from)) = self.start {
+        if let Some((page, from)) = self.start.filter(|_| !self.whole_word) {
             self.asked = Some((page, Reach::Between(from, to)));
         }
     }
 
     pub fn select_word(&mut self) {
         if let Some((page, spot)) = self.start {
+            self.whole_word = true;
             self.asked = Some((page, Reach::Word(spot)));
         }
     }
@@ -162,15 +174,24 @@ impl Texts {
     }
 
     /// The matches on one page were found; true if these words are still being looked for.
-    pub fn take_matches(&mut self, page: usize, words: &str, matches: Vec<Vec<Area>>) -> bool {
+    pub fn take_matches(&mut self, page: usize, words: &str, mut matches: Vec<Vec<Area>>) -> bool {
         let Some(search) = self.search.as_mut().filter(|search| search.words == words) else {
             return false;
         };
+        // The page may have been searched before.
+        search.found.remove(&page);
+        matches.truncate(MAX_MATCHES.saturating_sub(search.all_matches()));
         if search.current.is_none() && !matches.is_empty() {
             search.current = Some((page, 0));
         }
         search.found.insert(page, matches.into());
         true
+    }
+
+    /// The search found as many matches as it keeps, so it looks no further.
+    pub fn search_is_full(&self) -> bool {
+        let search = self.search.as_ref();
+        search.is_some_and(|search| search.all_matches() >= MAX_MATCHES)
     }
 
     /// Goes to the next match or the one before, around the ends of the file.
@@ -218,8 +239,12 @@ impl Texts {
         };
         let before = search.found.range(..page);
         let before: usize = before.map(|(_, matches)| matches.len()).sum();
-        let all = search.found.values().map(|matches| matches.len()).sum();
-        Some(Count::Matches(before + ix + 1, all))
+        let number = before + ix + 1;
+        Some(if self.search_is_full() {
+            Count::FirstMatches(number)
+        } else {
+            Count::Matches(number, search.all_matches())
+        })
     }
 
     pub fn marks(&self, page: usize) -> Marks {
@@ -257,7 +282,7 @@ impl Texts {
         let Some(search) = &self.search else {
             return Vec::new();
         };
-        if search.words.is_empty() {
+        if search.words.is_empty() || self.search_is_full() {
             return Vec::new();
         }
         let first = search.first_page.min(pages);
@@ -320,6 +345,36 @@ mod tests {
         }
         let numbers = [3, 1, 2, 3, 2, 1].map(|number| Count::Matches(number, 3));
         assert_eq!(seen, numbers);
+    }
+
+    #[test]
+    fn a_search_stops_at_the_limit_and_says_so() {
+        let file = Arc::new(FileVersion::look_up(std::path::Path::new("/")).unwrap());
+        let mut texts = searching();
+        texts.take_matches(2, "tax", matches(MAX_MATCHES - 1));
+        assert_eq!(texts.search_jobs(&file, 4).len(), 3);
+        texts.take_matches(3, "tax", matches(5));
+        assert_eq!(texts.count(Some(4)), Some(Count::FirstMatches(1)));
+        assert_eq!(texts.marks(3).matches.len(), 1);
+        assert!(texts.search_jobs(&file, 4).is_empty());
+        // A page that was already being searched comes too late.
+        texts.take_matches(0, "tax", matches(5));
+        assert!(texts.marks(0).matches.is_empty());
+    }
+
+    #[test]
+    fn a_word_stays_selected_when_the_hand_moves() {
+        let mut texts = Texts::default();
+        texts.press(0, at(0.5));
+        texts.select_word();
+        texts.drag_to(at(0.6));
+        assert!(texts.take_selection(0, Reach::Word(at(0.5)), text("tax")));
+        texts.drag_to(at(0.7));
+        assert!(texts.asked.is_none());
+        // The next press can drag again.
+        texts.press(0, at(0.5));
+        texts.drag_to(at(0.6));
+        assert!(texts.asked.is_some());
     }
 
     #[test]

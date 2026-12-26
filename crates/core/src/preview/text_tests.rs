@@ -145,6 +145,48 @@ fn matches_are_counted_in_utf16_units() {
     assert_eq!(places, [(3, 1), (6, 1)]);
 }
 
+/// The page's font reads "b" as the first half of an emoji, with no second half.
+#[test]
+fn half_a_letter_does_not_break_search_or_copy() {
+    let dir = TempDir::new().unwrap();
+    let (mut doc, page) = two_lines();
+    let map = "begincmap 1 begincodespacerange <00> <FF> endcodespacerange \
+               1 beginbfrange <20> <61> <0020> endbfrange \
+               1 beginbfchar <62> <D83D> endbfchar \
+               1 beginbfrange <63> <7E> <0063> endbfrange endcmap";
+    let map = doc.add_object(Stream::new(Dictionary::new(), map.into()));
+    let mut font = Dictionary::new();
+    font.set("Type", Object::Name(b"Font".to_vec()));
+    font.set("Subtype", Object::Name(b"Type1".to_vec()));
+    font.set("BaseFont", Object::Name(b"Helvetica".to_vec()));
+    font.set("ToUnicode", Object::Reference(map));
+    let mut fonts = Dictionary::new();
+    fonts.set("F1", Object::Dictionary(font));
+    let mut resources = Dictionary::new();
+    resources.set("Font", Object::Dictionary(fonts));
+    page_dict(&mut doc, page).set("Resources", Object::Dictionary(resources));
+    let file = open(&dir, &mut doc);
+
+    let all = file.text_between(0, TOP_LEFT, BOTTOM_RIGHT).unwrap();
+    assert_eq!(all.text.trim(), "Hello \u{fffd}rave\nnew World");
+    // The match after it is in the right place.
+    let world = file.find(0, "world")[0][0];
+    assert_eq!(file.word_at(0, middle(world)).unwrap().text.trim(), "World");
+}
+
+#[test]
+fn a_search_stops_at_the_limit() {
+    let dir = TempDir::new().unwrap();
+    let (mut doc, page) = two_lines();
+    // Small letters, as the ones past the page's edge don't count.
+    let line = format!("({}) Tj 0 -5 Td ", "l".repeat(MAX_MATCHES / 2));
+    let text = format!("BT /F1 1 Tf 10 700 Td {} ET", line.repeat(3));
+    let text = doc.add_object(Stream::new(Dictionary::new(), text.into()));
+    page_dict(&mut doc, page).set("Contents", Object::Reference(text));
+    let file = open(&dir, &mut doc);
+    assert_eq!(file.find(0, "l").len(), MAX_MATCHES);
+}
+
 fn link(doc: &mut Document, key: &str, value: Object) -> Object {
     let mut link = Dictionary::new();
     link.set("Type", Object::Name(b"Annot".to_vec()));
@@ -193,6 +235,49 @@ fn web_and_email_links_have_their_full_address() {
         "mailto:someone@example.com?subject=Hi",
     ];
     assert_eq!(addresses(&links), links);
+}
+
+/// The app asks before it opens an address, and all of it must fit on the screen.
+#[test]
+fn a_link_with_a_very_long_address_does_nothing() {
+    let address = |length: usize| format!("{:a<length$}", "https://example.com/");
+    let (longest, too_long) = (address(text::MAX_ADDRESS), address(text::MAX_ADDRESS + 1));
+    assert_eq!(addresses(&[&too_long, &longest]), [longest]);
+}
+
+#[test]
+fn a_page_has_a_limit_of_links() {
+    let many = vec!["https://example.com/"; text::MAX_LINKS + 10];
+    assert_eq!(addresses(&many).len(), text::MAX_LINKS);
+}
+
+/// PDFKit raises an Objective-C exception for each of these, which would close the app.
+#[test]
+fn a_damaged_note_does_not_close_the_app() {
+    let web = || action("URI", "URI", Object::string_literal("https://example.com/"));
+    let found = targets(|doc, _| {
+        let mut damaged = Dictionary::new();
+        damaged.set("Subtype", Object::Name(b"Lin\xe9k".to_vec()));
+        damaged.set("Rect", rect([0, 0, 50, 50]));
+        vec![Object::Dictionary(damaged), link(doc, "A", web())]
+    });
+    assert_eq!(found, ["https://example.com/"]);
+
+    let dir = TempDir::new().unwrap();
+    let mut doc = build_pdf(&[Some("one"), Some("two")]);
+    assert!(open(&dir, &mut doc).can_draw_notes());
+    let mut ink = Dictionary::new();
+    ink.set("Subtype", Object::Name(b"Ink".to_vec()));
+    ink.set("Rect", rect([0, 0, 50, 50]));
+    ink.set("InkList", Object::Integer(7));
+    let second = doc.get_pages()[&2];
+    page_dict(&mut doc, second).set("Annots", Object::Array(vec![Object::Dictionary(ink)]));
+    let file = open(&dir, &mut doc);
+    assert!(!file.can_draw_notes());
+    assert_eq!(file.draw(1, 100, 0), Err(PreviewError::CantShow));
+    // The rest of the file still works.
+    assert!(file.draw(0, 100, 0).is_ok());
+    assert_eq!(file.find(1, "two").len(), 1);
 }
 
 #[test]

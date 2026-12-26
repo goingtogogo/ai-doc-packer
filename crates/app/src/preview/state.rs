@@ -412,13 +412,16 @@ impl State {
                     Ok(_) => self.give_up(&file, PreviewError::CantShow),
                     Err(err) => self.give_up(&file, err),
                 };
+                let failed = matches!(content, Content::Failed(_));
                 // It may come twice, and the second must not undo a failed drawing.
                 match &mut self.shown {
-                    Some(shown) if on_screen && matches!(shown.content, Content::Opening) => {
+                    Some(shown)
+                        if on_screen && (failed || matches!(shown.content, Content::Opening)) =>
+                    {
                         shown.content = content;
                         self.forget_text_if_failed();
-                        // The pages to search are known now.
-                        if self.texts.is_searching() {
+                        // The pages to search are known now, or there is nothing left to do.
+                        if failed || self.texts.is_searching() {
                             self.ask();
                         }
                         true
@@ -440,7 +443,13 @@ impl State {
                 page,
                 words,
                 matches,
-            } => self.is_shown(&file) && self.texts.take_matches(page, &words, matches),
+            } => {
+                let taken = self.is_shown(&file) && self.texts.take_matches(page, &words, matches);
+                if taken && self.texts.search_is_full() {
+                    self.ask(); // without the pages still to search
+                }
+                taken
+            }
             Done::Changed(file) => {
                 self.ahead.retain(|(ahead, _)| *ahead != file);
                 self.is_shown(&file) && self.look_again()
@@ -1094,6 +1103,47 @@ mod tests {
         let mut done = done.skip_while(|count| *count == Count::Searching);
         assert_eq!(done.next(), Some(Count::Matches(1, 1)));
         assert_eq!(state.texts().selected_text(), None);
+    }
+
+    #[test]
+    fn links_of_another_file_are_dropped() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("a.pdf");
+        std::fs::write(&path, text_pdf(&["one", "two", "three"])).unwrap();
+        let (mut state, results) = State::new();
+        show(&mut state, path);
+        let links = loop {
+            match drawer::next_result(&results) {
+                links @ Done::Links { .. } => break links,
+                done => state.drawn(done),
+            };
+        };
+        select(&mut state, "brp.pdf");
+        assert!(!state.drawn(links));
+        assert!(state.texts().links(0).is_empty());
+    }
+
+    /// Its size and date are the same, so only opening it again tells.
+    #[test]
+    fn a_file_that_became_unreadable_does_not_say_no_matches() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("a.pdf");
+        std::fs::write(&path, text_pdf(&["one", "two", "three"])).unwrap();
+        let (mut state, results) = State::new();
+        show(&mut state, path.clone());
+        // The links come last, so the file is closed again after them.
+        while state.texts().links(0).is_empty() {
+            state.drawn(drawer::next_result(&results));
+        }
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        search(&mut state, "one");
+        while !matches!(state.shown().unwrap().content, Content::Failed(_)) {
+            state.drawn(drawer::next_result(&results));
+            assert_ne!(state.texts().count(Some(3)), Some(Count::NoMatches));
+        }
+        assert!(!state.texts().is_searching());
+        assert!(state.missing_jobs().is_empty());
     }
 
     #[test]

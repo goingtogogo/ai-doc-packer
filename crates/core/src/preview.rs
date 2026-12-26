@@ -9,7 +9,7 @@ mod macos;
 #[cfg(target_os = "macos")]
 mod text;
 #[cfg(target_os = "macos")]
-pub use macos::PreviewFile;
+pub use macos::{PreviewFile, guarded};
 
 #[cfg(all(test, target_os = "macos"))]
 mod tests;
@@ -20,6 +20,10 @@ mod text_tests;
 pub const MAX_SIDE_PX: u32 = 4096;
 
 const BYTES_PER_PIXEL: usize = 4;
+
+/// The most matches a search keeps, on one page and in a whole file. One letter can be on a
+/// page a million times.
+pub const MAX_MATCHES: usize = 5_000;
 
 /// Why there is nothing to draw. No variant holds a path or text, so all are safe to log.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -164,6 +168,10 @@ impl PreviewFile {
 
     pub fn draw(&self, _page: usize, _width_px: u32, _turns: u8) -> Result<Pixels, PreviewError> {
         Err(PreviewError::CantShow)
+    }
+
+    pub fn can_draw_notes(&self) -> bool {
+        false
     }
 
     pub fn text_between(&self, _page: usize, _from: Spot, _to: Spot) -> Option<PageText> {

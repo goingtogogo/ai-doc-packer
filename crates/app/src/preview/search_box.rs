@@ -1,6 +1,7 @@
 //! The search box over the pages: ⌘F opens it, Enter and ⇧Enter go through the matches, Esc
 //! closes it.
 
+use doc_packer_core::preview::MAX_MATCHES;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, h_flex};
 use gpui_kit::{
@@ -48,6 +49,14 @@ impl Preview {
         was_open
     }
 
+    /// The box closes by itself when its file goes away or can't be shown any more.
+    pub(super) fn take_keyboard_from_closed_search(&self, window: &mut Window, cx: &mut App) {
+        let input = self.search_input.read(cx).focus_handle(cx);
+        if input.is_focused(window) && !self.state.texts().is_searching() {
+            self.focus.focus(window, cx);
+        }
+    }
+
     /// The search box has the keyboard, so the keys are for it.
     pub fn is_typing(&self, window: &Window, cx: &App) -> bool {
         let input = self.search_input.read(cx);
@@ -69,7 +78,11 @@ impl Preview {
                 self.state
                     .change_texts(|texts| texts.search_for(&words, page));
             }
-            InputEvent::PressEnter { shift, .. } => {
+            // ⌘↩ belongs to the chat's plan.
+            InputEvent::PressEnter {
+                shift,
+                secondary: false,
+            } => {
                 self.state.change_texts(|texts| texts.step(!shift));
                 self.show_new_match();
             }
@@ -95,6 +108,9 @@ impl Preview {
             Count::Searching => Some("Searching…".to_string()),
             Count::NoMatches => Some("No matches".to_string()),
             Count::Matches(number, all) => Some(format!("{number} of {all}")),
+            Count::FirstMatches(number) => {
+                Some(format!("{number} of the first {MAX_MATCHES} matches"))
+            }
         };
         let count = count.map(|count| hint(count, cx).flex_shrink_0());
         Some(
