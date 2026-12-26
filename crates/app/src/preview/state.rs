@@ -1457,19 +1457,18 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         let (mut state, results) = show_form(&dir);
         state.fill_in(TICK, Value::Tick(true));
-        let mut late = Vec::new();
-        while !matches!(late.last(), Some(Done::Filled { .. })) {
+        let bytes = state.missing_and_bytes().1;
+        // One page is drawn with the new values, but not looked at yet.
+        let late = loop {
             let done = drawer::next_result(&results);
-            if matches!(done, Done::ReadOriginal { .. }) {
-                state.drawn(done);
-            } else {
-                late.push(done);
+            if matches!(&done, Done::Drawn { key, .. } if key.filled.is_some()) {
+                break done;
             }
-        }
-        state.discard_form();
-        for done in late {
             state.drawn(done);
-        }
+        };
+        state.discard_form();
+        assert!(!state.drawn(late));
+        assert_eq!(state.missing_and_bytes().1, bytes);
         assert!(state.form().filled().is_none());
         assert!(!state.form().is_unsaved());
     }

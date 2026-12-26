@@ -65,6 +65,18 @@ impl TestWindow {
         self.type_text(name);
     }
 
+    fn status(&mut self) -> String {
+        self.cx.update(|_, cx| {
+            let library = self.workspace.read(cx).library.read(cx);
+            library.status().to_string()
+        })
+    }
+
+    fn is_acting(&mut self) -> bool {
+        self.cx
+            .update(|_, cx| self.workspace.read(cx).library.read(cx).is_acting())
+    }
+
     fn answer(&mut self, answer: &str) {
         let (question, _) = self.cx.pending_prompt().expect("a question");
         assert_eq!(question, QUESTION);
@@ -154,6 +166,7 @@ fn ticks_choices_and_texts_go_into_the_copy_and_never_into_the_original(cx: &mut
     let mut window = TestWindow::with_form(cx, WIDE);
     window.type_name("Jordan");
     window.press("enter");
+    assert!(window.preview_has_keyboard());
     window.click_middle(TICK);
     window.click_middle(ANSWER);
     // An answer can't be taken back, a tick can.
@@ -228,6 +241,7 @@ fn closing_the_column_the_window_or_the_app_asks_first(cx: &mut TestAppContext) 
     assert!(!window.cx.simulate_close());
     window.answer("Cancel");
     window.press("cmd-q");
+    assert!(window.cx.has_pending_prompt());
     // One question at a time.
     assert!(!window.cx.simulate_close());
     window.answer("Cancel");
@@ -265,6 +279,7 @@ fn an_edit_or_a_delete_on_disk_does_not_take_the_values(cx: &mut TestAppContext)
     fs::write(&path, blank_pdf(1, A4)).unwrap();
     window.look_again();
     assert_eq!(window.boxes()[1], "✓");
+    assert_eq!(window.on_screen().missing, 0);
     window.type_name("Jordan");
     window.press("escape");
     fs::remove_file(&path).unwrap();
@@ -285,6 +300,57 @@ fn undo_in_a_box_never_reaches_the_files(cx: &mut TestAppContext) {
     window.rest();
     assert_eq!(window.boxes()[0], "");
     assert_eq!(window.files().len(), 4, "the copy is still there");
+}
+
+/// Without care the page would take this for the start of a text selection.
+#[gpui_kit::test]
+fn a_click_ticks_the_box_even_if_the_hand_moves(cx: &mut TestAppContext) {
+    let mut window = TestWindow::with_form(cx, WIDE);
+    let tick = window.bounds(TICK);
+    window.drag(tick.origin + point(px(3.0), px(3.0)), tick.center());
+    assert_eq!(window.boxes()[1], "✓");
+}
+
+/// Nothing may be lost when the copy can't be saved.
+#[gpui_kit::test]
+fn a_copy_that_cannot_be_saved_keeps_the_form_open(cx: &mut TestAppContext) {
+    let mut window = TestWindow::with_form(cx, WIDE);
+    window.click_middle(TICK);
+    let folder = window.path_of("a.pdf").parent().unwrap().to_path_buf();
+    let set_mode = |mode| {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(&folder, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    set_mode(0o555);
+    window.press("space");
+    window.answer("Save a copy");
+    window.wait_for("the message", |window| {
+        window.status().contains("not saved")
+    });
+    set_mode(0o755);
+    assert!(window.is_open() && window.is_unsaved());
+
+    // Another file action is running when the user presses the button.
+    let action = FileAction::SetType {
+        file: window.path_of("b.pdf"),
+        doc_type: doc_packer_core::types::DocType::Passport,
+    };
+    window.cx.update(|window_, cx| {
+        let library = window.workspace.read(cx).library.clone();
+        library.update(cx, |library, cx| library.run_file_action(action, cx));
+        window.workspace.update(cx, |workspace, cx| {
+            workspace.save_filled_copy(None, window_, cx)
+        });
+    });
+    assert!(window.status().contains("then save again"));
+    window.wait_for("the other action", |window| !window.is_acting());
+    assert_eq!(window.files(), ONLY_THE_FILES);
+    assert!(window.is_unsaved());
+
+    window.press("space");
+    window.answer("Save a copy");
+    window.wait_for("the column to close", |window| !window.is_open());
+    assert_eq!(window.files().len(), 4);
 }
 
 #[gpui_kit::test]
@@ -328,6 +394,8 @@ fn leaving_a_box_with_the_mouse_keeps_what_was_typed(cx: &mut TestAppContext) {
     assert!(window.preview_has_keyboard());
     window.press("x");
     assert_eq!(window.boxes()[0], "Jordan");
+    window.wait_for("the picture", |window| window.is_drawn_filled());
+
     // A box that is only looked at changes nothing.
     let mut window = TestWindow::with_form(cx, WIDE);
     window.click_middle(NAME);

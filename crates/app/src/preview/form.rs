@@ -387,6 +387,23 @@ mod tests {
     }
 
     #[test]
+    fn the_original_is_read_at_once_and_typing_goes_in_after_the_box() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("a.pdf");
+        std::fs::write(&path, "x").unwrap();
+        let file = FileVersion::look_up(&path).unwrap();
+        let mut form = Form::default();
+        assert_eq!(form.fill_job(&file), None);
+        form.type_in(Some(id(0)));
+        assert_eq!(form.fill_job(&file), Some(Job::ReadOriginal(file.clone())));
+        form.take_original(read_original(&file).unwrap());
+        form.fill_in(id(0), Value::Text("a".into()));
+        assert_eq!(form.fill_job(&file), None);
+        form.type_in(None);
+        assert!(matches!(form.fill_job(&file), Some(Job::Fill(_))));
+    }
+
+    #[test]
     fn what_the_user_typed_is_never_in_a_log() {
         let values = Values::default().with(id(0), Value::Text("secret".into()));
         let filled = Filled {

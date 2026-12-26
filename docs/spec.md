@@ -28,7 +28,8 @@ a pack folder, and copies the files after you approve — with undo.
   with rule checks and a reasoned plan.
 - G2b. Answer questions about the user's documents in chat, with the file linked (Flow B).
 - G3. Never modify user files without explicit approval; Apply only copies; every apply is undoable.
-  The user may move, rename and paste their own files in the list, each undoable (ADR 0009).
+  The user may move, rename and paste their own files in the list (ADR 0009) and save a filled
+  copy of a form (ADR 0010), each undoable.
 - G4. Versioned eval set + scoring; at least one documented before/after improvement.
 - G5. Per-request trace: provider, model, tokens, cost, latency, status, fallback level.
 - G6. Public repo with README story, demo video, downloadable macOS build.
@@ -141,8 +142,8 @@ Principles: minimal chrome, keyboard-first, instant. No branding work in MVP bey
 - **Preview column** ([`specs/preview.md`](specs/preview.md)): closed at start. `Space` opens or
   closes it, double-click opens it on that file, `Esc` or × closes it. It shows the selected
   PDF's pages or the image, with the file's name and type, the page count, zoom, rotation, page
-  thumbnails, text to select and search, links and printing; the rest of its spec is still to
-  build. Its left edge can be dragged, and ⤢ lets the document fill the window (`Esc` goes
+  thumbnails, text to select and search, links, printing, and forms to fill in and save as a new
+  copy. Its left edge can be dragged, and ⤢ lets the document fill the window (`Esc` goes
   back). The window widens while it is open; in a small one it takes the list's place. Pictures
   are drawn in the background and kept in memory only.
 - **Chat panel:** one conversation per app session (nothing kept after quit); streaming
@@ -155,7 +156,7 @@ Principles: minimal chrome, keyboard-first, instant. No branding work in MVP bey
   Progress (with Cancel) while indexing or classifying, and messages worth reading (an
   empty folder, an error).
 - **Keyboard:** `⌘K` focus agent input, `⌘O` add folder, `⌘↩` apply plan, `⌘Z` undo the last
-  apply, move, rename or paste, `↑/↓` list nav, `/` filter,
+  apply, move, rename, paste or filled copy (in a text box: the typing), `↑/↓` list nav, `/` filter,
   `Space` preview, `⌘Y` Quick Look. In the preview: `Page Up`/`Page Down`, `Home`/`End` scroll,
   `⌘+`/`⌘−`/`⌘0` zoom, `⌘L`/`⌘R` rotate the view, `⌘F` search the file, `⌘C` copy selected
   text, `⌘P` print.
@@ -442,7 +443,8 @@ direct image classify; small vs large model for classify).
 - Telemetry stays local and never includes content, names, paths or filenames.
 - API keys in Keychain, never in plain files or logs.
 - File operations: Apply and the agent copy only; the user may move, rename and paste in the
-  list and drag files in from Finder, only into added folders (ADR 0009). No overwrite,
+  list and drag files in from Finder, only into added folders (ADR 0009), and save a filled copy
+  of a form next to it (ADR 0010). No overwrite,
   operations log, hash-checked undo.
 - Repo contains synthetic data only.
 

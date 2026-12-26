@@ -64,7 +64,7 @@ impl TestWindow {
         })
     }
 
-    fn drag(&mut self, from: Point<Pixels>, to: Point<Pixels>) {
+    pub(super) fn drag(&mut self, from: Point<Pixels>, to: Point<Pixels>) {
         self.cx.update(|window, cx| window.drag(from, to, cx));
         self.cx.run_until_parked();
     }

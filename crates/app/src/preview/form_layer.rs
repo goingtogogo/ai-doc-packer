@@ -54,6 +54,14 @@ impl BoxText {
             BoxText::ManyLines(input) => input.read(cx).focus_handle(cx),
         }
     }
+
+    /// Also while its right-click menu is open.
+    fn has_keyboard(&self, window: &Window, cx: &App) -> bool {
+        match self {
+            BoxText::OneLine(input) => input.read(cx).has_selection_focus(window, cx),
+            BoxText::ManyLines(input) => input.read(cx).has_selection_focus(window, cx),
+        }
+    }
 }
 
 impl Preview {
@@ -94,7 +102,7 @@ impl Preview {
         let Some(open_box) = self.open_box.take() else {
             return false;
         };
-        if open_box.text.focus_handle(cx).is_focused(window) {
+        if open_box.text.has_keyboard(window, cx) {
             self.focus.focus(window, cx);
         }
         self.state.type_in(None);
@@ -102,21 +110,22 @@ impl Preview {
         true
     }
 
-    /// The box closes by itself when its form goes away.
-    pub(super) fn close_box_without_form(&mut self, window: &mut Window, cx: &mut App) {
-        let id = self.open_box.as_ref().map(|open_box| open_box.id);
-        if id != self.state.form().typing_in()
-            && let Some(open_box) = self.open_box.take()
-            && open_box.text.focus_handle(cx).is_focused(window)
-        {
-            self.focus.focus(window, cx);
+    /// The box closes by itself when its form goes away or something else gets the keyboard.
+    /// Asked on every draw, as GPUI doesn't tell when a click comes from another app.
+    pub(super) fn close_box_left_alone(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open_box) = &self.open_box else {
+            return;
+        };
+        let form_is_gone = self.state.form().typing_in() != Some(open_box.id);
+        if form_is_gone || !open_box.text.has_keyboard(window, cx) {
+            self.close_box(window, cx);
         }
     }
 
     /// A form box has the keyboard.
     pub(super) fn is_filling_in(&self, window: &Window, cx: &App) -> bool {
         let open_box = self.open_box.as_ref();
-        open_box.is_some_and(|open_box| open_box.text.focus_handle(cx).is_focused(window))
+        open_box.is_some_and(|open_box| open_box.text.has_keyboard(window, cx))
     }
 
     fn open_text_box(&mut self, id: BoxId, window: &mut Window, cx: &mut Context<Self>) {
@@ -190,10 +199,6 @@ impl Preview {
                 cx.notify();
             }
             InputEvent::PressEnter { .. } if matches!(open_box.text, BoxText::OneLine(_)) => {
-                self.close_box(window, cx);
-            }
-            // Not when the user only looks something up in another app.
-            InputEvent::Blur if !open_box.text.focus_handle(cx).is_focused(window) => {
                 self.close_box(window, cx);
             }
             _ => {}

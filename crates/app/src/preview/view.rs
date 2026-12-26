@@ -32,7 +32,7 @@ impl Render for Preview {
         self.scale = window.scale_factor();
         self.draw_what_is_on_screen(cx);
         self.take_keyboard_from_closed_search(window, cx);
-        self.close_box_without_form(window, cx);
+        self.close_box_left_alone(window, cx);
 
         let shown = self.state.shown();
         let content = shown.map(|shown| &shown.content);
