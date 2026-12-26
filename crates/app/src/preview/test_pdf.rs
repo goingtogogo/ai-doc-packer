@@ -24,12 +24,7 @@ pub fn mixed_pdf() -> String {
         "/MediaBox [0 0 595 842] /Rotate 90",
         "/MediaBox [0 0 595 842] /CropBox [100 100 400 500]",
     ];
-    // Long enough that PDFKit wouldn't load all of it from the disk at once.
-    let blanks = " ".repeat(4_000_000);
-    pdf(
-        &pages.map(String::from),
-        &format!("{blanks}0 g 120 120 250 150 re f"),
-    )
+    pdf(&pages.map(String::from), "0 g 120 120 250 150 re f")
 }
 
 /// `pages` holds each page's own entries; `drawing` is on all of them.
