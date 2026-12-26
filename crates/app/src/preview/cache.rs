@@ -34,6 +34,14 @@ impl FileVersion {
             in_icloud_only: in_icloud_only(&metadata),
         }))
     }
+
+    /// The same file at its new path.
+    pub fn moved_to(&self, path: &Path) -> Arc<FileVersion> {
+        Arc::new(FileVersion {
+            path: path.to_path_buf(),
+            ..self.clone()
+        })
+    }
 }
 
 /// Which picture this is.
@@ -125,6 +133,15 @@ impl Cache {
     pub fn insert_sizes(&mut self, file: Arc<FileVersion>, sizes: Rc<[PageSize]>) {
         self.sizes.retain(|(have, _)| have.path != file.path);
         self.sizes.push((file, sizes));
+    }
+
+    /// The user moved or renamed the file, so its pictures are still right.
+    pub fn file_moved(&mut self, old: &FileVersion, new: &Arc<FileVersion>) {
+        let pictures = self.pictures.iter_mut().map(|(key, _)| &mut key.file);
+        let sizes = self.sizes.iter_mut().map(|(file, _)| file);
+        for file in pictures.chain(sizes).filter(|file| ***file == *old) {
+            *file = new.clone();
+        }
     }
 
     pub fn retain(&mut self, keep: impl Fn(&Path) -> bool) {

@@ -45,8 +45,10 @@ recorded replies, so they never spend money. The eval code has its own tests (`n
   covered. The model can't overrule them.
 - **A plan before anything happens:** each slot is shown as ok, problem or missing. Apply
   (⌘↩) copies the files into a new folder with a checklist. Undo (⌘Z) removes only those copies.
-- **A file list like Finder's:** filter, preview (Space), Quick Look (⌘Y), Reveal in Finder, rename, cut,
+- **A file list like Finder's:** filter, Quick Look (⌘Y), Reveal in Finder, rename, cut,
   copy and paste, drag to move. You can fix a wrong label with one click.
+- **A preview next to the list** (Space): read a PDF or a photo, search it (⌘F), print it (⌘P),
+  and fill in a form and save a copy. The original never changes.
 - **Clear on cost:** the footer shows what the session has spent and the model in use.
 
 ## Your files and privacy

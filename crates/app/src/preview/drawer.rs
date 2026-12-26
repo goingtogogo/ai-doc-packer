@@ -13,7 +13,7 @@ use gpui_kit::{RenderImage, SharedString};
 use image::{Frame, RgbaImage};
 
 use super::cache::{FileVersion, PictureKey};
-use super::form::{Filled, Made, ToFill, Values, read_original};
+use super::form::{Filled, InMemory, Made, ToFill, Values, read_original};
 use crate::user_actions::PdfBytes;
 
 /// How much text to select.
@@ -140,8 +140,11 @@ pub enum Done {
     Changed(Arc<FileVersion>),
 }
 
+/// Jobs, and the file they must not read from the disk, if there is one.
+type Request = (Vec<Job>, Option<InMemory>);
+
 pub struct Drawer {
-    requests: Sender<Vec<Job>>,
+    requests: Sender<Request>,
 }
 
 impl Drawer {
@@ -153,9 +156,9 @@ impl Drawer {
     }
 
     /// Forgets what is waiting and does these, in this order.
-    pub fn only(&self, jobs: Vec<Job>) {
+    pub fn only(&self, jobs: Vec<Job>, in_memory: Option<InMemory>) {
         // Fails only if the thread is gone, and then there is nothing to tell it.
-        let _ = self.requests.try_send(jobs);
+        let _ = self.requests.try_send((jobs, in_memory));
     }
 }
 
@@ -165,25 +168,34 @@ struct OpenFile {
     filled: Option<Filled>,
     /// Or why it can't be opened.
     opened: Result<PreviewFile, PreviewError>,
+    from_disk: bool,
     can_fill: Option<bool>,
 }
 
 impl OpenFile {
-    fn new(file: &Arc<FileVersion>, filled: Option<&Filled>) -> OpenFile {
+    fn new(
+        file: &Arc<FileVersion>,
+        filled: Option<&Filled>,
+        original: Option<&PdfBytes>,
+    ) -> OpenFile {
+        let pdf = filled.map(|filled| &filled.pdf).or(original);
         OpenFile {
             file: file.clone(),
             filled: filled.cloned(),
-            opened: match filled {
-                Some(filled) => PreviewFile::from_pdf(&filled.pdf.0),
+            opened: match pdf {
+                Some(pdf) => PreviewFile::from_pdf(&pdf.0),
                 None => PreviewFile::open(&file.path),
             },
+            from_disk: pdf.is_none(),
             can_fill: None,
         }
     }
 
-    fn is_for(&self, job: &Job) -> bool {
+    fn is_for(&self, job: &Job, is_in_memory: bool) -> bool {
         let same_document = |document| document == self.filled.as_ref();
-        self.file == *job.file() && job.document().is_none_or(same_document)
+        self.file == *job.file()
+            && job.document().is_none_or(same_document)
+            && !(self.from_disk && is_in_memory)
     }
 
     fn opened(&self) -> Result<&PreviewFile, PreviewError> {
@@ -206,20 +218,22 @@ impl OpenFile {
 }
 
 fn run(
-    incoming: &Receiver<Vec<Job>>,
+    incoming: &Receiver<Request>,
     done: &Sender<Done>,
-    mut work: impl FnMut(&Job, &mut Option<OpenFile>) -> Done,
+    mut work: impl FnMut(&Job, &mut Option<OpenFile>, Option<&InMemory>) -> Done,
 ) {
     let mut open = None;
-    while let Ok(jobs) = incoming.recv_blocking() {
-        let mut waiting = VecDeque::from(newest(incoming).unwrap_or(jobs));
+    while let Ok(request) = incoming.recv_blocking() {
+        let (jobs, mut in_memory) = newest(incoming).unwrap_or(request);
+        let mut waiting = VecDeque::from(jobs);
         let mut selecting = false;
         while let Some(job) = waiting.pop_front() {
-            let result = work(&job, &mut open);
-            if let Some(jobs) = newest(incoming) {
-                waiting = jobs.into();
-                // Asked for again while it was being drawn.
-                waiting.retain(|next| *next != job);
+            let result = work(&job, &mut open, in_memory.as_ref());
+            if let Some(newer) = newest(incoming) {
+                waiting = newer.0.into();
+                in_memory = newer.1;
+                // Asked for again while it was being drawn. With no result it is still to do.
+                waiting.retain(|next| *next != job || matches!(result, Done::Changed(_)));
             }
             if done.try_send(result).is_err() {
                 return;
@@ -235,19 +249,23 @@ fn run(
 }
 
 /// The last list asked for, if any came in.
-fn newest(incoming: &Receiver<Vec<Job>>) -> Option<Vec<Job>> {
+fn newest(incoming: &Receiver<Request>) -> Option<Request> {
     std::iter::from_fn(|| incoming.try_recv().ok()).last()
 }
 
-fn work(job: &Job, open: &mut Option<OpenFile>) -> Done {
+fn work(job: &Job, open: &mut Option<OpenFile>, in_memory: Option<&InMemory>) -> Done {
+    let in_memory = in_memory.filter(|form| form.file == *job.file());
+    let original = in_memory.map(|form| &form.pdf);
     let done = match job {
         Job::Open(file) => Done::Opened {
             file: file.clone(),
-            sizes: document(job, open).opened().map(PreviewFile::page_sizes),
+            sizes: document(job, open, original)
+                .opened()
+                .map(PreviewFile::page_sizes),
         },
         Job::Draw(key) => Done::Drawn {
             key: key.clone(),
-            result: document(job, open)
+            result: document(job, open, original)
                 .opened()
                 .and_then(|opened| opened.draw(key.page, key.width_px, key.turns))
                 .and_then(|pixels| into_image(pixels).ok_or(PreviewError::CantShow)),
@@ -273,9 +291,9 @@ fn work(job: &Job, open: &mut Option<OpenFile>) -> Done {
             file: file.clone(),
             filled: filled.clone(),
             page: *page,
-            boxes: document(job, open).boxes(*page, *can_fill),
+            boxes: document(job, open, original).boxes(*page, *can_fill),
         },
-        Job::Select { file, page, reach } => match document(job, open).opened() {
+        Job::Select { file, page, reach } => match document(job, open, original).opened() {
             Ok(opened) => Done::Selected {
                 file: file.clone(),
                 page: *page,
@@ -287,7 +305,7 @@ fn work(job: &Job, open: &mut Option<OpenFile>) -> Done {
             },
             Err(err) => unreadable(file, err),
         },
-        Job::Links { file, page } => match document(job, open).opened() {
+        Job::Links { file, page } => match document(job, open, original).opened() {
             Ok(opened) => Done::Links {
                 file: file.clone(),
                 page: *page,
@@ -295,7 +313,7 @@ fn work(job: &Job, open: &mut Option<OpenFile>) -> Done {
             },
             Err(err) => unreadable(file, err),
         },
-        Job::Find { file, page, words } => match document(job, open).opened() {
+        Job::Find { file, page, words } => match document(job, open, original).opened() {
             Ok(opened) => Done::Found {
                 file: file.clone(),
                 page: *page,
@@ -307,7 +325,10 @@ fn work(job: &Job, open: &mut Option<OpenFile>) -> Done {
     };
     let file = job.file();
     // Looked up last, so an edit at any moment before this is noticed.
-    if job.is_from_memory() || FileVersion::look_up(&file.path).as_ref() == Some(file) {
+    if job.is_from_memory()
+        || in_memory.is_some()
+        || FileVersion::look_up(&file.path).as_ref() == Some(file)
+    {
         done
     } else {
         *open = None;
@@ -316,11 +337,17 @@ fn work(job: &Job, open: &mut Option<OpenFile>) -> Done {
 }
 
 /// The document this job is about: the one already open, if it is that one.
-fn document<'a>(job: &Job, open: &'a mut Option<OpenFile>) -> &'a mut OpenFile {
-    if !open.as_ref().is_some_and(|open| open.is_for(job)) {
+/// `original` is the file's content if it must not be read from the disk.
+fn document<'a>(
+    job: &Job,
+    open: &'a mut Option<OpenFile>,
+    original: Option<&PdfBytes>,
+) -> &'a mut OpenFile {
+    let is_this = |open: &OpenFile| open.is_for(job, original.is_some());
+    if !open.as_ref().is_some_and(is_this) {
         *open = None;
     }
-    open.get_or_insert_with(|| OpenFile::new(job.file(), job.document().flatten()))
+    open.get_or_insert_with(|| OpenFile::new(job.file(), job.document().flatten(), original))
 }
 
 /// The file could be opened before and can't be now. "No matches" would be wrong then.
@@ -354,6 +381,7 @@ pub fn next_result(results: &Receiver<Done>) -> Done {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::preview::test_pdf::{A4, blank_pdf, text_pdf};
     use tempfile::TempDir;
 
     /// A file that is no real document, so every job on it fails at once.
@@ -384,7 +412,7 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let last = job(&dir, "c.pdf");
         for job in [job(&dir, "a.pdf"), job(&dir, "b.pdf"), last.clone()] {
-            requests.try_send(vec![job]).unwrap();
+            requests.try_send((vec![job], None)).unwrap();
         }
         drop(requests);
         run(&incoming, &done, work);
@@ -400,16 +428,16 @@ mod tests {
         let (done, results) = async_channel::unbounded();
         let dir = TempDir::new().unwrap();
         let [a, b, c] = ["a.pdf", "b.pdf", "c.pdf"].map(|name| job(&dir, name));
-        requests.try_send(vec![a.clone(), b]).unwrap();
+        requests.try_send((vec![a.clone(), b], None)).unwrap();
 
         // The new list comes in during the first page, and asks for that page again.
         let mut requests = Some(requests);
         let new_list = vec![a.clone(), c.clone()];
-        run(&incoming, &done, |job, open| {
+        run(&incoming, &done, |job, open, in_memory| {
             if let Some(requests) = requests.take() {
-                requests.try_send(new_list.clone()).unwrap();
+                requests.try_send((new_list.clone(), None)).unwrap();
             }
-            work(job, open)
+            work(job, open, in_memory)
         });
         assert_eq!(drawn(next_result(&results)), a);
         assert_eq!(drawn(next_result(&results)), c);
@@ -430,13 +458,13 @@ mod tests {
         };
         let (was_open, seen) = async_channel::unbounded();
         std::thread::spawn(move || {
-            run(&incoming, &done, |job, open| {
+            run(&incoming, &done, |job, open, in_memory| {
                 was_open.try_send(open.is_some()).unwrap();
-                work(job, open)
+                work(job, open, in_memory)
             })
         });
         let open = [step.clone(), step, page.clone(), page].map(|job| {
-            requests.try_send(vec![job]).unwrap();
+            requests.try_send((vec![job], None)).unwrap();
             // The thread has nothing left to do before the next list comes.
             next_result(&results);
             seen.try_recv().unwrap()
@@ -451,7 +479,9 @@ mod tests {
         std::fs::write(&edited.file().path, "longer").unwrap();
         std::fs::remove_file(&deleted.file().path).unwrap();
         for job in [edited, deleted] {
-            assert!(matches!(work(&job, &mut None), Done::Changed(file) if file == *job.file()));
+            assert!(
+                matches!(work(&job, &mut None, None), Done::Changed(file) if file == *job.file())
+            );
         }
     }
 
@@ -462,12 +492,95 @@ mod tests {
         let dir = TempDir::new().unwrap();
         for name in ["a.pdf", "b.pdf"] {
             let asked = job(&dir, name);
-            drawer.only(vec![asked.clone()]);
+            drawer.only(vec![asked.clone()], None);
             let Done::Drawn { key, result } = next_result(&results) else {
                 panic!("asked for a page");
             };
             assert_eq!(Job::Draw(key), asked);
             assert_eq!(result.err(), Some(PreviewError::CantShow));
         }
+    }
+
+    /// `a.pdf` with one line of text, as it was before `change` was made to the file.
+    fn in_memory(dir: &TempDir, change: impl Fn(&std::path::Path)) -> InMemory {
+        let path = dir.path().join("a.pdf");
+        std::fs::write(&path, text_pdf(&["one tax form", "two", "three"])).unwrap();
+        let file = FileVersion::look_up(&path).unwrap();
+        let pdf = read_original(&file).unwrap();
+        change(&path);
+        InMemory { file, pdf }
+    }
+
+    #[test]
+    fn a_file_kept_in_memory_is_read_from_there_after_an_edit_or_a_delete() {
+        let edit = |path: &std::path::Path| std::fs::write(path, blank_pdf(1, A4)).unwrap();
+        let delete = |path: &std::path::Path| std::fs::remove_file(path).unwrap();
+        for change in [&edit as &dyn Fn(&std::path::Path), &delete] {
+            let dir = TempDir::new().unwrap();
+            let form = in_memory(&dir, change);
+            let (file, page) = (form.file.clone(), 0);
+            // Opened from the disk just before the user filled in the first box.
+            let mut open = Some(OpenFile::new(&file, None, None));
+            let mut result = |job| work(&job, &mut open, Some(&form));
+
+            let words = "tax".into();
+            let Done::Found { matches, .. } = result(Job::Find {
+                file: file.clone(),
+                page,
+                words,
+            }) else {
+                panic!("asked for a search");
+            };
+            assert_eq!(matches.len(), 1);
+            let Done::Selected { text, .. } = result(Job::Select {
+                file: file.clone(),
+                page,
+                reach: Reach::Between(Spot { x: 0.0, y: 0.0 }, Spot { x: 1.0, y: 1.0 }),
+            }) else {
+                panic!("asked for text");
+            };
+            assert_eq!(text.unwrap().text.trim(), "one tax form");
+            let Done::Links { links, .. } = result(Job::Links {
+                file: file.clone(),
+                page,
+            }) else {
+                panic!("asked for links");
+            };
+            assert_eq!(links.len(), 3);
+            let Done::Drawn { result, .. } = result(Job::Draw(PictureKey {
+                page: 2,
+                width_px: 10,
+                turns: 0,
+                file,
+                filled: None,
+            })) else {
+                panic!("asked for a page");
+            };
+            assert!(result.is_ok());
+        }
+    }
+
+    #[test]
+    fn a_job_that_gave_nothing_is_done_when_it_is_asked_for_again() {
+        let (requests, incoming) = async_channel::unbounded();
+        let (done, results) = async_channel::unbounded();
+        let dir = TempDir::new().unwrap();
+        let form = in_memory(&dir, |path| std::fs::remove_file(path).unwrap());
+        let page = Job::Links {
+            file: form.file.clone(),
+            page: 0,
+        };
+        requests.try_send((vec![page.clone()], None)).unwrap();
+
+        // The user fills in the first box while the page is being read from the disk.
+        let mut again = Some((requests, (vec![page], Some(form))));
+        run(&incoming, &done, |job, open, in_memory| {
+            if let Some((requests, request)) = again.take() {
+                requests.try_send(request).unwrap();
+            }
+            work(job, open, in_memory)
+        });
+        assert!(matches!(next_result(&results), Done::Changed(_)));
+        assert!(matches!(next_result(&results), Done::Links { .. }));
     }
 }

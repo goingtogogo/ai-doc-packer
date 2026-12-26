@@ -24,6 +24,10 @@ use crate::keymap::{FORM_BOX_CONTEXT, NextBox, PREVIEW_BUTTONS_CONTEXT, Previous
 use crate::theme::{color, tokens};
 use crate::ui::hint;
 
+/// In the column, the footer and the print message. No full stop, as the footer stops there.
+pub const TEXT_REFUSED: &str =
+    "The text in the red box can't go into the PDF; change it or clear it";
+
 /// A box can be a few points high on screen; the one being typed in is never smaller.
 const SMALLEST_LINE: Size<f32> = size(140.0, 28.0);
 const SMALLEST_TEXT: Size<f32> = size(200.0, 72.0);
@@ -398,10 +402,7 @@ impl Preview {
     /// Shows once the user filled in something, until a copy holds it.
     pub(super) fn render_form_bar(&self, cx: &mut Context<Self>) -> Option<Div> {
         let why = if self.has_refused_text() {
-            Some(
-                "The app can't put the text in the red box into the PDF. Change it or clear it, \
-                 then save.",
-            )
+            Some(TEXT_REFUSED)
         } else if self.state.went_back() {
             Some(
                 "The app can't fill in that box, so it is as it was before. The rest of the form \

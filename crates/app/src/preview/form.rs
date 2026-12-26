@@ -111,6 +111,10 @@ impl ToFill {
         Made { filled, refused }
     }
 
+    pub fn is_text(&self, id: BoxId) -> bool {
+        matches!(self.values.of(id), Some(Value::Text(_)))
+    }
+
     fn put_in(&self, values: Arc<Values>) -> Option<Filled> {
         if let Some(last) = &self.last
             && last.values == values
@@ -137,6 +141,14 @@ impl ToFill {
             (Some(BoxKind::Text { value: there, .. }), Value::Text(text)) if there == text
         )
     }
+}
+
+/// The version of a form that the user's unsaved values belong to. Nothing about it is read
+/// from the disk, where the file may have changed.
+#[derive(Clone)]
+pub struct InMemory {
+    pub file: Arc<FileVersion>,
+    pub pdf: PdfBytes,
 }
 
 /// The bytes of this version of the file; `None` if it was edited or can't be read.
@@ -292,6 +304,12 @@ impl Form {
             values: self.values.clone()?,
             last: self.filled.clone(),
         })
+    }
+
+    pub fn in_memory(&self, file: &Arc<FileVersion>) -> Option<InMemory> {
+        let pdf = self.original.clone().filter(|_| self.is_unsaved())?;
+        let file = file.clone();
+        Some(InMemory { file, pdf })
     }
 
     /// Reading the original of a form, so the user can start.
@@ -679,5 +697,19 @@ mod tests {
         };
         let logged = format!("{filled:?} {:?} {:?}", filled.values, filled.pdf);
         assert_eq!(logged, "Filled Values PdfBytes");
+    }
+
+    #[test]
+    fn only_an_unsaved_form_is_kept_from_the_disk() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("a.pdf");
+        std::fs::write(&path, "x").unwrap();
+        let file = FileVersion::look_up(&path).unwrap();
+        let mut form = form();
+        assert!(form.in_memory(&file).is_none());
+        form.fill_in(id(0), Value::Tick(true));
+        assert!(form.in_memory(&file).is_some());
+        form.saved(form.values.clone().unwrap());
+        assert!(form.in_memory(&file).is_none());
     }
 }

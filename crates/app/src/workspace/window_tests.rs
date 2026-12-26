@@ -264,6 +264,67 @@ impl TestWindow {
         })
     }
 
+    fn wait_for(&mut self, what: &str, ready: impl Fn(&mut TestWindow) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !ready(self) {
+            assert!(Instant::now() < deadline, "waited for {what}");
+            std::thread::sleep(Duration::from_millis(2));
+            self.cx.run_until_parked();
+            self.cx.update(|window, cx| window.render_frame(cx));
+        }
+    }
+
+    fn is_acting(&mut self) -> bool {
+        self.cx
+            .update(|_, cx| self.workspace.read(cx).library.read(cx).is_acting())
+    }
+
+    fn status(&mut self) -> String {
+        self.cx.update(|_, cx| {
+            let library = self.workspace.read(cx).library.read(cx);
+            library.status().to_string()
+        })
+    }
+
+    /// The user's own rename in the list.
+    fn rename(&mut self, name: &str, new_name: &str) {
+        self.act(FileAction::Rename {
+            file: self.path_of(name),
+            new_name: new_name.into(),
+        });
+    }
+
+    fn act(&mut self, action: FileAction) {
+        self.cx.update(|_, cx| {
+            let library = self.workspace.read(cx).library.clone();
+            library.update(cx, |library, cx| library.run_file_action(action, cx));
+        });
+        self.wait_for("the action", |window| !window.is_acting());
+        self.cx.run_until_parked();
+    }
+
+    fn paste(&mut self, text: &str) {
+        let item = gpui_kit::ClipboardItem::new_string(text.to_string());
+        self.cx.update(|_, cx| cx.write_to_clipboard(item));
+        self.press("cmd-v");
+    }
+
+    fn picked_path(&mut self) -> Option<PathBuf> {
+        self.cx
+            .update(|_, cx| self.workspace.read(cx).file_list.read(cx).picked_path())
+    }
+
+    /// The list and the preview are both on this file.
+    fn check_file(&mut self, name: &str) {
+        let path = Some(self.path_of(name));
+        assert_eq!(self.picked_path(), path, "the list");
+        let shown = self.cx.update(|_, cx| {
+            let preview = self.workspace.read(cx).preview.read(cx);
+            preview.path().map(PathBuf::from)
+        });
+        assert_eq!(shown, path, "the preview");
+    }
+
     fn preview_file(&mut self) -> Option<String> {
         self.cx.update(|_, cx| {
             let path = self.workspace.read(cx).preview.read(cx).path()?;
@@ -703,4 +764,88 @@ fn the_empty_page_is_where_the_first_page_comes(cx: &mut TestAppContext) {
     let page = window.bounds("page-0");
     assert_eq!(empty.origin, page.origin);
     assert_eq!(empty.size.width, page.size.width);
+}
+
+/// Two of these fit in the view, and the page in the middle was named before.
+#[gpui_kit::test]
+fn the_count_starts_at_1_and_ends_at_12_with_low_pages(cx: &mut TestAppContext) {
+    let mut window = TestWindow::with_pages(cx, WIDE, (842, 595));
+    assert_eq!(window.on_screen().page, 1);
+    window.press("end");
+    assert_eq!(window.on_screen().page, 12);
+    window.click("thumbnails");
+    window.on_screen();
+    window.press("home");
+    window.click_middle("thumb-3");
+    assert_eq!(window.on_screen().page, 4);
+}
+
+#[gpui_kit::test]
+fn a_file_the_user_renames_or_moves_stays_open_at_its_page(cx: &mut TestAppContext) {
+    let mut window = TestWindow::open(cx, WIDE);
+    window.on_screen();
+    for _ in 0..4 {
+        window.press("pagedown");
+    }
+    let page = window.on_screen().page;
+    assert!(page > 1);
+    window.rename("a.pdf", "z.pdf");
+    window.check_file("z.pdf");
+    // The folder it goes to is shut.
+    window.act(FileAction::Move {
+        files: vec![window.path_of("z.pdf")],
+        target: window.path_of("visa"),
+    });
+    window.check_file("visa/z.pdf");
+    for name in ["z.pdf", "a.pdf"] {
+        window.press("cmd-z");
+        window.wait_for("the undo", |window| !window.is_acting());
+        window.cx.run_until_parked();
+        window.check_file(name);
+    }
+    assert_eq!(window.on_screen().page, page);
+}
+
+#[gpui_kit::test]
+fn a_new_name_the_search_hides_keeps_the_file_in_the_preview(cx: &mut TestAppContext) {
+    let mut window = TestWindow::open(cx, WIDE);
+    window.on_screen();
+    // It still matches, so the folder stays in the list.
+    window.rename("b.pdf", "aa.pdf");
+    window.press("/");
+    window.paste("a.pdf");
+    window.press("enter");
+    window.go_to("a.pdf", "down");
+    window.rename("a.pdf", "z.pdf");
+    assert_eq!(window.picked_path(), None);
+    assert_eq!(window.preview_file().as_deref(), Some("z.pdf"));
+}
+
+#[gpui_kit::test]
+fn an_undo_that_leaves_an_edited_file_alone_stays_on_it(cx: &mut TestAppContext) {
+    let mut window = TestWindow::open(cx, WIDE);
+    window.on_screen();
+    window.rename("a.pdf", "z.pdf");
+    fs::write(window.path_of("z.pdf"), blank_pdf(11, A4)).unwrap();
+    window.press("cmd-z");
+    window.wait_for("the undo", |window| !window.is_acting());
+    window.cx.run_until_parked();
+    assert!(window.status().contains("z.pdf: kept, it was edited after"));
+    window.check_file("z.pdf");
+}
+
+/// The first undo is refused, so the second takes the file back over both renames.
+#[gpui_kit::test]
+fn an_undo_after_a_refused_one_is_followed_too(cx: &mut TestAppContext) {
+    let mut window = TestWindow::open(cx, WIDE);
+    window.on_screen();
+    window.rename("a.pdf", "x.pdf");
+    window.rename("x.pdf", "y.pdf");
+    fs::write(window.path_of("x.pdf"), blank_pdf(1, A4)).unwrap();
+    for name in ["y.pdf", "a.pdf"] {
+        window.press("cmd-z");
+        window.wait_for("the undo", |window| !window.is_acting());
+        window.cx.run_until_parked();
+        window.check_file(name);
+    }
 }

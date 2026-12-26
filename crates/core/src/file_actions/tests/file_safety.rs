@@ -43,7 +43,7 @@ fn a_disk_without_a_safe_rename_still_gets_the_copy_and_nothing_is_overwritten()
     assert!(s.db.half_written_copies().unwrap().is_empty());
 
     let undone = undo_action(&s.db, &s.roots(), report.operation_id).unwrap();
-    assert_eq!(undone.undone, vec![copy]);
+    assert_eq!(undone_paths(&undone), [copy]);
 }
 
 #[test]
@@ -337,7 +337,7 @@ fn a_copy_undo_deleted_is_never_called_kept_when_the_log_fails_after() {
     let count = "SELECT count(*) FROM operations";
     let _: i64 = other_app.query_row(count, [], |row| row.get(0)).unwrap();
     let undone = undo_action(&s.db, &s.roots(), report.operation_id).unwrap();
-    assert_eq!(undone.undone, [s.path("visa/letter.pdf")]);
+    assert_eq!(undone_paths(&undone), [s.path("visa/letter.pdf")]);
     assert!(!s.path("visa/letter.pdf").exists());
     other_app.execute_batch("COMMIT").unwrap();
     // The log really was not saved; the next undo finds the file gone.

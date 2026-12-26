@@ -108,8 +108,8 @@ pub enum SkipReason {
 pub struct ActionUndoReport {
     /// What was undone, so the caller can say "put back" or "removed".
     pub kind: ActionKind,
-    /// Moved back to where it was (move, rename) or removed (copy).
-    pub undone: Vec<PathBuf>,
+    /// Moved from `to` back to `from` (move, rename), or removed from `to` (copy).
+    pub undone: Vec<DoneFile>,
     pub kept: Vec<KeptAction>,
     /// Files an earlier undo already dealt with.
     pub already_undone: usize,
@@ -380,7 +380,10 @@ pub fn undo_action(
             }
         };
         match outcome {
-            Ok(()) => report.undone.push(file.to.clone()),
+            Ok(()) => report.undone.push(DoneFile {
+                from: file.from.clone(),
+                to: file.to.clone(),
+            }),
             Err(reason) => report.kept.push(KeptAction {
                 path: file.to.clone(),
                 reason,

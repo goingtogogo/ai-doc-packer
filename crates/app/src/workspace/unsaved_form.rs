@@ -7,6 +7,7 @@ use std::sync::Arc;
 use gpui_kit::{App, AppContext as _, Context, PromptButton, PromptLevel, Window};
 
 use crate::keymap::Quit;
+use crate::preview::TEXT_REFUSED;
 use crate::preview::form::Values;
 use crate::quit_event;
 use crate::user_actions::FileAction;
@@ -23,10 +24,8 @@ pub(super) fn waiting_answers() -> [PromptButton; 3] {
 }
 
 // No full stops: the footer shows only a message's first sentence.
-const BUSY: &str = "the app was busy with your files; save it again in a moment";
-const TEXT_REFUSED: &str = "the text in the red box can't go into the PDF; change it or clear it, \
-     then save again";
-const BOX_REFUSED: &str = "one box can't be filled in, so it is as it was before; check the \
+const BUSY: &str = "The app was busy with your files; save it again in a moment";
+const BOX_REFUSED: &str = "One box can't be filled in, so it is as it was before; check the \
      form, then save again";
 
 /// What the user was about to do. If they do more while a question is open, the last of these
@@ -293,6 +292,10 @@ impl Workspace {
                 }
                 Some(filled) if made.refused.is_empty() => {
                     let pdf = filled.pdf.clone();
+                    // The user may have renamed or moved it meanwhile.
+                    let shown = workspace.preview.read(cx).path();
+                    let original = shown.map_or(original, |path| path.to_path_buf());
+                    let original = workspace.library.read(cx).path_now(original);
                     let action = FileAction::SaveFilled { original, pdf };
                     workspace
                         .library
@@ -324,7 +327,7 @@ impl Workspace {
 
     fn not_saved(&mut self, why: &str, cx: &mut Context<Self>) {
         self.unsaved.saving = None;
-        self.set_status(&format!("The filled copy was not saved: {why}"), cx);
+        self.set_status(&format!("The filled copy was not saved · {why}"), cx);
         self.stay_on_form(cx);
     }
 
