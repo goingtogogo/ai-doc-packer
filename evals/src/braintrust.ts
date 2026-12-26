@@ -3,7 +3,8 @@
 import type { GoldenCase, RunOutput, Verdict } from "./golden.ts";
 import { SCORER, scoreRun } from "./golden.ts";
 import type { GoldenResult } from "./golden-results.ts";
-import { BRAINTRUST_SERVICE, readBraintrustKey } from "./keychain.ts";
+import type { KeyProblem, KeyRead } from "./keychain.ts";
+import { BRAINTRUST_SERVICE } from "./keychain.ts";
 
 export const PROJECT = "ai-doc-manager";
 
@@ -95,17 +96,30 @@ function rowInput(run: GoldenRun): RowInput {
 /** Sends the experiment and returns where to see it. Swapped out in tests. */
 export type Uploader = (apiKey: string, golden: GoldenEval) => Promise<string>;
 
+const KEY_PROBLEMS: Record<KeyProblem, string> = {
+  missing: `no key in Keychain (service ${BRAINTRUST_SERVICE})`,
+  denied: "the key could not be read, because access to it was denied. The results file is saved. Next time, click Allow (not Always Allow) when macOS asks.",
+  unreadable: "the key could not be read from Keychain",
+};
+
+/** The experiment was made, but some or all of its rows did not arrive. */
+class RowsRefused extends Error {}
+
 /** Uploads the run, or says in one line why it was not uploaded. Never throws. */
 export async function uploadGolden(
   golden: GoldenEval,
-  readKey: () => string | null = readBraintrustKey,
+  readKey: () => KeyRead,
   upload: Uploader = uploadWithSdk,
 ): Promise<string> {
-  const apiKey = readKey();
-  if (apiKey === null) return `not uploaded to Braintrust: no key in Keychain (service ${BRAINTRUST_SERVICE})`;
+  const read = readKey();
+  if (read.key === null) return `not uploaded to Braintrust: ${KEY_PROBLEMS[read.problem]}`;
+  const apiKey = read.key;
   try {
     return `uploaded to Braintrust: ${(await upload(apiKey, golden)).replaceAll(apiKey, "<key hidden>")}`;
   } catch (error) {
+    if (error instanceof RowsRefused) {
+      return "not uploaded to Braintrust: the upload failed. The experiment linked above may be empty or incomplete. The results file is saved.";
+    }
     // Never the error's message: it holds the server's whole reply, which may quote the key.
     const status = (error as { status?: unknown } | null)?.status;
     const why = typeof status === "number" ? `its server answered with status ${status}` : "the upload failed";
@@ -114,16 +128,23 @@ export async function uploadGolden(
 }
 
 const uploadWithSdk: Uploader = async (apiKey, golden) => {
+  // The SDK prints server replies, which may quote the key, if this is set. `debugLogLevel`
+  // below does not cover the part that sends the rows.
+  delete process.env.BRAINTRUST_DEBUG_LOG_LEVEL;
   // Loaded here, so only a real upload pays for it.
   const { Eval, loginToState } = await import("braintrust");
+  // Eval() does not fail when the server refuses the rows: only this callback is told. Its
+  // error is not kept, as it holds the server's reply.
+  let rowsRefused = false;
+
   // The key is passed in, so the SDK never looks for one in env vars or `.env.braintrust`.
-  // Its debug output is off, even if BRAINTRUST_DEBUG_LOG_LEVEL is set: it prints server replies.
-  const state = await loginToState({ apiKey, debugLogLevel: false });
+  const state = await loginToState({ apiKey, debugLogLevel: false, onFlushError: () => { rowsRefused = true; } });
   const { summary } = await Eval(PROJECT, {
     ...golden,
     state,
     // Only the commit and branch: by default the SDK may also send the author and the diff.
     gitMetadataSettings: { collect: "some", fields: ["commit", "branch"] },
   });
+  if (rowsRefused) throw new RowsRefused();
   return summary.experimentUrl ?? summary.experimentName;
 };
