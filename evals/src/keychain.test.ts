@@ -8,13 +8,13 @@ test("the key is read from Keychain service aidm-braintrust", () => {
     calls.push([command, args]);
     return { status: 0, stdout: "test-key-not-real\n" };
   });
-  assert.deepEqual(key, { key: "test-key-not-real", denied: false });
+  assert.deepEqual(key, { key: "test-key-not-real" });
   assert.deepEqual(calls, [["/usr/bin/security", ["find-generic-password", "-s", "aidm-braintrust", "-w"]]]);
 });
 
 test("no item, or an empty one, means no key", () => {
-  for (const result of [{ status: 44, stdout: "" }, { status: 0, stdout: "  \n" }, { status: null, stdout: "" }]) {
-    assert.deepEqual(readBraintrustKey(() => result), { key: null, denied: false });
+  for (const result of [{ status: 44, stdout: "" }, { status: 0, stdout: "  \n" }]) {
+    assert.deepEqual(readBraintrustKey(() => result), { key: null, problem: "missing" });
   }
 });
 
@@ -22,7 +22,14 @@ test("a read macOS refuses is told apart from a missing key", () => {
   // `security` exits with the last byte of the macOS error: 128 is "User canceled the
   // operation" (-128), 51 "The user name or passphrase you entered is not correct" (-25293).
   for (const status of [128, 51]) {
-    assert.deepEqual(readBraintrustKey(() => ({ status, stdout: "" })), { key: null, denied: true });
+    assert.deepEqual(readBraintrustKey(() => ({ status, stdout: "" })), { key: null, problem: "denied" });
+  }
+});
+
+test("a read nobody was asked about is neither denied nor missing", () => {
+  // The tool did not start, or macOS could not show its prompt.
+  for (const status of [null, 36, 29]) {
+    assert.deepEqual(readBraintrustKey(() => ({ status, stdout: "" })), { key: null, problem: "unreadable" });
   }
 });
 

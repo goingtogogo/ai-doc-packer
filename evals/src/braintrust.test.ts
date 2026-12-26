@@ -96,7 +96,7 @@ test("the experiment is named after the results file and records the run, not pa
 
 test("with no key, nothing is uploaded and one line says so", async () => {
   let uploads = 0;
-  const line = await uploadGolden(golden, () => ({ key: null, denied: false }), async () => {
+  const line = await uploadGolden(golden, () => ({ key: null, problem: "missing" }), async () => {
     uploads += 1;
     return "url";
   });
@@ -106,14 +106,18 @@ test("with no key, nothing is uploaded and one line says so", async () => {
 
 test("a denied key read says access was denied, not that there is no key", async () => {
   let uploads = 0;
-  const line = await uploadGolden(golden, () => ({ key: null, denied: true }), async () => {
+  const line = await uploadGolden(golden, () => ({ key: null, problem: "denied" }), async () => {
     uploads += 1;
     return "url";
   });
   assert.equal(uploads, 0);
   assert.equal(
     line,
-    "not uploaded to Braintrust: the key could not be read, because access to it was denied. The results file is saved. Next time, click Allow when macOS asks.",
+    "not uploaded to Braintrust: the key could not be read, because access to it was denied. The results file is saved. Next time, click Allow (not Always Allow) when macOS asks.",
+  );
+  assert.equal(
+    await uploadGolden(golden, () => ({ key: null, problem: "unreadable" })),
+    "not uploaded to Braintrust: the key could not be read from Keychain",
   );
 });
 
@@ -124,7 +128,7 @@ test("uploadGolden has no default key reader, so a test cannot reach the real Ke
 
 test("with a key, the run is uploaded once with that key", async () => {
   const calls: Array<[string, GoldenEval]> = [];
-  const line = await uploadGolden(golden, () => ({ key: KEY, denied: false }), async (apiKey, evaluation) => {
+  const line = await uploadGolden(golden, () => ({ key: KEY }), async (apiKey, evaluation) => {
     calls.push([apiKey, evaluation]);
     return "https://braintrust.example/experiment";
   });
@@ -135,7 +139,7 @@ test("with a key, the run is uploaded once with that key", async () => {
 });
 
 test("a failed upload is one line with the status and never the server's reply", async () => {
-  const failWith = (error: unknown) => uploadGolden(golden, () => ({ key: KEY, denied: false }), async () => {
+  const failWith = (error: unknown) => uploadGolden(golden, () => ({ key: KEY }), async () => {
     throw error;
   });
   assert.equal(
@@ -146,7 +150,7 @@ test("a failed upload is one line with the status and never the server's reply",
 });
 
 test("a key in the experiment's address is hidden", async () => {
-  const line = await uploadGolden(golden, () => ({ key: KEY, denied: false }), async () => `https://braintrust.example/${KEY}/1`);
+  const line = await uploadGolden(golden, () => ({ key: KEY }), async () => `https://braintrust.example/${KEY}/1`);
   assert.equal(line, "uploaded to Braintrust: https://braintrust.example/<key hidden>/1");
 });
 
@@ -177,12 +181,13 @@ async function uploadToEchoingServer(t: TestContext, refuse: (path: string) => b
   const code = `
     import { goldenEval, uploadGolden } from "./src/braintrust.ts";
     const [result, runs] = ${JSON.stringify([result, runs])};
-    console.log(await uploadGolden(goldenEval(result, runs, "r.json"), () => ({ key: "${KEY}", denied: false })));`;
+    console.log(await uploadGolden(goldenEval(result, runs, "r.json"), () => ({ key: "${KEY}" })));`;
   const url = `http://127.0.0.1:${port}`;
   const run = await runChild(code, {
     BRAINTRUST_APP_URL: url,
     BRAINTRUST_API_URL: url,
-    BRAINTRUST_NUM_RETRIES: "0",
+    // The SDK prints a refused request only when it is about to try again.
+    BRAINTRUST_NUM_RETRIES: "1",
     // Makes the SDK print all it can.
     BRAINTRUST_DEBUG_LOG_LEVEL: "debug",
   });
@@ -204,8 +209,9 @@ test("the SDK's own debug output about a refused request is not shown", async (t
 
 test("an experiment whose rows are refused is said to be not uploaded", async (t) => {
   const run = await uploadToEchoingServer(t, (path) => path === "/logs3");
-  assert.deepEqual(run.refused, ["/logs3"], run.printed);
-  assert.match(run.printed, /^not uploaded to Braintrust: the upload failed\. The results file is saved\.$/m);
+  assert.deepEqual([...new Set(run.refused)], ["/logs3"], run.printed);
+  assert.ok(!run.printed.includes(KEY), run.printed);
+  assert.match(run.printed, /^not uploaded to Braintrust: the upload failed\. The experiment linked above may be empty or incomplete\. The results file is saved\.$/m);
   assert.doesNotMatch(run.printed, /^uploaded to Braintrust/m);
 });
 

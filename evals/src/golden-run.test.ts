@@ -15,6 +15,7 @@ const RUN = `
   import { main } from "./src/golden-run.ts";
   const security = (_command, args) => {
     appendFileSync(process.env.TEST_KEY_READS, args[2] + "\\n");
+    if (args[2] === "aidm-braintrust") return { status: Number(process.env.TEST_BRAINTRUST_STATUS), stdout: "" };
     if (args[2] !== "aidm-nebius" || process.env.TEST_NO_KEY) return { status: 44, stdout: "" };
     return { status: 0, stdout: "${KEY}\\n" };
   };
@@ -22,7 +23,7 @@ const RUN = `
 
 /** Runs the golden set in its own process. `classify` and `answer` are what the fake `docpack`
  * does for `classify`, and for `ask` and `pack`; the key it got is in `stdin`. */
-async function goldenRun(t: TestContext, options: { classify?: string; answer?: string; noKey?: boolean }) {
+async function goldenRun(t: TestContext, options: { classify?: string; answer?: string; noKey?: boolean; braintrustStatus?: number }) {
   const dir = tempDir(t);
   const log = join(dir, "calls.txt");
   const keyReads = join(dir, "key-reads.txt");
@@ -47,6 +48,7 @@ async function goldenRun(t: TestContext, options: { classify?: string; answer?: 
     TEST_RESULTS: resultsDir,
     TEST_KEY_READS: keyReads,
     TEST_NO_KEY: options.noKey ? "1" : "",
+    TEST_BRAINTRUST_STATUS: String(options.braintrustStatus ?? 44),
   });
   const lines = (file: string) => (existsSync(file) ? readFileSync(file, "utf8").trim().split("\n") : []);
   const results = existsSync(resultsDir)
@@ -70,6 +72,12 @@ test("without the model's key docpack is never called", async (t) => {
   assert.deepEqual(run.calls, []);
   assert.deepEqual(run.keyReads, ["aidm-nebius"]);
   assert.match(run.printed, /Couldn't read the model's API key/);
+});
+
+test("clicking Deny for the Braintrust key is said at the end of the run", async (t) => {
+  const run = await goldenRun(t, { braintrustStatus: 128 });
+  assert.equal(run.status, 0, run.printed);
+  assert.match(run.printed, /^not uploaded to Braintrust: .* access to it was denied\./m);
 });
 
 test("a key docpack prints back reaches neither the screen nor the results file", async (t) => {
