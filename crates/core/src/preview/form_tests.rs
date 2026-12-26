@@ -286,12 +286,16 @@ fn a_signed_form_is_not_filled() {
     // The kind of field can be on its parent.
     let above = at(1, &format!("/Parent 10 0 R /T (signature) {signature}"));
     let parent = "/Subtype /None /FT /Sig /Kids [9 0 R]";
+    // As signing apps write it: the signature is an object of its own.
+    let elsewhere = at(1, "/FT /Sig /T (signature) /V 10 0 R");
+    let object = "/Type /Sig /ByteRange [0 1 2 3] /Contents <00>";
     let wanted = [(id(0), text("x"))];
     let unsigned = form_pdf(&[&name, &empty], &[]);
     assert!(may_change(&unsigned) && fill(&unsigned, &wanted).is_ok());
     for pdf in [
         form_pdf(&[&name, &signed], &[]),
         form_pdf(&[&name, &above], &[parent]),
+        form_pdf(&[&name, &elsewhere], &[object]),
     ] {
         assert!(!may_change(&pdf));
         assert_eq!(fill(&pdf, &wanted), Err(CantFill));

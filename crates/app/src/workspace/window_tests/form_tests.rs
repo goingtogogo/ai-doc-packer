@@ -579,9 +579,15 @@ fn letters_no_pdf_can_hold_do_not_empty_the_box(cx: &mut TestAppContext) {
     window.click_middle(NAME);
     paste(&mut window, "\u{feff}Jor\u{c}dan");
     assert_eq!(window.boxes()[0], "Jor dan");
+    // Cleaning the text drops the box's undo steps, as they no longer fit it.
+    window.press("cmd-z");
+    assert_eq!(window.boxes()[0], "Jor dan");
     window.click_middle(LONG);
+    window.type_text("é");
     paste(&mut window, "a\u{1}b\r\nc");
-    assert_eq!(window.boxes()[4], "a b\nc");
+    assert_eq!(window.boxes()[4], "éa b\nc");
+    window.press("cmd-z");
+    assert_eq!(window.boxes()[4], "éa b\nc");
     window.save();
     assert_eq!(window.saved_name("a (filled).pdf"), "Jor dan");
 }
