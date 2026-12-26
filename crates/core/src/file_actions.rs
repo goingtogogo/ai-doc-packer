@@ -1,6 +1,5 @@
-//! The user's own moves, renames and copies in the file list (ADR 0009). The agent and
-//! Apply never call these; Apply shares only `make_file` and `remove_copy`. Only inside added folders, nothing is overwritten, every file
-//! is logged, and undo acts only on a file that is still the one it left.
+//! The user's own moves, renames and copies in the file list (ADR 0009). Pack Apply shares
+//! only `make_file` and `remove_copy`; the agent calls nothing here.
 
 use std::fs;
 use std::io;
@@ -66,8 +65,8 @@ pub enum SkipReason {
     FolderRefused,
     #[error("the disk is full")]
     DiskFull,
-    /// The target folder was moved or renamed while the file was being copied.
-    #[error("the target folder was moved or renamed at the same time")]
+    /// The target folder was moved or renamed, or its disk ejected, during the copy.
+    #[error("the target folder was moved or renamed, or its disk was disconnected")]
     FolderMoved,
     /// Another app changed the file now at this path while it was being copied or moved. It
     /// was left as it is, and it is not logged.
@@ -94,6 +93,9 @@ pub enum SkipReason {
     /// The disk cannot rename without the risk of overwriting (some exFAT or network disks).
     #[error("this disk cannot rename files safely")]
     DiskCannotMove,
+    /// Another app was writing the index for longer than we wait.
+    #[error("the index is in use by another copy of the app or docpack")]
+    IndexBusy,
     /// Anything else, with the raw error: for the code, not for the user.
     #[error("{0}")]
     Failed(String),
@@ -137,6 +139,11 @@ pub enum UndoKeep {
     SourceNoPermission,
     /// The file itself is on a drive that is not connected.
     DriveMissing,
+    /// Same inode and bytes, but the disk has another number since it was reconnected, so it
+    /// may be another file.
+    DiskChanged,
+    /// Another app was writing the index for longer than we wait. Nothing was deleted.
+    IndexBusy,
     /// Something else now has the name the file had before the move.
     OldPlaceTaken,
     /// The file, or where it would go back to, is no longer in a folder the user added.
@@ -356,7 +363,7 @@ fn move_one(
             Err(MoveFail::Unsupported) => return Err(SkipReason::DiskCannotMove),
             Err(MoveFail::Refused(err)) => return Err(failed(err)),
             Err(MoveFail::LeftAsIs) => return Err(SkipReason::ChangedMeanwhile(to)),
-            Err(MoveFail::Failed(message)) => return Err(SkipReason::Failed(message)),
+            Err(MoveFail::Failed(err)) => return Err(log_reason(err)),
         }
     }
     Err(SkipReason::Failed(format!("no free name for {name}")))
@@ -381,7 +388,7 @@ fn undo_move(db: &IndexDb, operation_id: i64, file: &LoggedAction) -> Result<(),
         )),
         Err(MoveFail::Refused(err)) => Err(UndoKeep::Failed(err.to_string())),
         Err(MoveFail::LeftAsIs) => Err(UndoKeep::Changed),
-        Err(MoveFail::Failed(message)) => Err(UndoKeep::Failed(message)),
+        Err(MoveFail::Failed(err)) => Err(log_keep(err)),
     }
 }
 
@@ -421,9 +428,8 @@ pub(crate) fn remove_copy(
         .map(|path| Ok((path, check_source(path, copy.hash, copy.id)?)));
     let copy_stamp = check_same(copy.path, copy.hash, copy.id)?;
     let source = source.transpose()?;
-    let as_failed = |err: DbError| UndoKeep::Failed(err.to_string());
-    let tx = db.transaction().map_err(as_failed)?;
-    log(&tx).map_err(as_failed)?;
+    let tx = db.transaction().map_err(log_keep)?;
+    log(&tx).map_err(log_keep)?;
     // Either may have been saved again or deleted during the checks, or while the log waited.
     if source.is_some_and(|(path, stamp)| !stamp.still_at(path)) {
         return Err(UndoKeep::SourceGone);
@@ -433,7 +439,9 @@ pub(crate) fn remove_copy(
     }
     // Dropping `tx` on an error rolls the log back, so the copy stays logged.
     fs::remove_file(copy.path).map_err(|err| UndoKeep::Failed(err.to_string()))?;
-    tx.commit().map_err(|err| as_failed(err.into()))
+    // It is gone now, so a failed log changes nothing: the next undo finds it missing.
+    let _ = tx.commit();
+    Ok(())
 }
 
 /// Checks that the original still holds the copy's bytes: undo never removes what may be
@@ -476,11 +484,14 @@ fn check_same(path: &Path, hash: &str, id: (u64, u64)) -> Result<Stamp, UndoKeep
         // `open_no_follow` refuses a symlink, so a file swapped for a link lands here.
         _ => UndoKeep::Unreadable,
     })?;
-    if stamp.id != id {
+    if stamp.id.1 != id.1 {
         return Err(UndoKeep::Replaced);
     }
     if found != hash {
         return Err(UndoKeep::Changed);
+    }
+    if stamp.id.0 != id.0 {
+        return Err(UndoKeep::DiskChanged);
     }
     Ok(stamp)
 }
@@ -524,7 +535,8 @@ enum MoveFail {
     /// The log failed, and the file at the new name was changed before it could be taken
     /// back: it stays there, not logged.
     LeftAsIs,
-    Failed(String),
+    /// The log failed; the file is where it was.
+    Failed(DbError),
 }
 
 /// Move `from` to `to` without touching anything at `to`, and write `log` in the same
@@ -539,21 +551,20 @@ fn move_logged(
     if fs::symlink_metadata(to).is_ok() && !same_file_other_case(from, to) {
         return Err(MoveFail::Taken);
     }
-    let failed = |err: DbError| MoveFail::Failed(err.to_string());
-    let tx = db.transaction().map_err(failed)?;
+    let tx = db.transaction().map_err(MoveFail::Failed)?;
     // Before the rename: this may wait for another app's re-index, and a file waiting under
     // its new name could be replaced by then.
-    log(&tx).map_err(failed)?;
+    log(&tx).map_err(MoveFail::Failed)?;
     let stamp = Stamp::at(from).map_err(MoveFail::Refused)?;
     give_name(from, to).map_err(move_fail)?;
     tx.commit()
-        .map_err(|err| take_back(from, to, &stamp, err.to_string()))
+        .map_err(|err| take_back(from, to, &stamp, err.into()))
 }
 
 /// Undoes a rename whose log failed, but only if `to` is still the file that was renamed.
-fn take_back(from: &Path, to: &Path, stamp: &Stamp, message: String) -> MoveFail {
+fn take_back(from: &Path, to: &Path, stamp: &Stamp, err: DbError) -> MoveFail {
     if stamp.still_at(to) && give_name(to, from).is_ok() {
-        MoveFail::Failed(message)
+        MoveFail::Failed(err)
     } else {
         MoveFail::LeftAsIs
     }
@@ -720,6 +731,24 @@ fn failed<E: ToString>(err: E) -> SkipReason {
     SkipReason::Failed(err.to_string())
 }
 
+/// Why a file was not copied or moved, when only the log failed.
+fn log_reason(err: DbError) -> SkipReason {
+    if err.is_busy() {
+        SkipReason::IndexBusy
+    } else {
+        failed(err)
+    }
+}
+
+/// The same for a file undo left alone.
+fn log_keep(err: DbError) -> UndoKeep {
+    if err.is_busy() {
+        UndoKeep::IndexBusy
+    } else {
+        UndoKeep::Failed(err.to_string())
+    }
+}
+
 fn io_reason(err: io::Error) -> SkipReason {
     match err.kind() {
         io::ErrorKind::NotFound => SkipReason::Missing,
@@ -741,6 +770,7 @@ fn copy_reason(err: ApplyError) -> SkipReason {
 fn create_reason(err: ApplyError) -> SkipReason {
     match copy_reason(err) {
         SkipReason::DiskFull => SkipReason::DiskFull,
+        SkipReason::Missing => SkipReason::FolderMoved,
         _ => SkipReason::FolderRefused,
     }
 }

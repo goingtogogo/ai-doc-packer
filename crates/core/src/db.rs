@@ -65,6 +65,14 @@ pub enum DbError {
     Stopped,
 }
 
+impl DbError {
+    /// Another app or `docpack` was writing the index for longer than we wait.
+    pub fn is_busy(&self) -> bool {
+        matches!(self, DbError::Sqlite(err)
+            if err.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy))
+    }
+}
+
 /// An open index database.
 pub struct IndexDb {
     conn: Connection,

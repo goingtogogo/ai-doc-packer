@@ -8,6 +8,7 @@ use doc_packer_core::apply::{
     ApplyError, ApplyPlan, KeepReason, PlanItem, UndoReport, apply, undo,
 };
 use doc_packer_core::db::IndexDb;
+use doc_packer_core::file_actions::SkipReason;
 use doc_packer_core::index::{file_name, hash_file};
 use doc_packer_core::packs::Pack;
 use doc_packer_core::picker::preferred_file_paths;
@@ -72,6 +73,12 @@ pub fn apply_saved_plan(db_path: &Path, plan_id: i64, pack: &Pack, target: &Path
             operation_id,
             cause,
         }) => failed(stopped_text(&cause), Some(operation_id)),
+        Err(ApplyError::Db(err)) if err.is_busy() => failed(
+            "Nothing was copied: another copy of the app or docpack is using the index. Wait for \
+             it to finish, then try again."
+                .into(),
+            None,
+        ),
         Err(err) => failed(format!("Nothing was copied: {err}"), None),
     }
 }
@@ -81,6 +88,10 @@ fn stopped_text(cause: &ApplyError) -> String {
         ApplyError::NotCopied { path, reason } => {
             format!("{}: {}", file_name(path), skip_text("copied", reason))
         }
+        ApplyError::NoReadme(SkipReason::Failed(_)) => {
+            "README.txt: it could not be saved; try again".into()
+        }
+        ApplyError::NoReadme(reason) => format!("README.txt: {}", skip_text("saved", reason)),
         other => other.to_string(),
     };
     format!("The apply stopped part-way. {why}. Undo (⌘Z) removes what was copied before that.")
@@ -158,8 +169,7 @@ pub fn build_apply_plan(
 pub struct UndoOutcome {
     pub lines: Vec<String>,
     /// Some files were kept for a reason a second undo may clear (a failed delete, a disk
-    /// that is not connected), so
-    /// Undo stays available.
+    /// that is not connected), so Undo stays available.
     pub retry_possible: bool,
 }
 
@@ -213,7 +223,12 @@ pub fn undo_outcome(report: &UndoReport, readme: Option<&Path>) -> UndoOutcome {
     let retry_possible = report.kept.iter().any(|kept| {
         matches!(
             kept.reason,
-            KeepReason::CouldNotRemove | KeepReason::SourceUnreadable | KeepReason::DriveMissing
+            KeepReason::CouldNotRemove
+                | KeepReason::Unreadable
+                | KeepReason::SourceUnreadable
+                | KeepReason::DriveMissing
+                | KeepReason::DiskChanged
+                | KeepReason::IndexBusy
         )
     });
     UndoOutcome {
@@ -239,7 +254,10 @@ pub fn keep_reason_text(reason: KeepReason) -> &'static str {
         KeepReason::Changed => "kept, it was edited after the copy",
         KeepReason::Replaced => "kept, another file now sits at this path",
         KeepReason::UsedByLaterApply => "kept, a later apply made this file",
-        KeepReason::Unreadable => "kept, it could not be read to check it",
+        KeepReason::Unreadable => {
+            "kept, it could not be read to check it; allow the app to read it in Finder (⌘I), \
+             then Undo again; earlier steps wait for this one; to skip it, restart the app"
+        }
         KeepReason::SourceGone => {
             "kept, its original is gone or changed, so this may be the last copy"
         }
@@ -250,7 +268,16 @@ pub fn keep_reason_text(reason: KeepReason) -> &'static str {
         }
         KeepReason::DriveMissing => {
             "kept, its disk is not connected; connect it, then Undo again; earlier steps wait for \
-             this one"
+             this one; to skip it, restart the app"
+        }
+        KeepReason::DiskChanged => {
+            "kept, its disk was disconnected since, so the app can't be sure it is still the same \
+             file; if you don't need it, move it to the Trash, then Undo again; earlier steps \
+             wait for this one; to skip it, restart the app"
+        }
+        KeepReason::IndexBusy => {
+            "kept, another copy of the app or docpack is using the index; wait for it to finish, \
+             then Undo again"
         }
         KeepReason::CouldNotRemove => "kept, deleting it failed; Undo again to retry",
         KeepReason::MovedByYou => "kept, you moved or renamed it, so it is yours now",
@@ -260,7 +287,6 @@ pub fn keep_reason_text(reason: KeepReason) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use doc_packer_core::file_actions::SkipReason;
     use doc_packer_core::packs::parse_pack;
     use doc_packer_core::verify::{VerifiedItem, VerifiedPlan};
     use std::fs;
@@ -599,6 +625,42 @@ requirements:
             "The apply stopped part-way. p60.pdf: not copied, the disk is full; free some \
              space, then try again. Undo (⌘Z) removes what was copied before that."
         );
+    }
+
+    #[test]
+    fn a_failed_readme_is_not_blamed_on_a_document() {
+        let busy = stopped_text(&ApplyError::NoReadme(SkipReason::IndexBusy));
+        assert!(
+            busy.contains("README.txt: not saved, another copy of the app or docpack is using"),
+            "{busy}"
+        );
+        let failed = stopped_text(&ApplyError::NoReadme(SkipReason::Failed("raw".into())));
+        assert!(failed.contains("README.txt: it could not be saved; try again."));
+        assert!(!failed.contains("raw"));
+    }
+
+    #[test]
+    fn a_file_undo_could_not_check_keeps_its_step_and_names_the_way_out() {
+        for (reason, says) in [
+            (KeepReason::Unreadable, "to skip it, restart the app"),
+            (KeepReason::DriveMissing, "to skip it, restart the app"),
+            (
+                KeepReason::DiskChanged,
+                "can't be sure it is still the same file",
+            ),
+            (KeepReason::IndexBusy, "wait for it to finish"),
+        ] {
+            let report = UndoReport {
+                kept: vec![doc_packer_core::apply::KeptFile {
+                    path: PathBuf::from("/Volumes/stick/01-passport.pdf"),
+                    reason,
+                }],
+                ..UndoReport::default()
+            };
+            let outcome = undo_outcome(&report, None);
+            assert!(outcome.retry_possible, "{reason:?}");
+            assert!(outcome.lines[1].contains(says), "{:?}", outcome.lines);
+        }
     }
 
     #[test]

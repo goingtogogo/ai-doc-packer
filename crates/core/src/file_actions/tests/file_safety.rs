@@ -106,7 +106,7 @@ fn a_file_saved_while_the_log_is_busy_is_never_deleted() {
     let save = |copy: &Path| save_as_new(copy, theirs);
     let (failed, left) = name_a_copy_while_the_log_is_busy(false, save);
     assert_eq!(left.as_deref(), Some(&theirs[..]));
-    assert!(matches!(failed, SkipReason::Failed(_)), "{failed:?}");
+    assert_eq!(failed, SkipReason::IndexBusy);
 
     // The second one writes into our own file, so it keeps its inode.
     let write_into = |copy: &Path| fs::write(copy, theirs).unwrap();
@@ -156,7 +156,7 @@ fn a_file_changed_after_the_rename_is_not_taken_back() {
         fs::rename(&hidden, &to).unwrap();
         change(&to, b"their own letter");
 
-        let failed = take_back(&hidden, &to, &stamp, "log failed".into());
+        let failed = take_back(&hidden, &to, &stamp, DbError::InMemory);
         assert!(matches!(failed, MoveFail::LeftAsIs));
         assert_eq!(fs::read(&to).unwrap(), b"their own letter");
     }
@@ -290,4 +290,69 @@ fn undo_keeps_its_step_while_the_copys_own_drive_is_ejected() {
 
     let undone = undo_action(&s.db, &[stick], operation).unwrap();
     assert_eq!(undone.kept[0].reason, UndoKeep::DriveMissing);
+}
+
+#[test]
+fn a_target_folder_that_is_gone_before_the_copy_starts_is_named_as_the_problem() {
+    let s = Setup::new();
+    let letter = outside_letter(&s);
+    let visa = s.path("visa");
+    fs::remove_dir(&visa).unwrap();
+    let failed = start_copy(&copy_job(&s, letter.to_str().unwrap(), &visa));
+    assert_eq!(failed.err(), Some(SkipReason::FolderMoved));
+}
+
+#[test]
+fn undo_never_touches_a_file_on_a_disk_that_changed_its_number() {
+    let s = Setup::new();
+    let letter = outside_letter(&s);
+    let copied = drop_into(&s, std::slice::from_ref(&letter), &s.path("visa"));
+    let passport = [s.path("passport.pdf")];
+    let moved = move_files(&s.db, &s.roots(), &passport, &s.path("visa")).unwrap();
+    // As if macOS gave the reconnected disk another number.
+    let tx = s.db.transaction().unwrap();
+    tx.execute("UPDATE file_actions SET dev = dev + 1", [])
+        .unwrap();
+    tx.commit().unwrap();
+    for operation in [copied.operation_id, moved.operation_id] {
+        let undone = undo_action(&s.db, &s.roots(), operation).unwrap();
+        assert_eq!(undone.kept[0].reason, UndoKeep::DiskChanged);
+    }
+    assert_eq!(names(&s.path("visa")), ["letter.pdf", "passport.pdf"]);
+
+    // Edited too: that is the reason that matters.
+    fs::write(s.path("visa/letter.pdf"), b"edited").unwrap();
+    let undone = undo_action(&s.db, &s.roots(), copied.operation_id).unwrap();
+    assert_eq!(undone.kept[0].reason, UndoKeep::Changed);
+}
+
+#[test]
+fn a_copy_undo_deleted_is_never_called_kept_when_the_log_fails_after() {
+    let mut s = Setup::new();
+    let other_app = with_db_file(&mut s);
+    let letter = outside_letter(&s);
+    let report = drop_into(&s, &[letter], &s.path("visa"));
+    // A reader lets undo write its log row, but not save it.
+    other_app.execute_batch("BEGIN").unwrap();
+    let count = "SELECT count(*) FROM operations";
+    let _: i64 = other_app.query_row(count, [], |row| row.get(0)).unwrap();
+    let undone = undo_action(&s.db, &s.roots(), report.operation_id).unwrap();
+    assert_eq!(undone.undone, [s.path("visa/letter.pdf")]);
+    assert!(!s.path("visa/letter.pdf").exists());
+    other_app.execute_batch("COMMIT").unwrap();
+    // The log really was not saved; the next undo finds the file gone.
+    let again = undo_action(&s.db, &s.roots(), report.operation_id).unwrap();
+    assert_eq!(again.kept[0].reason, UndoKeep::Gone);
+}
+
+#[test]
+fn undo_says_when_the_index_is_busy_and_deletes_nothing() {
+    let mut s = Setup::new();
+    let other_app = with_db_file(&mut s);
+    let letter = outside_letter(&s);
+    let report = drop_into(&s, &[letter], &s.path("visa"));
+    other_app.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let undone = undo_action(&s.db, &s.roots(), report.operation_id).unwrap();
+    assert_eq!(undone.kept[0].reason, UndoKeep::IndexBusy);
+    assert!(s.path("visa/letter.pdf").exists());
 }

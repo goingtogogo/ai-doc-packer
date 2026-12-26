@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use super::{
     DoneFile, MoveFail, SkipReason, Stamp, copy_reason, create_reason, failed, inside, io_reason,
-    is_unsupported, move_logged, resolve_folder, split_name,
+    is_unsupported, log_reason, move_logged, resolve_folder, split_name,
 };
 use crate::apply::{
     ApplyError, MAX_SUFFIX, copy_and_hash, create_new_with_suffix, file_id, suffixed_name,
@@ -105,7 +105,7 @@ pub(super) fn start_copy(job: &Job) -> Result<Hidden, SkipReason> {
             job.content.source().unwrap_or_default(),
             path_text,
         )
-        .map_err(failed)?;
+        .map_err(log_reason)?;
     match OpenOptions::new().write(true).create_new(true).open(&path) {
         Ok(file) => {
             // Tells a second running app that this is no leftover. Some disks have no locks.
@@ -144,7 +144,7 @@ pub(super) fn finish_copy(job: &Job, hidden: &mut Hidden) -> Result<IndexedFile,
             Err(MoveFail::OtherDisk) => Err(SkipReason::OtherDisk),
             Err(MoveFail::Refused(err)) => Err(folder_reason(err)),
             Err(MoveFail::LeftAsIs) => Err(SkipReason::ChangedMeanwhile(copy.path)),
-            Err(MoveFail::Failed(message)) => Err(SkipReason::Failed(message)),
+            Err(MoveFail::Failed(err)) => Err(log_reason(err)),
         };
     }
     Err(SkipReason::Failed(format!("no free name for {}", job.stem)))
@@ -194,17 +194,17 @@ fn write_final(
     let to_text = to.to_string_lossy();
     job.db
         .log_half_written(job.operation_id, &hidden.to_string_lossy(), &to_text, ino)
-        .map_err(failed)?;
+        .map_err(log_reason)?;
 
     file.rewind().map_err(io_reason)?;
     let hash = copy_and_hash(hidden, file).map_err(copy_reason)?;
     save_to_disk(file).map_err(io_reason)?;
     let (mut copy, id) = describe(file, hash).map_err(failed)?;
     copy.path = to.to_path_buf();
-    let tx = job.db.transaction().map_err(failed)?;
-    forget_unfinished(&tx, &to_text).map_err(failed)?;
-    log_copy(&tx, job, &copy, id).map_err(failed)?;
-    tx.commit().map_err(failed)?;
+    let tx = job.db.transaction().map_err(log_reason)?;
+    forget_unfinished(&tx, &to_text).map_err(log_reason)?;
+    log_copy(&tx, job, &copy, id).map_err(log_reason)?;
+    tx.commit().map_err(|err| log_reason(err.into()))?;
     Ok(copy)
 }
 
@@ -368,7 +368,7 @@ fn original_has(original: &Path, hidden: &Path, whole: bool) -> bool {
 }
 
 /// Inside the added `roots`, or directly in the folder the user picked for the Apply that was
-/// writing it. A folder taken off the list, or swapped for a link to elsewhere, is not ours.
+/// writing it. A folder swapped for a link to elsewhere is not ours.
 fn may_clean(db: &IndexDb, path: &Path, roots: &[PathBuf]) -> Result<bool, DbError> {
     let now = resolve_folder(path);
     if inside(&now, roots) {

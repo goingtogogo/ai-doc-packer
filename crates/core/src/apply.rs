@@ -1,6 +1,5 @@
-//! Apply and undo (spec §7.7, ADR 0004). Sources are only read, and nothing is overwritten;
-//! undo deletes only unchanged files this apply logged. Each file is made and removed the
-//! same safe way as a copy in the file list (ADR 0009).
+//! Apply and undo (spec §7.7, ADR 0004). Sources are only read and nothing is overwritten;
+//! files are made and removed the same safe way as a copy in the file list (ADR 0009).
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -92,6 +91,11 @@ pub enum KeepReason {
     SourceUnreadable,
     /// The copy itself is on a drive that is not connected. A later undo tries again.
     DriveMissing,
+    /// Same inode and bytes, but its disk has another number since it was reconnected, so it
+    /// may be another file. Never deleted.
+    DiskChanged,
+    /// Another app was writing the index for longer than we wait. A later undo tries again.
+    IndexBusy,
     /// The user moved or renamed it in the file list, so it is theirs now (ADR 0009).
     MovedByYou,
     /// It matched, but deleting it failed (for example a read-only folder). Undo went on
@@ -111,14 +115,16 @@ pub enum ApplyError {
     BadSource { path: PathBuf },
     #[error("I/O error at {}: {source}", path.display())]
     Io { path: PathBuf, source: io::Error },
-    /// One file could not be made; `path` is its original, or `README.txt`.
+    /// The file at `path` could not be copied.
     #[error("{} was not copied: {reason}", path.display())]
     NotCopied { path: PathBuf, reason: SkipReason },
+    #[error("README.txt was not written: {0}")]
+    NoReadme(SkipReason),
     /// Every name from `-2` up to the limit was taken. Not expected in practice.
     #[error("no free name for {} in the target folder", name)]
     NoFreeName { name: String },
-    /// The apply failed after it had started copying. Every file it created is logged
-    /// under `operation_id`, so `undo(operation_id)` removes them.
+    /// The apply failed after it had started copying. `undo(operation_id)` removes what it
+    /// made, except a file the cause says another app changed: that one is not logged.
     #[error("apply stopped part-way; undo operation {operation_id} to remove its copies: {cause}")]
     Incomplete {
         operation_id: i64,
@@ -206,10 +212,7 @@ fn copy_all(
         ext: "txt",
         log_as: LogAs::Apply,
     });
-    let readme = readme.map_err(|reason| ApplyError::NotCopied {
-        path: target_dir.join("README.txt"),
-        reason,
-    })?;
+    let readme = readme.map_err(ApplyError::NoReadme)?;
     files.push(CreatedFile {
         path: readme.path,
         source: None,
@@ -279,6 +282,8 @@ fn keep_reason(reason: UndoKeep) -> KeepReason {
         UndoKeep::SourceGone => KeepReason::SourceGone,
         UndoKeep::SourceUnreadable | UndoKeep::SourceNoPermission => KeepReason::SourceUnreadable,
         UndoKeep::DriveMissing => KeepReason::DriveMissing,
+        UndoKeep::DiskChanged => KeepReason::DiskChanged,
+        UndoKeep::IndexBusy => KeepReason::IndexBusy,
         // The last two are for moves only.
         UndoKeep::Gone
         | UndoKeep::Failed(_)

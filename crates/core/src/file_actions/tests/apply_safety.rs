@@ -82,7 +82,7 @@ fn a_file_saved_while_apply_waits_for_the_log_is_never_deleted() {
     let copy = Content::CopyOf(letter.to_str().unwrap());
     let (failed, left) = save_while_apply_waits(copy, "01-letter", "pdf");
     assert_eq!(left, b"their own file");
-    assert!(matches!(failed, SkipReason::Failed(_)), "{failed:?}");
+    assert_eq!(failed, SkipReason::IndexBusy);
 
     let readme = Content::Bytes(b"the checklist");
     let (_, left) = save_while_apply_waits(readme, "README", "txt");
@@ -291,4 +291,30 @@ fn a_leftover_another_app_is_still_writing_is_kept() {
     .unwrap();
     remove_unfinished_copies(&s.db, &s.roots()).unwrap();
     assert!(hidden.path.exists());
+}
+
+#[test]
+fn undo_of_an_apply_tells_an_ejected_original_and_a_changed_disk_apart() {
+    let s = Setup::new();
+    let letter = outside_letter(&s);
+    let applied = apply::apply(&s.db, &letter_plan(&letter), &s.path("visa")).unwrap();
+    let set = |change: &str| {
+        let tx = s.db.transaction().unwrap();
+        tx.execute(change, []).unwrap();
+        tx.commit().unwrap();
+    };
+    let reasons = || -> Vec<KeepReason> {
+        let undone = apply::undo(&s.db, applied.operation_id).unwrap();
+        undone.kept.iter().map(|kept| kept.reason).collect()
+    };
+    set("UPDATE operation_files SET dev = dev + 1");
+    let disk_changed = KeepReason::DiskChanged;
+    assert_eq!(reasons(), [disk_changed, disk_changed]);
+    set("UPDATE operation_files SET dev = dev - 1");
+    set(
+        "UPDATE operation_files SET source_path = '/Volumes/doc-packer not there/letter.pdf'
+         WHERE source_path IS NOT NULL",
+    );
+    assert_eq!(reasons(), [KeepReason::SourceUnreadable]);
+    assert_eq!(names(&s.path("visa")), ["01-letter.pdf"]);
 }

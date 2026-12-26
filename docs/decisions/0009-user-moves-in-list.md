@@ -80,6 +80,9 @@ user is told.
 - **An original or a copy that can't be read right now** (its drive is ejected, or no
   permission) keeps its ⌘Z step. Older steps wait for it until the user moves the copy to the
   Trash or restarts the app.
+- **A disk with another number.** macOS can give a stick a new device number when it is
+  reconnected. If only that differs, the file may still be another one, so undo never deletes
+  or moves it, says so, and keeps the step.
 
 Known limits:
 - A hidden leftover stays for good if its folder was moved or renamed during the copy, if the
@@ -87,6 +90,7 @@ Known limits:
 - If the app stops between the rename and saving the log, the complete copy is there but not
   logged, so ⌘Z can't remove it.
 - On exFAT and FAT, a quit in the moment between making the file and marking it half-written
-  leaves a file of at most one byte. A cut-off file whose folder was then renamed is listed.
+  leaves a file of at most one byte. A quit after the second write but before the log is saved
+  leaves a whole copy that undo doesn't know. A cut-off file whose folder was then renamed is listed.
 - Only the app cleans up, not `docpack`. What a stopped `docpack apply` left goes at the app's
   next start, if both use the same database (they do by default).

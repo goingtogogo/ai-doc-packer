@@ -229,6 +229,9 @@ pub fn undo(db_path: &Path, roots: &[PathBuf], operation_id: i64) -> anyhow::Res
                     | UndoKeep::SourceUnreadable
                     | UndoKeep::SourceNoPermission
                     | UndoKeep::DriveMissing
+                    | UndoKeep::DiskChanged
+                    | UndoKeep::Unreadable
+                    | UndoKeep::IndexBusy
             )
         }),
     })
@@ -301,7 +304,10 @@ pub(crate) fn skip_text(verb: &str, reason: &SkipReason) -> String {
             format!("not {verb}, the disk is full; free some space, then try again")
         }
         SkipReason::FolderMoved => {
-            format!("not {verb}, its new folder was moved or renamed at the same time; try again")
+            format!(
+                "not {verb}, its new folder is no longer there; it was moved or renamed, or its \
+                 disk was disconnected; check it, then try again"
+            )
         }
         SkipReason::ChangedMeanwhile(path) => format!(
             "another app changed {} at the same time, so it was left as it is and ⌘Z can't undo \
@@ -323,6 +329,10 @@ pub(crate) fn skip_text(verb: &str, reason: &SkipReason) -> String {
             "this disk cannot move files without risking an overwrite; copy it instead (⌘C, ⌘V)"
                 .into()
         }
+        SkipReason::IndexBusy => format!(
+            "not {verb}, another copy of the app or docpack is using the index; wait for it to \
+             finish, then try again"
+        ),
         SkipReason::Failed(_) => format!(
             "not {verb}, it could not be read or saved; check that it opens in Finder, \
              then try again"
@@ -350,12 +360,18 @@ fn undo_message(report: &ActionUndoReport) -> String {
 const SKIP_THIS_STEP: &str = "earlier steps wait for this one; to skip it, move the copy to the \
      Trash, then press ⌘Z";
 
+/// For a file the user may want to keep where it is.
+const SKIP_BY_RESTART: &str = "earlier steps wait for this one; to skip it, restart the app";
+
 fn keep_text(reason: &UndoKeep) -> String {
     match reason {
         UndoKeep::Gone => "it is no longer there".into(),
         UndoKeep::Changed => "it was edited after".into(),
         UndoKeep::Replaced => "another file is there now".into(),
-        UndoKeep::Unreadable => "it could not be read".into(),
+        UndoKeep::Unreadable => format!(
+            "it could not be read; change its permissions in Finder (⌘I), then press ⌘Z again; \
+             {SKIP_BY_RESTART}"
+        ),
         UndoKeep::SourceGone => "its original is gone or changed".into(),
         UndoKeep::SourceUnreadable => format!(
             "its original can't be read right now; connect its disk, then press ⌘Z again; \
@@ -365,8 +381,15 @@ fn keep_text(reason: &UndoKeep) -> String {
             "the app is not allowed to read its original; change the original's permissions in \
              Finder (⌘I), then press ⌘Z again; {SKIP_THIS_STEP}"
         ),
-        UndoKeep::DriveMissing => "its disk is not connected; connect it, then press ⌘Z again; \
-             earlier steps wait for this one"
+        UndoKeep::DriveMissing => {
+            format!("its disk is not connected; connect it, then press ⌘Z again; {SKIP_BY_RESTART}")
+        }
+        UndoKeep::DiskChanged => format!(
+            "its disk was disconnected since, so the app can't be sure it is still the same \
+             file; undo this one yourself in Finder, then press ⌘Z again; {SKIP_BY_RESTART}"
+        ),
+        UndoKeep::IndexBusy => "another copy of the app or docpack is using the index; wait for \
+             it to finish, then press ⌘Z again"
             .into(),
         UndoKeep::OldPlaceTaken => "another file now has its old name".into(),
         UndoKeep::OutsideFolders => "its folder is no longer added".into(),
@@ -607,11 +630,14 @@ mod tests {
             "{text}"
         );
         let text = keep_text(&UndoKeep::DriveMissing);
-        assert!(text.contains("earlier steps wait"), "{text}");
+        assert!(text.contains("to skip it, restart the app"), "{text}");
         for reason in [
             UndoKeep::SourceUnreadable,
             UndoKeep::SourceNoPermission,
             UndoKeep::DriveMissing,
+            UndoKeep::DiskChanged,
+            UndoKeep::Unreadable,
+            UndoKeep::IndexBusy,
         ] {
             assert!(
                 !keep_text(&reason).contains(". "),
@@ -649,7 +675,7 @@ mod tests {
     fn a_copy_that_fails_because_of_its_folder_does_not_blame_the_original() {
         let moved = skip_text("Copied", &SkipReason::FolderMoved);
         assert!(
-            moved.contains("its new folder was moved or renamed"),
+            moved.contains("its new folder is no longer there"),
             "{moved}"
         );
         let changed = SkipReason::ChangedMeanwhile("/docs/letter-2.pdf".into());
