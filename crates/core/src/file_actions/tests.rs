@@ -767,7 +767,7 @@ fn quitting_half_way_leaves_no_cut_off_document() {
     fs::create_dir(&docs).unwrap();
     // Takes no room on disk, and far longer to copy than this test waits.
     let huge = File::create(base.join("huge.pdf")).unwrap();
-    huge.set_len(64 << 30).unwrap();
+    huge.set_len(8 << 30).unwrap();
     let db = IndexDb::open(&base.join("index.sqlite")).unwrap();
 
     let mut other_app = std::process::Command::new(std::env::current_exe().unwrap())

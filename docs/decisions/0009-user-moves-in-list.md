@@ -55,5 +55,5 @@ its real name with the rename that never replaces a file. That hidden path is lo
 the file exists. At the next start the app removes a leftover only if its path is in that log,
 it is inside an added folder and no running app is still writing it. The inode is not
 compared: exFAT and FAT disks change it after the first write. Those disks also lack the safe
-rename, so there the finished copy is copied once more to its real name; a quit in that short
-second step can still leave a cut-off file.
+rename, so there the finished copy is copied once more to its real name. That takes as long
+again and briefly needs room for both, and a quit during it can still leave a cut-off file.
