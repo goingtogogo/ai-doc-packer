@@ -163,8 +163,13 @@ impl Library {
         let work = cx.background_spawn(async move { clean_up(&db, &roots) });
         self._load = cx.spawn(async move |this, cx| {
             // A failure is not shown: the leftover is hidden, and the next start tries again.
-            let _ = work.await;
-            let _ = this.update(cx, |library, cx| library.load_rows(cx));
+            let kept = work.await.unwrap_or_default();
+            let _ = this.update(cx, |library, cx| {
+                if let Some(message) = kept {
+                    library.show_result(message, true);
+                }
+                library.load_rows(cx);
+            });
         });
     }
 
@@ -805,13 +810,19 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn a_copy_cut_off_by_quitting_is_removed_at_the_next_start(cx: &mut gpui_kit::TestAppContext) {
+    fn the_next_start_removes_a_cut_off_copy_or_says_where_the_last_one_is(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
         let dir = tempfile::TempDir::new().unwrap();
         let app_data = dir.path().canonicalize().unwrap();
         let docs = app_data.join("docs");
         std::fs::create_dir(&docs).unwrap();
         let cut_off = docs.join(".doc-packer-1.part");
         std::fs::write(&cut_off, b"half of a pass").unwrap();
+        let original = app_data.join("passport.pdf");
+        std::fs::write(&original, b"half of a passport").unwrap();
+        let last_one = docs.join(".doc-packer-2.part");
+        std::fs::write(&last_one, b"the whole lease").unwrap();
         let settings = Settings {
             folders: vec![docs],
             ..Settings::default()
@@ -826,16 +837,26 @@ mod tests {
             [],
         )
         .unwrap();
-        log.execute(
-            "INSERT INTO file_actions (operation_id, from_path, to_path, hash, dev, ino, state)
-             VALUES (1, '/usb/a.pdf', ?1, '', 0, 0, 'copying')",
-            [cut_off.to_str().unwrap()],
-        )
-        .unwrap();
+        let gone = app_data.join("lease.pdf");
+        for (from, to) in [(&original, &cut_off), (&gone, &last_one)] {
+            log.execute(
+                "INSERT INTO file_actions (operation_id, from_path, to_path, hash, dev, ino, state)
+                 VALUES (1, ?1, ?2, '', 0, 0, 'copying')",
+                [from.to_str().unwrap(), to.to_str().unwrap()],
+            )
+            .unwrap();
+        }
 
-        let _library = cx.new(|cx| Library::new(Ok(app_data), cx));
+        let library = cx.new(|cx| Library::new(Ok(app_data), cx));
         cx.run_until_parked();
         assert!(!cut_off.exists());
+        assert!(last_one.exists());
+        library.read_with(cx, |library, _| {
+            let status = &library.status;
+            assert!(status.contains("What was copied of lease.pdf"), "{status}");
+            assert!(status.contains(last_one.to_str().unwrap()), "{status}");
+            assert!(!status.contains("passport"), "{status}");
+        });
     }
 
     #[gpui_kit::test]

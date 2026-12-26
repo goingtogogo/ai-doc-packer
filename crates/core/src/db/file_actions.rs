@@ -152,6 +152,20 @@ impl IndexDb {
         half_written(&self.conn)
     }
 
+    /// The file that was being copied to the hidden `path`, empty if the app made the bytes
+    /// itself. `None` if the log has no such copy.
+    pub(crate) fn original_of(&self, path: &str) -> Result<Option<PathBuf>, DbError> {
+        let original: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT from_path FROM file_actions WHERE to_path = ?1 AND state = 'copying'",
+                params![path],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(original.map(PathBuf::from))
+    }
+
     /// The folder the user picked for the pack Apply that was writing the unfinished `path`,
     /// or `None` if a copy in the list was.
     pub(crate) fn apply_folder_of(&self, path: &str) -> Result<Option<PathBuf>, DbError> {

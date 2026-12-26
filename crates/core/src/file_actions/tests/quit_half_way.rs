@@ -210,3 +210,91 @@ fn a_new_file_at_a_half_written_name_is_listed_even_before_the_next_start() {
     remove_unfinished_copies(&s.db, &s.roots()).unwrap();
     assert_eq!(fs::read(&letter).unwrap(), b"letter");
 }
+
+#[test]
+fn a_cut_short_copy_is_kept_when_its_original_is_gone_or_changed() {
+    let change: [fn(&Path); 3] = [
+        |letter| fs::remove_file(letter).unwrap(),
+        |letter| fs::write(letter, b"LETTER BYTES").unwrap(),
+        // Every byte is still there, but it is not the same document any more.
+        |letter| fs::write(letter, b"letter bytes and a signature").unwrap(),
+    ];
+    for change in change {
+        let s = Setup::new();
+        let original = s.outside.join("letter.pdf");
+        let (cut_off, hidden) = half_written_letter(&s, b"letter by");
+        change(&original);
+        let kept = remove_unfinished_copies(&s.db, &s.roots()).unwrap();
+        let expected = KeptCopy {
+            original: original.clone(),
+            hidden: hidden.clone(),
+            cut_off: Some(cut_off.clone()),
+        };
+        assert_eq!(kept, [expected]);
+        assert_eq!(fs::read(&hidden).unwrap(), b"letter bytes");
+        assert!(cut_off.exists());
+        // The rows stay too, so the cut-off file is still not listed, and once the original
+        // is back both go.
+        assert_eq!(s.db.half_written_copies().unwrap().len(), 1);
+        outside_letter(&s);
+        assert_eq!(remove_unfinished_copies(&s.db, &s.roots()).unwrap(), []);
+        assert!(names(&s.path("visa")).is_empty());
+    }
+}
+
+#[test]
+fn a_hidden_copy_is_kept_on_any_disk_when_its_original_is_gone() {
+    let s = Setup::new();
+    let hidden = cut_off_copy(&s);
+    let original = s.outside.join("letter.pdf");
+    fs::remove_file(&original).unwrap();
+    let kept = remove_unfinished_copies(&s.db, &s.roots()).unwrap();
+    let expected = KeptCopy {
+        original,
+        hidden: hidden.clone(),
+        cut_off: None,
+    };
+    assert_eq!(kept, [expected]);
+    assert!(hidden.exists());
+    assert_eq!(s.db.unfinished_copies().unwrap(), [hidden]);
+
+    // Nothing was written yet, so there is nothing to lose.
+    let s = Setup::new();
+    let empty = app_is_gone(running_copy(&s));
+    fs::remove_file(s.outside.join("letter.pdf")).unwrap();
+    assert_eq!(remove_unfinished_copies(&s.db, &s.roots()).unwrap(), []);
+    assert!(!empty.exists());
+}
+
+#[test]
+fn a_hidden_copy_is_no_proof_of_itself() {
+    let s = Setup::new();
+    let hidden = cut_off_copy(&s);
+    let original = s.outside.join("letter.pdf");
+    fs::remove_file(&original).unwrap();
+    fs::hard_link(&hidden, &original).unwrap();
+    assert_eq!(
+        remove_unfinished_copies(&s.db, &s.roots()).unwrap().len(),
+        1
+    );
+    assert!(hidden.exists());
+}
+
+#[test]
+fn a_half_written_file_outside_the_allowed_folders_or_still_being_written_is_kept() {
+    let s = Setup::new();
+    let (cut_off, _) = half_written_letter(&s, b"letter by");
+    // `visa` is no longer in an added folder.
+    remove_unfinished_copies(&s.db, std::slice::from_ref(&s.outside)).unwrap();
+    assert!(cut_off.exists());
+
+    let other_app = File::open(&cut_off).unwrap();
+    other_app.lock().unwrap();
+    remove_unfinished_copies(&s.db, &s.roots()).unwrap();
+    assert!(cut_off.exists());
+    assert_eq!(s.db.half_written_copies().unwrap().len(), 1);
+
+    other_app.unlock().unwrap();
+    remove_unfinished_copies(&s.db, &s.roots()).unwrap();
+    assert!(!cut_off.exists());
+}

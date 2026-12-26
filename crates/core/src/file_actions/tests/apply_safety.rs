@@ -208,17 +208,18 @@ fn undo_of_an_apply_can_be_tried_again_when_its_drive_is_back() {
 /// A pack Apply into `folder` that was cut short: its hidden file, half written.
 fn cut_off_apply(s: &Setup, folder: &Path) -> PathBuf {
     use std::io::Write;
+    let letter = outside_letter(s);
     let mut hidden = start_copy(&Job {
         db: &s.db,
         operation_id: s.db.start_apply(folder.to_str().unwrap()).unwrap(),
-        content: Content::CopyOf("/usb/letter.pdf"),
+        content: Content::CopyOf(letter.to_str().unwrap()),
         folder,
         stem: "01-letter",
         ext: "pdf",
         log_as: LogAs::Apply,
     })
     .unwrap();
-    hidden.file.write_all(b"half of the by").unwrap();
+    hidden.file.write_all(b"letter by").unwrap();
     app_is_gone(hidden)
 }
 

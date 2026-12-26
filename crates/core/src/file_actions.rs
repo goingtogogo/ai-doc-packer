@@ -20,8 +20,8 @@ use crate::index::{self, file_name, has_supported_extension, is_hidden_name};
 mod copy;
 
 use copy::copy_one;
-pub use copy::remove_unfinished_copies;
 pub(crate) use copy::{Content, Job, LogAs, make_file};
+pub use copy::{KeptCopy, remove_unfinished_copies};
 
 /// What a move, rename or copy did.
 #[derive(Debug, Clone, PartialEq, Eq)]

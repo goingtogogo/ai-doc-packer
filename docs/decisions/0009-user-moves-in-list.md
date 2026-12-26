@@ -71,6 +71,9 @@ user is told.
   folder the user picks, so its own leftover is also removed outside the added folders, but
   only directly in the exact folder that Apply was told to copy into. Nothing else there is
   opened or listed, and a folder since swapped for a link is not ours (#153).
+- **Never the last copy.** That clean-up removes a file only while the original still holds the
+  same bytes. If the original is gone, changed or can't be read, everything stays, and each
+  start says in the footer where the hidden file is and how to keep it.
 - **Undo of a copy** reads the original first and the copy last. Right before it deletes, both
   must still have the inode, size and date they had when they were checked. If the original's
   path now leads to the copy itself, the copy is kept.

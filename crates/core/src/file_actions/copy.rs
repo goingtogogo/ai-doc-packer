@@ -262,9 +262,22 @@ fn folder_reason(err: io::Error) -> SkipReason {
     }
 }
 
+/// A leftover the clean-up kept, because it may be the last copy of a document.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeptCopy {
+    /// The user's file that was being copied. It is gone, changed or can't be read.
+    pub original: PathBuf,
+    /// The hidden file with what was copied; all of it if there is a `cut_off` file.
+    pub hidden: PathBuf,
+    /// The cut-off file at the copy's real name (exFAT and FAT disks only).
+    pub cut_off: Option<PathBuf>,
+}
+
 /// Removes what copies left behind when the app quit or crashed half-way. Only paths the log
-/// says a copy was writing, and only where [`may_clean`] allows it.
-pub fn remove_unfinished_copies(db: &IndexDb, roots: &[PathBuf]) -> Result<(), DbError> {
+/// says a copy was writing, only where [`may_clean`] allows it, and only while the original
+/// still holds the same bytes. Returns what it kept because of the original.
+pub fn remove_unfinished_copies(db: &IndexDb, roots: &[PathBuf]) -> Result<Vec<KeptCopy>, DbError> {
+    let mut kept = Vec::new();
     // Before the hidden copies, which show whether these are ours.
     for half in db.half_written_copies()? {
         if !may_clean(db, &half.path, roots)? {
@@ -279,32 +292,79 @@ pub fn remove_unfinished_copies(db: &IndexDb, roots: &[PathBuf]) -> Result<(), D
             (Ok(half), Ok(hidden)) => half.size == hidden.size,
             _ => false,
         };
-        let done = whole
-            || match remove_half_written(&half.hidden, &half.path, half.ino) {
-                Removal::Gone | Removal::NotOurs => true,
-                Removal::CannotTell => false,
-            };
-        if done {
+        let checked = if whole {
+            Err(Removal::NotOurs)
+        } else {
+            check_half_written(&half.hidden, &half.path, half.ino)
+        };
+        let removed = match checked {
+            Ok(stamp) => {
+                let Some(original) = db.original_of(&half.hidden.to_string_lossy())? else {
+                    continue;
+                };
+                if !original_has(&original, &half.hidden, true) {
+                    kept.push(KeptCopy {
+                        original,
+                        hidden: half.hidden,
+                        cut_off: Some(half.path),
+                    });
+                    continue;
+                }
+                remove_checked(&half.path, &stamp)
+            }
+            Err(removal) => removal,
+        };
+        if !matches!(removed, Removal::CannotTell) {
             db.forget_unfinished(&half.path.to_string_lossy())?;
         }
     }
 
+    let half_written = db.half_written_copies()?;
     for path in db.unfinished_copies()? {
-        if !may_clean(db, &path, roots)? {
+        let still_needed = half_written.iter().any(|half| half.hidden == path);
+        if still_needed || !may_clean(db, &path, roots)? {
             continue;
         }
         match index::open_no_follow(&path) {
             Ok(file) => {
                 let is_file = file.metadata().is_ok_and(|meta| meta.is_file());
-                if is_file && file.try_lock().is_ok() {
-                    discard_hidden(db, &Hidden { path, file });
+                if !is_file || file.try_lock().is_err() {
+                    continue;
+                }
+                match db.original_of(&path.to_string_lossy())? {
+                    Some(original) if !original_has(&original, &path, false) => {
+                        kept.push(KeptCopy {
+                            original,
+                            hidden: path,
+                            cut_off: None,
+                        });
+                    }
+                    _ => discard_hidden(db, &Hidden { path, file }),
                 }
             }
             Err(err) if is_gone(&err, &path) => db.forget_unfinished(&path.to_string_lossy())?,
             Err(_) => {}
         }
     }
-    Ok(())
+    Ok(kept)
+}
+
+/// True if nothing is lost without `hidden`: `original` still holds all its bytes, and no
+/// others if the copy was `whole`. Also true for an empty file and for bytes the app made.
+fn original_has(original: &Path, hidden: &Path, whole: bool) -> bool {
+    let Ok(copy) = Stamp::at(hidden) else {
+        return false;
+    };
+    if original.as_os_str().is_empty() || copy.size == 0 {
+        return true;
+    }
+    // The last check is for an original saved again while it was being compared.
+    Stamp::at(original).is_ok_and(|stamp| {
+        stamp.id != copy.id
+            && (!whole || stamp.size == copy.size)
+            && is_start_of(hidden, original).unwrap_or(false)
+            && stamp.still_at(original)
+    })
 }
 
 /// Inside the added `roots`, or directly in the folder the user picked for the Apply that was
@@ -354,23 +414,34 @@ enum Removal {
     CannotTell,
 }
 
-/// Removes the half-written copy at `to`. The inode is not enough: these disks give a new
-/// file the number of a deleted one. So every byte in it must also be from the hidden copy.
+/// Removes the half-written copy at `to`, if it is surely ours.
 fn remove_half_written(hidden: &Path, to: &Path, ino: u64) -> Removal {
+    match check_half_written(hidden, to, ino) {
+        Ok(stamp) => remove_checked(to, &stamp),
+        Err(removal) => removal,
+    }
+}
+
+/// Checks that the file at `to` is ours. The inode is not enough: these disks give a new
+/// file the number of a deleted one. So every byte in it must also be from the hidden copy.
+fn check_half_written(hidden: &Path, to: &Path, ino: u64) -> Result<Stamp, Removal> {
     let stamp = match Stamp::at(to) {
         Ok(stamp) => stamp,
-        Err(err) if is_gone(&err, to) => return Removal::Gone,
-        Err(_) => return Removal::CannotTell,
+        Err(err) if is_gone(&err, to) => return Err(Removal::Gone),
+        Err(_) => return Err(Removal::CannotTell),
     };
     if stamp.id.1 != ino {
-        return Removal::NotOurs;
+        return Err(Removal::NotOurs);
     }
     match is_start_of(to, hidden) {
-        Ok(true) => {}
-        Ok(false) => return Removal::NotOurs,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Removal::NotOurs,
-        Err(_) => return Removal::CannotTell,
+        Ok(true) => Ok(stamp),
+        Ok(false) => Err(Removal::NotOurs),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Err(Removal::NotOurs),
+        Err(_) => Err(Removal::CannotTell),
     }
+}
+
+fn remove_checked(to: &Path, stamp: &Stamp) -> Removal {
     // Saved again while it was being compared.
     if !stamp.still_at(to) {
         return Removal::NotOurs;

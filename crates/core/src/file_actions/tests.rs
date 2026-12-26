@@ -631,7 +631,7 @@ fn drop_into(s: &Setup, files: &[PathBuf], target: &Path) -> ActionReport {
 fn cut_off_copy(s: &Setup) -> PathBuf {
     use std::io::Write;
     let mut copy = running_copy(s);
-    copy.file.write_all(b"half of the by").unwrap();
+    copy.file.write_all(b"letter by").unwrap();
     app_is_gone(copy)
 }
 
@@ -642,7 +642,8 @@ fn app_is_gone(copy: Hidden) -> PathBuf {
 }
 
 fn running_copy(s: &Setup) -> Hidden {
-    start_copy(&copy_job(s, "/usb/letter.pdf", &s.path("visa"))).unwrap()
+    let letter = outside_letter(s);
+    start_copy(&copy_job(s, letter.to_str().unwrap(), &s.path("visa"))).unwrap()
 }
 
 fn copy_job<'a>(s: &'a Setup, from: &'a str, folder: &'a Path) -> Job<'a> {

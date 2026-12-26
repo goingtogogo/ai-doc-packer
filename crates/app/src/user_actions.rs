@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Context as _;
 use doc_packer_core::db::IndexDb;
 use doc_packer_core::file_actions::{
-    ActionError, ActionKind, ActionReport, ActionUndoReport, SkipReason, UndoKeep,
+    ActionError, ActionKind, ActionReport, ActionUndoReport, KeptCopy, SkipReason, UndoKeep,
     copy_dropped_files, copy_files, move_files, remove_unfinished_copies, rename_file, undo_action,
 };
 use doc_packer_core::index::{file_name, hash_file};
@@ -119,10 +119,31 @@ pub fn run_action(
     Ok(outcome(verb, &report))
 }
 
-/// Removes what a copy left behind if the app quit half-way. Blocking: call it at start, on a
-/// background thread.
-pub fn clean_up(db_path: &Path, roots: &[PathBuf]) -> anyhow::Result<()> {
-    Ok(remove_unfinished_copies(&IndexDb::open(db_path)?, roots)?)
+/// Removes what a copy left behind if the app quit half-way, and says what it kept because
+/// the original is gone. Blocking: call it at start, on a background thread.
+pub fn clean_up(db_path: &Path, roots: &[PathBuf]) -> anyhow::Result<Option<String>> {
+    let kept = remove_unfinished_copies(&IndexDb::open(db_path)?, roots)?;
+    let lines: Vec<String> = kept.iter().map(kept_copy_text).collect();
+    Ok((!lines.is_empty()).then(|| lines.join(" · ")))
+}
+
+fn kept_copy_text(kept: &KeptCopy) -> String {
+    let name = file_name(&kept.original);
+    let hidden = kept.hidden.display();
+    let why = "the app quit while copying it, and its original can't be read or has changed";
+    match &kept.cut_off {
+        Some(cut_off) => format!(
+            "The whole copy of {name} is in the hidden file {hidden}; {why}; to keep it, show \
+             hidden files in Finder (⌘⇧.), delete the cut-off {} next to it, then rename the \
+             hidden file to that name",
+            file_name(cut_off)
+        ),
+        None => format!(
+            "What was copied of {name} is in the hidden file {hidden}; {why}; to keep it, show \
+             hidden files in Finder (⌘⇧.), rename it to {name} and check that it opens; if you \
+             don't need it, delete it"
+        ),
+    }
 }
 
 /// Copies files dropped from Finder. A failure is a plain message, never the raw error.
@@ -596,6 +617,31 @@ mod tests {
                 !keep_text(&reason).contains(". "),
                 "the footer would cut it"
             );
+        }
+    }
+
+    #[test]
+    fn a_kept_last_copy_is_named_with_what_to_do() {
+        let mut kept = KeptCopy {
+            original: "/docs/letter.pdf".into(),
+            hidden: "/stick/.doc-packer-1.part".into(),
+            cut_off: Some("/stick/01-letter.pdf".into()),
+        };
+        let whole = kept_copy_text(&kept);
+        assert!(
+            whole.starts_with(
+                "The whole copy of letter.pdf is in the hidden file /stick/.doc-packer-1.part; "
+            ),
+            "{whole}"
+        );
+        assert!(whole.contains("delete the cut-off 01-letter.pdf next to it, then rename"));
+        kept.cut_off = None;
+        // It may be cut off too, so it is not called whole.
+        let unsure = kept_copy_text(&kept);
+        assert!(unsure.starts_with("What was copied of letter.pdf is in the hidden file"));
+        assert!(unsure.contains("check that it opens"));
+        for text in [whole, unsure] {
+            assert!(!text.contains(". "), "the footer would cut it: {text}");
         }
     }
 
