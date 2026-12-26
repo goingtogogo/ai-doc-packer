@@ -196,3 +196,90 @@ fn undo_of_an_apply_can_be_tried_again_when_its_drive_is_back() {
     assert_eq!(undone.kept[0].reason, KeepReason::DriveMissing);
     assert_eq!(states(&s, operation), [LoggedFileState::Created]);
 }
+
+/// A pack Apply into `folder` that was cut short: its hidden file, half written.
+fn cut_off_apply(s: &Setup, folder: &Path) -> PathBuf {
+    use std::io::Write;
+    let mut hidden = start_copy(&Job {
+        db: &s.db,
+        operation_id: s.db.start_apply(folder.to_str().unwrap()).unwrap(),
+        content: Content::CopyOf("/usb/letter.pdf"),
+        folder,
+        stem: "01-letter",
+        ext: "pdf",
+        log_as: LogAs::Apply,
+    })
+    .unwrap();
+    hidden.file.write_all(b"half of the by").unwrap();
+    app_is_gone(hidden)
+}
+
+#[test]
+fn the_next_start_cleans_the_picked_folder_and_touches_nothing_next_to_it() {
+    let s = Setup::new();
+    let cut_off = cut_off_apply(&s, &s.outside);
+    // Named like ours, but not in the log.
+    let stranger = s.outside.join(".doc-packer-notes.part");
+    fs::write(&stranger, b"mine").unwrap();
+    let letter = outside_letter(&s);
+    let before = [Stamp::at(&stranger).unwrap(), Stamp::at(&letter).unwrap()];
+
+    remove_unfinished_copies(&s.db, &s.roots()).unwrap();
+    assert!(!cut_off.exists());
+    assert!(s.db.unfinished_copies().unwrap().is_empty());
+    let after = [Stamp::at(&stranger).unwrap(), Stamp::at(&letter).unwrap()];
+    assert_eq!(after, before);
+}
+
+#[test]
+fn a_leftover_outside_added_folders_is_kept_unless_that_apply_was_writing_it() {
+    // The list's own copies stay inside added folders.
+    let s = Setup::new();
+    let hidden = start_copy(&copy_job(&s, "/usb/letter.pdf", &s.outside)).unwrap();
+    let of_the_list = app_is_gone(hidden);
+    // Logged by an Apply, but not directly in its folder.
+    let deeper = s.outside.join("deeper");
+    fs::create_dir(&deeper).unwrap();
+    let not_in_its_folder = deeper.join(".doc-packer-1.part");
+    fs::write(&not_in_its_folder, b"half").unwrap();
+    let operation = s.db.start_apply(s.outside.to_str().unwrap()).unwrap();
+    s.db.log_unfinished(operation, "", not_in_its_folder.to_str().unwrap())
+        .unwrap();
+
+    remove_unfinished_copies(&s.db, &s.roots()).unwrap();
+    assert!(of_the_list.exists());
+    assert!(not_in_its_folder.exists());
+}
+
+#[test]
+fn a_picked_folder_swapped_for_a_link_is_not_cleaned() {
+    let s = Setup::new();
+    let pack = s.outside.join("pack");
+    fs::create_dir(&pack).unwrap();
+    let cut_off = cut_off_apply(&s, &pack);
+    let moved = s.outside.join("elsewhere");
+    fs::rename(&pack, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, &pack).unwrap();
+
+    remove_unfinished_copies(&s.db, &s.roots()).unwrap();
+    assert!(cut_off.exists());
+    assert_eq!(s.db.unfinished_copies().unwrap(), [cut_off]);
+}
+
+#[test]
+fn a_leftover_another_app_is_still_writing_is_kept() {
+    let s = Setup::new();
+    let folder = s.outside.clone();
+    let hidden = start_copy(&Job {
+        db: &s.db,
+        operation_id: s.db.start_apply(folder.to_str().unwrap()).unwrap(),
+        content: Content::Bytes(b""),
+        folder: &folder,
+        stem: "README",
+        ext: "txt",
+        log_as: LogAs::Apply,
+    })
+    .unwrap();
+    remove_unfinished_copies(&s.db, &s.roots()).unwrap();
+    assert!(hidden.path.exists());
+}

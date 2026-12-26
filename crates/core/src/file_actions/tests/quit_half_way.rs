@@ -21,14 +21,43 @@ fn copy_a_huge_file_until_killed() {
     copy_dropped_files(&db, std::slice::from_ref(&docs), &files, &docs).unwrap();
 }
 
+/// The same for a pack Apply: one small document, then the huge one.
+#[test]
+#[ignore = "started by the tests that quit half-way"]
+fn apply_a_huge_file_until_killed() {
+    let Some(dir) = std::env::var_os(DIR).map(PathBuf::from) else {
+        return;
+    };
+    NO_SAFE_RENAME.set(std::env::var_os(ON_EXFAT).is_some());
+    let db = IndexDb::open(&dir.join("index.sqlite")).unwrap();
+    let letter = dir.join("letter.pdf");
+    fs::write(&letter, b"letter bytes").unwrap();
+    let items = [("letter", letter), ("huge", dir.join("huge.pdf"))];
+    let plan = ApplyPlan {
+        title: "Visa".into(),
+        items: items
+            .map(|(name, source)| PlanItem {
+                source,
+                name: name.into(),
+                label: name.into(),
+            })
+            .into(),
+    };
+    apply::apply(&db, &plan, &dir.join("docs")).unwrap();
+}
+
 struct KilledCopy {
     _dir: TempDir,
     docs: PathBuf,
     db: IndexDb,
 }
 
-/// Copies a file of `size` bytes in another process, and kills it as soon as `now` says so.
-fn kill_a_copy(size: u64, on_exfat: bool, now: impl Fn(&Path) -> bool) -> KilledCopy {
+const COPY: &str = "copy_a_huge_file_until_killed";
+const APPLY: &str = "apply_a_huge_file_until_killed";
+
+/// Runs `what` on a file of `size` bytes in another process, and kills it as soon as `now`
+/// says so.
+fn kill(what: &str, size: u64, on_exfat: bool, now: impl Fn(&Path) -> bool) -> KilledCopy {
     let dir = TempDir::new().unwrap();
     let base = dir.path().canonicalize().unwrap();
     let docs = base.join("docs");
@@ -41,7 +70,7 @@ fn kill_a_copy(size: u64, on_exfat: bool, now: impl Fn(&Path) -> bool) -> Killed
     let mut other_app = std::process::Command::new(std::env::current_exe().unwrap());
     other_app
         .args(["--exact", "--ignored"])
-        .arg("file_actions::tests::quit_half_way::copy_a_huge_file_until_killed")
+        .arg(format!("file_actions::tests::quit_half_way::{what}"))
         .env(DIR, &base)
         .stdout(std::process::Stdio::null());
     if on_exfat {
@@ -63,7 +92,7 @@ fn kill_a_copy(size: u64, on_exfat: bool, now: impl Fn(&Path) -> bool) -> Killed
 
 #[test]
 fn quitting_half_way_leaves_no_cut_off_document() {
-    let killed = kill_a_copy(8 << 30, false, |docs| {
+    let killed = kill(COPY, 8 << 30, false, |docs| {
         let mut files = fs::read_dir(docs).unwrap();
         files.any(|file| file.unwrap().metadata().is_ok_and(|meta| meta.len() > 0))
     });
@@ -76,7 +105,7 @@ fn quitting_half_way_leaves_no_cut_off_document() {
 
 #[test]
 fn quitting_during_the_second_write_on_exfat_never_makes_a_cut_off_document() {
-    let mut killed = kill_a_copy(256 << 20, true, |docs| {
+    let mut killed = kill(COPY, 256 << 20, true, |docs| {
         fs::metadata(docs.join("huge.pdf")).is_ok_and(|meta| meta.len() > 1 << 20)
     });
     let docs = killed.docs.clone();
@@ -92,6 +121,48 @@ fn quitting_during_the_second_write_on_exfat_never_makes_a_cut_off_document() {
     assert!(names(&docs).is_empty(), "{:?}", names(&docs));
     assert!(killed.db.half_written_copies().unwrap().is_empty());
     assert!(killed.db.unfinished_copies().unwrap().is_empty());
+}
+
+/// The added folders do not hold the pack folder here: the user may pick any folder.
+fn check_killed_apply(mut killed: KilledCopy) {
+    let docs = killed.docs.clone();
+    let letter = docs.join("01-letter.pdf");
+    let theirs = docs.join(".doc-packer-notes.part");
+    fs::write(&theirs, b"looks like ours, but is not").unwrap();
+    killed.db.reindex(&[&docs]).unwrap();
+    let indexed: Vec<PathBuf> = (killed.db.files().unwrap().into_iter())
+        .map(|file| file.path)
+        .collect();
+    assert_eq!(indexed, std::slice::from_ref(&letter));
+
+    remove_unfinished_copies(&killed.db, &[]).unwrap();
+    assert_eq!(names(&docs), [".doc-packer-notes.part", "01-letter.pdf"]);
+    assert!(killed.db.half_written_copies().unwrap().is_empty());
+    assert!(killed.db.unfinished_copies().unwrap().is_empty());
+
+    // The file that was finished is logged, so the cut-short Apply can still be undone.
+    let operation = killed.db.latest_apply().unwrap().unwrap();
+    let undone = apply::undo(&killed.db, operation).unwrap();
+    assert_eq!(undone.removed, [letter]);
+}
+
+#[test]
+fn quitting_during_an_apply_leaves_only_whole_documents_that_undo_removes() {
+    check_killed_apply(kill(APPLY, 8 << 30, false, |docs| {
+        let mut files = fs::read_dir(docs).unwrap();
+        files.any(|file| {
+            file.unwrap()
+                .metadata()
+                .is_ok_and(|meta| meta.len() > 1 << 20)
+        })
+    }));
+}
+
+#[test]
+fn quitting_during_the_second_write_of_an_apply_leaves_only_whole_documents() {
+    check_killed_apply(kill(APPLY, 256 << 20, true, |docs| {
+        fs::metadata(docs.join("02-huge.pdf")).is_ok_and(|meta| meta.len() > 1 << 20)
+    }));
 }
 
 /// `visa/letter.pdf` holding `now`, marked as cut off half-way from a complete hidden copy.

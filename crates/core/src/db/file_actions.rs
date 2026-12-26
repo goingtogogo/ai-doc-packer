@@ -152,6 +152,21 @@ impl IndexDb {
         half_written(&self.conn)
     }
 
+    /// The folder the user picked for the pack Apply that was writing the unfinished `path`,
+    /// or `None` if a copy in the list was.
+    pub(crate) fn apply_folder_of(&self, path: &str) -> Result<Option<PathBuf>, DbError> {
+        let folder: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT target_dir FROM operations JOIN file_actions ON operation_id = id
+                 WHERE to_path = ?1 AND state IN ('copying', 'half-written') AND kind = 'apply'",
+                params![path],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(folder.map(PathBuf::from))
+    }
+
     pub(crate) fn forget_unfinished(&self, path: &str) -> Result<(), DbError> {
         forget_unfinished(&self.conn, path)
     }

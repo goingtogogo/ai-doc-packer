@@ -263,16 +263,15 @@ fn folder_reason(err: io::Error) -> SkipReason {
 }
 
 /// Removes what copies left behind when the app quit or crashed half-way. Only paths the log
-/// says a copy was writing, and only inside the added `roots`.
+/// says a copy was writing, and only where [`may_clean`] allows it.
 pub fn remove_unfinished_copies(db: &IndexDb, roots: &[PathBuf]) -> Result<(), DbError> {
-    // A folder taken off the list, or swapped for a link to elsewhere, is not ours.
-    let still_inside = |path: &Path| inside(&resolve_folder(path), roots);
-
     // Before the hidden copies, which show whether these are ours.
     for half in db.half_written_copies()? {
+        if !may_clean(db, &half.path, roots)? {
+            continue;
+        }
         // Locked: another running app is still writing it.
-        let in_use = index::open_no_follow(&half.path).is_ok_and(|file| file.try_lock().is_err());
-        if !still_inside(&half.path) || in_use {
+        if index::open_no_follow(&half.path).is_ok_and(|file| file.try_lock().is_err()) {
             continue;
         }
         // As long as the whole copy, so not cut off: a document the user may count on.
@@ -291,7 +290,7 @@ pub fn remove_unfinished_copies(db: &IndexDb, roots: &[PathBuf]) -> Result<(), D
     }
 
     for path in db.unfinished_copies()? {
-        if !still_inside(&path) {
+        if !may_clean(db, &path, roots)? {
             continue;
         }
         match index::open_no_follow(&path) {
@@ -306,6 +305,17 @@ pub fn remove_unfinished_copies(db: &IndexDb, roots: &[PathBuf]) -> Result<(), D
         }
     }
     Ok(())
+}
+
+/// Inside the added `roots`, or directly in the folder the user picked for the Apply that was
+/// writing it. A folder taken off the list, or swapped for a link to elsewhere, is not ours.
+fn may_clean(db: &IndexDb, path: &Path, roots: &[PathBuf]) -> Result<bool, DbError> {
+    let now = resolve_folder(path);
+    if inside(&now, roots) {
+        return Ok(true);
+    }
+    let picked = db.apply_folder_of(&path.to_string_lossy())?;
+    Ok(picked.is_some() && now.parent() == picked.as_deref())
 }
 
 /// Removes a copy's hidden file, if it is still there, and its log row. The row stays while
