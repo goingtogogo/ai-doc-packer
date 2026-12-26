@@ -65,10 +65,7 @@ impl PreviewFile {
     pub fn links(&self, page: usize) -> Vec<Link> {
         let links = self.on_page(page, |page, frame| {
             let link = |annotation: Retained<PDFAnnotation>| {
-                // SAFETY: as above. Not asked with `type()`, which raises an exception if the
-                // kind is damaged.
-                let kind = unsafe { annotation.valueForAnnotationKey(PDFAnnotationKeySubtype) }?;
-                if to_text(kind.downcast_ref::<NSString>()?) != "/Link" {
+                if kind_of(&annotation)? != "/Link" {
                     return None;
                 }
                 // SAFETY: as above.
@@ -88,7 +85,11 @@ impl PreviewFile {
     }
 
     /// Runs `read` on a page of a PDF; `None` for an image or a page that isn't there.
-    fn on_page<T>(&self, page: usize, read: impl FnOnce(&PDFPage, &Frame) -> T) -> Option<T> {
+    pub(super) fn on_page<T>(
+        &self,
+        page: usize,
+        read: impl FnOnce(&PDFPage, &Frame) -> T,
+    ) -> Option<T> {
         guarded(|| {
             let page = pdf_page(self.pdf()?, page)?;
             let frame = Frame::of(&page)?;
@@ -99,7 +100,7 @@ impl PreviewFile {
 
 /// Changes places on the page as the reader sees it into PDFKit's own points, which start at
 /// the bottom left of the page before its own rotation.
-struct Frame {
+pub(super) struct Frame {
     crop: CGRect,
     /// The page's own quarter turns clockwise.
     turns: u8,
@@ -125,7 +126,7 @@ impl Frame {
         )
     }
 
-    fn to_area(&self, rect: CGRect) -> Area {
+    pub(super) fn to_area(&self, rect: CGRect) -> Area {
         let (width, height) = (self.crop.size.width, self.crop.size.height);
         let top = self.crop.origin.y + height - rect.origin.y - rect.size.height;
         let area = Area {
@@ -138,9 +139,17 @@ impl Frame {
     }
 }
 
+/// What a note is: "/Link", "/Widget" for a form box, and so on.
+pub(super) fn kind_of(note: &PDFAnnotation) -> Option<String> {
+    // SAFETY: a plain read. Not asked with `type()`, which raises an exception if the kind is
+    // damaged.
+    let kind = unsafe { note.valueForAnnotationKey(PDFAnnotationKeySubtype) }?;
+    Some(to_text(kind.downcast_ref::<NSString>()?))
+}
+
 /// A PDF can hold half a letter, which `to_string` can't read. Here it becomes a "\u{fffd}" of
 /// the same length, so matches stay in place.
-fn to_text(string: &NSString) -> String {
+pub(super) fn to_text(string: &NSString) -> String {
     let units = (0..string.length()).map(|ix| string.characterAtIndex(ix));
     String::from_utf16_lossy(&units.collect::<Vec<u16>>())
 }
