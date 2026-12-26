@@ -6,39 +6,21 @@ use std::time::Duration;
 
 use gpui_kit::base::Root;
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{Modifiers, TestAppContext, VisualTestContext, point, px, size};
+use gpui_kit::{
+    Bounds, Modifiers, PinchEvent, Pixels, Point, TestAppContext, TouchPhase, VisualTestContext,
+    point, px, size,
+};
 use tempfile::TempDir;
 
 use super::*;
 use crate::indexer::{IndexJob, run_index};
 use crate::preview::OnScreen;
+use crate::preview::test_pdf::{A4, blank_pdf};
 use crate::settings::{Settings, db_path, settings_path};
 
 /// Wide enough for all three columns, and too narrow for them.
 const WIDE: f32 = 1340.0;
 const SMALL: f32 = 900.0;
-
-/// A PDF of empty A4 pages.
-fn blank_pdf(pages: usize) -> String {
-    let kids: String = (0..pages)
-        .map(|page| format!("{} 0 R ", page + 3))
-        .collect();
-    let mut objects = vec![
-        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
-        format!("<< /Type /Pages /Count {pages} /Kids [{kids}] >>"),
-    ];
-    let page = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] >>";
-    objects.extend(vec![page.to_string(); pages]);
-
-    let mut pdf = "%PDF-1.4\n".to_string();
-    let mut table = format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1);
-    for (ix, object) in objects.iter().enumerate() {
-        table += &format!("{:010} 00000 n \n", pdf.len());
-        pdf += &format!("{} 0 obj\n{object}\nendobj\n", ix + 1);
-    }
-    let (start, size) = (pdf.len(), objects.len() + 1);
-    pdf + &table + &format!("trailer << /Size {size} /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n")
-}
 
 struct TestWindow {
     workspace: Entity<Workspace>,
@@ -50,11 +32,16 @@ impl TestWindow {
     /// The list holds the folder, `a.pdf`, `b.pdf`, the folder `visa` and `visa/c.pdf`; the
     /// preview is open on `a.pdf`.
     fn open(cx: &mut TestAppContext, width: f32) -> TestWindow {
+        TestWindow::with_pages(cx, width, A4)
+    }
+
+    /// The same, with every page this size.
+    fn with_pages(cx: &mut TestAppContext, width: f32, page: (u32, u32)) -> TestWindow {
         let (docs, data) = (TempDir::new().unwrap(), TempDir::new().unwrap());
         let root = docs.path().canonicalize().unwrap();
         fs::create_dir(root.join("visa")).unwrap();
         for (name, pages) in [("a.pdf", 12), ("b.pdf", 2), ("visa/c.pdf", 3)] {
-            fs::write(root.join(name), blank_pdf(pages)).unwrap();
+            fs::write(root.join(name), blank_pdf(pages, page)).unwrap();
         }
         let app_dir = data.path().to_path_buf();
         let folders = vec![root];
@@ -152,6 +139,15 @@ impl TestWindow {
 
     /// What the preview shows once its file is open, which happens on a real thread.
     fn on_screen(&mut self) -> OnScreen {
+        self.wait_until(|shown| shown.pages > 0)
+    }
+
+    /// The same, once every picture is drawn.
+    fn all_drawn(&mut self) -> OnScreen {
+        self.wait_until(|shown| shown.pages > 0 && shown.missing == 0)
+    }
+
+    fn wait_until(&mut self, ready: impl Fn(&OnScreen) -> bool) -> OnScreen {
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
             self.cx.run_until_parked();
@@ -159,12 +155,62 @@ impl TestWindow {
                 window.render_frame(cx);
                 self.workspace.read(cx).preview.read(cx).on_screen()
             });
-            if shown.pages > 0 {
+            assert!(shown.bytes <= 128 * 1024 * 1024, "{shown:?}");
+            if ready(&shown) {
                 return shown;
             }
-            assert!(Instant::now() < deadline, "the file never opened");
+            assert!(Instant::now() < deadline, "still waiting: {shown:?}");
             std::thread::sleep(Duration::from_millis(1));
         }
+    }
+
+    /// Lets the time pass after which the preview draws sharp pictures and the files beside.
+    fn rest(&mut self) {
+        self.cx.run_until_parked();
+        let executor = self.cx.executor();
+        executor.advance_clock(Duration::from_millis(200));
+        self.cx.run_until_parked();
+    }
+
+    /// One step of a pinch: 0.1 zooms in by 10%.
+    fn pinch(&mut self, delta: f32) {
+        let position = self.page_middle();
+        self.cx
+            .simulate_mouse_move(position, None, Modifiers::default());
+        self.cx.simulate_event(PinchEvent {
+            position,
+            delta,
+            modifiers: Modifiers::default(),
+            phase: TouchPhase::Moved,
+        });
+        self.cx.run_until_parked();
+    }
+
+    /// Where a part of the preview was drawn last, by its `debug_selector`.
+    fn bounds(&mut self, name: &'static str) -> Bounds<Pixels> {
+        self.cx.update(|window, cx| window.render_frame(cx));
+        self.cx.debug_bounds(name).expect(name)
+    }
+
+    fn click_middle(&mut self, name: &'static str) {
+        let at = self.bounds(name).center();
+        self.cx.simulate_click(at, Modifiers::default());
+        self.cx.run_until_parked();
+    }
+
+    fn path_of(&self, name: &str) -> PathBuf {
+        self._dirs[0].path().canonicalize().unwrap().join(name)
+    }
+
+    /// Presses ↓ or ↑ until the preview is on this file.
+    fn go_to(&mut self, name: &str, key: &str) {
+        for _ in 0..5 {
+            if self.preview_file().as_deref() == Some(name) {
+                return;
+            }
+            self.press(key);
+        }
+        panic!("{name} is not in the list");
     }
 
     fn preview_has_keyboard(&mut self) -> bool {
@@ -174,11 +220,15 @@ impl TestWindow {
         })
     }
 
-    /// Clicks in the middle of the page.
+    fn page_middle(&mut self) -> Point<Pixels> {
+        let columns = self.columns();
+        let beside = columns.chat.map_or(12.0, |chat| chat + 12.0);
+        let preview = columns.preview.unwrap();
+        point(px(WIDE - beside - preview / 2.0), px(400.0))
+    }
+
     fn click_page(&mut self) {
-        let preview = self.columns().preview.unwrap();
-        let right = WIDE - 350.0 - 12.0;
-        let at = point(px(right - preview / 2.0), px(400.0));
+        let at = self.page_middle();
         self.cx.simulate_click(at, Modifiers::default());
         self.cx.run_until_parked();
     }
@@ -344,6 +394,7 @@ fn dragging_the_edge_draws_the_page_again_only_when_it_rests(cx: &mut TestAppCon
 
 /// Presses each key and checks the page, the zoom and the turns after it.
 fn check_page_keys(window: &mut TestWindow) {
+    window.on_screen();
     for (key, page, percent, turns) in [
         ("end", 12, 100.0, 0),
         ("home", 1, 100.0, 0),
@@ -489,4 +540,143 @@ fn expanding_keeps_the_page_and_stops_it_at_its_widest(cx: &mut TestAppContext) 
     assert_eq!(window.on_screen().drawn_px, (900.0 * scale) as u32);
     window.press("escape");
     assert_eq!(window.on_screen().page, page);
+}
+
+#[gpui_kit::test]
+fn when_the_focused_button_goes_away_the_list_gets_the_keyboard(cx: &mut TestAppContext) {
+    let mut window = TestWindow::open(cx, WIDE);
+    fs::write(window.path_of("b.pdf"), "not a document").unwrap();
+    for expanded in [false, true] {
+        window.on_screen();
+        if expanded {
+            window.click("expand-preview");
+        }
+        window.tab_to("zoom-in");
+        window.go_to("b.pdf", "down");
+        window.wait_until(|shown| shown.failed);
+        assert!(window.list_has_keyboard());
+
+        // The keys go on working.
+        window.go_to("a.pdf", "up");
+        window.on_screen();
+        window.press("escape");
+        assert_eq!(window.is_open(), expanded);
+        if !expanded {
+            window.press("space");
+        }
+    }
+    assert!(window.columns().list.is_some());
+}
+
+/// `wait_until` checks the memory after every picture.
+#[gpui_kit::test]
+fn pinching_out_from_the_largest_size_stays_within_the_memory_limit(cx: &mut TestAppContext) {
+    let mut window = TestWindow::open(cx, WIDE);
+    for expanded in [false, true] {
+        if expanded {
+            window.click("expand-preview");
+        }
+        window.on_screen();
+        for _ in 0..14 {
+            window.press("cmd-=");
+        }
+        window.rest();
+        assert_eq!(window.all_drawn().percent, 400.0);
+        window.pinch(-0.9);
+        assert_eq!(window.all_drawn().percent, 50.0);
+        window.rest();
+        window.all_drawn();
+    }
+}
+
+#[gpui_kit::test]
+fn large_square_pages_stay_within_the_memory_limit_at_rest(cx: &mut TestAppContext) {
+    let mut window = TestWindow::with_pages(cx, WIDE, (600, 600));
+    window.click("expand-preview");
+    window.on_screen();
+    for _ in 0..12 {
+        window.press("cmd-=");
+        window.press("pagedown");
+        window.rest();
+        window.all_drawn();
+    }
+}
+
+#[gpui_kit::test]
+fn a_pinch_only_stretches_until_the_fingers_rest(cx: &mut TestAppContext) {
+    let mut window = TestWindow::open(cx, WIDE);
+    let before = window.all_drawn();
+    for _ in 0..5 {
+        window.pinch(0.1);
+        let shown = window.on_screen();
+        assert!(shown.percent > before.percent);
+        assert_eq!(shown.drawn_px, before.drawn_px);
+    }
+    window.rest();
+    assert!(window.on_screen().drawn_px > before.drawn_px);
+}
+
+#[gpui_kit::test]
+fn zoomed_in_only_the_pages_on_screen_are_drawn(cx: &mut TestAppContext) {
+    let mut window = TestWindow::open(cx, WIDE);
+    assert!(window.on_screen().draws_beside);
+    window.press("cmd-=");
+    assert!(!window.on_screen().draws_beside);
+}
+
+#[gpui_kit::test]
+fn a_click_on_a_thumbnail_goes_to_its_page(cx: &mut TestAppContext) {
+    let mut window = TestWindow::open(cx, WIDE);
+    window.on_screen();
+    window.click("thumbnails");
+    window.on_screen();
+    window.click_middle("thumb-3");
+    assert_eq!(window.on_screen().page, 4);
+    window.click_middle("thumb-1");
+    assert_eq!(window.on_screen().page, 2);
+}
+
+#[gpui_kit::test]
+fn typing_a_search_keeps_the_file_in_the_preview(cx: &mut TestAppContext) {
+    let mut window = TestWindow::open(cx, WIDE);
+    window.on_screen();
+    window.press("/");
+    window.cx.update(|window, cx| window.input("b", cx));
+    window.cx.run_until_parked();
+    assert!(!window.list_has_keyboard());
+    assert_eq!(window.preview_file().as_deref(), Some("a.pdf"));
+}
+
+#[gpui_kit::test]
+fn an_edited_file_keeps_its_page_zoom_and_turn(cx: &mut TestAppContext) {
+    let mut window = TestWindow::open(cx, WIDE);
+    window.on_screen();
+    window.press("cmd-r");
+    window.press("cmd-r");
+    for _ in 0..4 {
+        window.press("pagedown");
+    }
+    let before = window.all_drawn();
+    assert!(before.page > 1);
+
+    fs::write(window.path_of("a.pdf"), blank_pdf(11, A4)).unwrap();
+    window.press("cmd-=");
+    let after = window.wait_until(|shown| shown.pages == 11 && shown.missing == 0);
+    assert_eq!((after.page, after.percent), (before.page, 125.0));
+    assert_eq!(after.turns, 2);
+}
+
+#[gpui_kit::test]
+fn the_empty_page_is_where_the_first_page_comes(cx: &mut TestAppContext) {
+    let mut window = TestWindow::open(cx, WIDE);
+    window.click("expand-preview");
+    window.on_screen();
+    window.click("thumbnails");
+    // The file can't open before the test lets the results in.
+    window.cx.update(|window, cx| window.press("down", cx));
+    let empty = window.bounds("empty-page");
+    window.on_screen();
+    let page = window.bounds("page-0");
+    assert_eq!(empty.origin, page.origin);
+    assert_eq!(empty.size.width, page.size.width);
 }

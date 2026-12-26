@@ -36,6 +36,8 @@ pub enum Done {
         key: PictureKey,
         result: Result<Arc<RenderImage>, PreviewError>,
     },
+    /// The file on disk is not the version asked for any more, so there is no result.
+    Changed(Arc<FileVersion>),
 }
 
 pub struct Drawer {
@@ -46,7 +48,7 @@ impl Drawer {
     /// The thread ends when the `Drawer` is dropped.
     pub fn start(done: Sender<Done>) -> Drawer {
         let (requests, incoming) = async_channel::unbounded();
-        std::thread::spawn(move || run(&incoming, &done));
+        std::thread::spawn(move || run(&incoming, &done, work));
         Drawer { requests }
     }
 
@@ -60,7 +62,11 @@ impl Drawer {
 /// A file kept open between its pages, or why it can't be.
 type OpenFile = (Arc<FileVersion>, Result<PreviewFile, PreviewError>);
 
-fn run(incoming: &Receiver<Vec<Job>>, done: &Sender<Done>) {
+fn run(
+    incoming: &Receiver<Vec<Job>>,
+    done: &Sender<Done>,
+    mut work: impl FnMut(&Job, &mut Option<OpenFile>) -> Done,
+) {
     while let Ok(jobs) = incoming.recv_blocking() {
         let mut waiting = VecDeque::from(newest(incoming).unwrap_or(jobs));
         // Closed when the work runs out: the user may edit or delete the file.
@@ -94,7 +100,7 @@ fn work(job: &Job, open: &mut Option<OpenFile>) -> Done {
         Some((_, Err(err))) => Err(*err),
         None => Err(PreviewError::CantShow),
     };
-    match job {
+    let done = match job {
         Job::Open(file) => Done::Opened {
             file: file.clone(),
             sizes: opened.map(PreviewFile::page_sizes),
@@ -105,7 +111,13 @@ fn work(job: &Job, open: &mut Option<OpenFile>) -> Done {
                 .and_then(|opened| opened.draw(key.page, key.width_px, key.turns))
                 .and_then(|pixels| into_image(pixels).ok_or(PreviewError::CantShow)),
         },
+    };
+    // Looked up last, so an edit at any moment before this is noticed.
+    if FileVersion::look_up(&file.path).as_ref() != Some(file) {
+        *open = None;
+        return Done::Changed(file.clone());
     }
+    done
 }
 
 /// `RgbaImage` is only the container: GPUI reads the bytes as blue, green, red, alpha.
@@ -131,10 +143,10 @@ pub fn next_result(results: &Receiver<Done>) -> Done {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tempfile::TempDir;
 
     /// A file that is no real document, so every job on it fails at once.
-    fn job(name: &str) -> Job {
-        let dir = tempfile::TempDir::new().unwrap();
+    fn job(dir: &TempDir, name: &str) -> Job {
         let path = dir.path().join(name);
         std::fs::write(&path, "x").unwrap();
         Job::Draw(PictureKey {
@@ -149,6 +161,7 @@ mod tests {
         match done {
             Done::Drawn { key, .. } => Job::Draw(key),
             Done::Opened { file, .. } => Job::Open(file),
+            Done::Changed(_) => panic!("nobody touched the file"),
         }
     }
 
@@ -156,12 +169,13 @@ mod tests {
     fn holding_the_arrow_key_draws_only_the_last_file() {
         let (requests, incoming) = async_channel::unbounded();
         let (done, results) = async_channel::unbounded();
-        let last = job("c.pdf");
-        for job in [job("a.pdf"), job("b.pdf"), last.clone()] {
+        let dir = TempDir::new().unwrap();
+        let last = job(&dir, "c.pdf");
+        for job in [job(&dir, "a.pdf"), job(&dir, "b.pdf"), last.clone()] {
             requests.try_send(vec![job]).unwrap();
         }
         drop(requests);
-        run(&incoming, &done);
+        run(&incoming, &done, work);
         drop(done);
 
         assert_eq!(drawn(next_result(&results)), last);
@@ -169,11 +183,45 @@ mod tests {
     }
 
     #[test]
+    fn a_new_list_replaces_the_waiting_one_while_a_page_is_being_drawn() {
+        let (requests, incoming) = async_channel::unbounded();
+        let (done, results) = async_channel::unbounded();
+        let dir = TempDir::new().unwrap();
+        let [a, b, c] = ["a.pdf", "b.pdf", "c.pdf"].map(|name| job(&dir, name));
+        requests.try_send(vec![a.clone(), b]).unwrap();
+
+        // The new list comes in during the first page, and asks for that page again.
+        let mut requests = Some(requests);
+        let new_list = vec![a.clone(), c.clone()];
+        run(&incoming, &done, |job, open| {
+            if let Some(requests) = requests.take() {
+                requests.try_send(new_list.clone()).unwrap();
+            }
+            work(job, open)
+        });
+        assert_eq!(drawn(next_result(&results)), a);
+        assert_eq!(drawn(next_result(&results)), c);
+        assert!(results.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_file_that_changed_since_it_was_looked_up_gives_no_result() {
+        let dir = TempDir::new().unwrap();
+        let (edited, deleted) = (job(&dir, "a.pdf"), job(&dir, "b.pdf"));
+        std::fs::write(&edited.file().path, "longer").unwrap();
+        std::fs::remove_file(&deleted.file().path).unwrap();
+        for job in [edited, deleted] {
+            assert!(matches!(work(&job, &mut None), Done::Changed(file) if file == *job.file()));
+        }
+    }
+
+    #[test]
     fn a_file_that_cannot_be_drawn_gives_an_error_and_the_thread_goes_on() {
         let (done, results) = async_channel::unbounded();
         let drawer = Drawer::start(done);
+        let dir = TempDir::new().unwrap();
         for name in ["a.pdf", "b.pdf"] {
-            let asked = job(name);
+            let asked = job(&dir, name);
             drawer.only(vec![asked.clone()]);
             let Done::Drawn { key, result } = next_result(&results) else {
                 panic!("asked for a page");

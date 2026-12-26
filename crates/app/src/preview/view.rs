@@ -85,18 +85,23 @@ impl Render for Preview {
 impl Preview {
     /// Shows until the file is open, where its first page will be.
     fn empty_page(&self, cx: &App) -> Div {
-        let width = self.state.path().map_or(0.0, |path| self.fit(path));
+        let path = self.state.path();
+        let width = path.map_or(0.0, |path| self.fit(path));
+        let view = path.map_or(0.0, |path| self.view_size(path).width);
         let page = v_flex()
+            .debug_selector(|| "empty-page".into())
             .flex_shrink_0()
             .w(px(width + 2.0 * EDGE))
             .h(px(width * A4 + 2.0 * EDGE))
             .border_1()
             .border_color(cx.theme().border)
             .children(self.rested.then(|| loading(cx)));
-        v_flex()
-            .items_end()
+        let beside_thumbs = v_flex()
+            .w(px(view))
+            .items_center()
             .p(px(tokens().layout.preview_padding))
-            .child(page)
+            .child(page);
+        h_flex().justify_end().child(beside_thumbs)
     }
 }
 

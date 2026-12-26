@@ -59,7 +59,7 @@ there is nothing to draw, the column shows one of three messages:
 |---|---|
 | Nothing or a folder selected | "Select a file to preview it" |
 | Locked PDF | "This PDF needs a password" and **Open in Quick Look** |
-| Broken, empty, moved, deleted, or not downloaded from iCloud | "Can't show this file" and **Open in Quick Look** |
+| Broken, empty, moved, deleted, or not downloaded from iCloud; also in the place of one bad page | "Can't show this file" and **Open in Quick Look** |
 
 We never read an iCloud file that isn't on this Mac, as reading it could start a download. We
 check this before opening any file, neighbours too.
@@ -118,8 +118,8 @@ Optimised Swift outside the repo, synthetic files only. Open + draw at 720 px wi
    page shows until the new one is ready; "Loading…" appears after 150 ms.
 4. **Neighbours are ready.** Once you rest on a file for 150 ms, the first pages of the next
    and previous files are drawn too, if each is under 20 MB.
-5. **Cache in memory only.** The key is path, size, change time, page and pixel width, so an
-   edited file is drawn again. Oldest goes first at 128 MB. A page at 720 px takes about
+5. **Cache in memory only.** The key is path, size, change time, page, pixel width and
+   rotation, so an edited file is drawn again. Oldest goes first at 128 MB. A page at 720 px takes about
    3 MB, so about 40 pages fit. GPUI's copy on the graphics card comes on top.
 
 ### Long PDFs

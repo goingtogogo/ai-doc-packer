@@ -20,13 +20,13 @@ pub fn page_fit(view_width: f32, padding: f32, widest: Option<f32>) -> f32 {
     widest.map_or(width, |widest| width.min(widest))
 }
 
-/// The next step up: 110% goes to 125%.
+/// The next step up: 110% goes to 125%. Rounded first, as the bar shows 99.7% as 100%.
 pub fn zoom_in(percent: f32) -> f32 {
-    (((percent / ZOOM_STEP).floor() + 1.0) * ZOOM_STEP).min(MAX_ZOOM)
+    (((percent.round() / ZOOM_STEP).floor() + 1.0) * ZOOM_STEP).min(MAX_ZOOM)
 }
 
 pub fn zoom_out(percent: f32) -> f32 {
-    (((percent / ZOOM_STEP).ceil() - 1.0) * ZOOM_STEP).max(MIN_ZOOM)
+    (((percent.round() / ZOOM_STEP).ceil() - 1.0) * ZOOM_STEP).max(MIN_ZOOM)
 }
 
 /// A pinch moves freely between the steps.
@@ -35,11 +35,11 @@ pub fn pinch(percent: f32, delta: f32) -> f32 {
 }
 
 pub fn can_zoom_in(percent: f32) -> bool {
-    percent < MAX_ZOOM
+    percent.round() < MAX_ZOOM
 }
 
 pub fn can_zoom_out(percent: f32) -> bool {
-    percent > MIN_ZOOM
+    percent.round() > MIN_ZOOM
 }
 
 /// What stays in place when the pages change size.
@@ -169,9 +169,8 @@ impl Pages {
         self.page_at(self.middle(offset_y))
     }
 
-    /// The page a turn keeps: the one in the middle. If the last turn left the view where it
-    /// is now, the page of that turn, as turned pages are shorter and the next one may have
-    /// come to the middle.
+    /// The page a turn keeps: the one in the middle. Turned pages can be shorter and bring the
+    /// next one there, so while the view stays put it is the page of the last turn.
     pub fn page_to_turn(&self, offset_y: f32, last: Option<LastTurn>) -> usize {
         match last {
             Some(last) if (last.offset_y - offset_y).abs() < 1.0 => last.page,
@@ -247,6 +246,13 @@ mod tests {
         assert_eq!(pages.page_width, 200.0);
         assert_eq!(pages.rows[0], size(px(202.0), px(302.0)));
         assert_eq!(pages.clamp((-50.0, 50.0)), (0.0, 0.0));
+    }
+
+    #[test]
+    fn a_step_starts_from_the_percent_the_bar_shows() {
+        assert_eq!(zoom_in(99.7), 125.0);
+        assert_eq!(zoom_out(100.3), 75.0);
+        assert!(!can_zoom_in(399.7) && !can_zoom_out(50.3));
     }
 
     #[test]

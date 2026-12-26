@@ -107,6 +107,13 @@ impl Workspace {
                 cx.notify()
             }),
             cx.observe_window_bounds(window, |workspace, _, cx| workspace.window_changed(cx)),
+            // What had the keyboard is gone, such as the bar's button when a photo comes next.
+            // With nothing focused no key would work.
+            cx.on_focus_lost(window, |workspace, window, cx| {
+                workspace
+                    .file_list
+                    .update(cx, |list, cx| list.focus(window, cx))
+            }),
             cx.observe_window_activation(window, |workspace, window, cx| {
                 if window.is_window_active() {
                     workspace.watch_folders(cx);

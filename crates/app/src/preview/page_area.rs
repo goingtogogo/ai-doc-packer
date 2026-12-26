@@ -58,6 +58,7 @@ impl Preview {
         };
         let sheet = v_flex()
             .id(("page", page))
+            .debug_selector(|| format!("page-{page}"))
             .flex_shrink_0()
             .w(px(width + 2.0 * EDGE))
             .h(row.height)
@@ -130,6 +131,7 @@ impl Preview {
         };
         let thumb = div()
             .id(("thumb", page))
+            .debug_selector(|| format!("thumb-{page}"))
             .w(row.width)
             .h(row.height)
             .border_1()

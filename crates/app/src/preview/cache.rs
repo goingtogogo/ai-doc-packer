@@ -6,7 +6,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use doc_packer_core::preview::{PageSize, in_icloud_only};
+use doc_packer_core::preview::{FALLBACK_SIZE, PageSize, in_icloud_only};
 use gpui_kit::RenderImage;
 
 /// A file as it was on disk when looked up. Size and change time are in it, so an edited
@@ -90,15 +90,22 @@ impl Cache {
         Some(picture)
     }
 
-    /// Adds a picture and, while over the limit, drops the ones used longest ago that are
-    /// not in `wanted`.
+    /// Adds a picture and drops others while over the limit: first the ones not in `wanted`,
+    /// used longest ago, then the last in `wanted`, which starts with the most important.
     pub fn insert(&mut self, key: PictureKey, picture: Arc<RenderImage>, wanted: &[PictureKey]) {
         self.pictures.push_back((key, picture));
         while self.bytes() > self.limit_bytes {
-            let oldest = self.pictures.iter().position(|(have, picture)| {
-                !wanted.iter().any(|key| is_as_sharp(have, picture, key))
-            });
-            let Some(ix) = oldest else { return };
+            let place = |(have, picture): &(PictureKey, Arc<RenderImage>)| {
+                wanted
+                    .iter()
+                    .position(|key| is_as_sharp(have, picture, key))
+            };
+            let mut pictures = self.pictures.iter();
+            let unwanted = pictures.position(|picture| place(picture).is_none());
+            let last = || (0..self.pictures.len()).max_by_key(|&ix| place(&self.pictures[ix]));
+            let Some(ix) = unwanted.or_else(last) else {
+                return;
+            };
             self.pictures.remove(ix);
         }
     }
@@ -123,7 +130,15 @@ impl Cache {
         self.sizes.clear();
     }
 
-    fn bytes(&self) -> usize {
+    /// What a picture will take. A4 stands in for a page whose size is not known yet.
+    pub fn expected_bytes(&self, key: &PictureKey) -> usize {
+        let sizes = self.sizes(&key.file);
+        let page = sizes.and_then(|sizes| sizes.get(key.page).copied());
+        let page = page.unwrap_or(FALLBACK_SIZE).turned(key.turns);
+        page.drawn_bytes(key.width_px)
+    }
+
+    pub fn bytes(&self) -> usize {
         self.pictures
             .iter()
             .filter_map(|(_, picture)| picture.as_bytes(0))
@@ -183,16 +198,19 @@ mod tests {
     }
 
     #[test]
-    fn a_picture_on_screen_is_kept_even_over_the_limit() {
-        let mut cache = Cache::new(500);
-        let on_screen = [key("a", 10), key("b", 10)];
-        cache.insert(key("a", 10), picture(10), &on_screen);
-        cache.insert(key("b", 10), picture(10), &on_screen);
-        assert!(on_screen.iter().all(|key| cache.contains(key)));
+    fn the_pictures_wanted_most_are_kept_and_the_limit_always_holds() {
+        let mut cache = Cache::new(1000);
+        let wanted = ["a", "b", "c"].map(|name| key(name, 10));
+        cache.insert(key("a", 10), picture(10), &wanted);
+        cache.insert(key("b", 10), picture(10), &wanted);
+        // One nobody wants goes at once.
+        cache.insert(key("d", 10), picture(10), &wanted);
+        assert!(!cache.contains(&key("d", 10)));
 
-        // One that is no longer wanted goes at once.
-        cache.insert(key("c", 10), picture(10), &on_screen);
+        cache.insert(key("c", 10), picture(10), &wanted);
+        assert!(cache.contains(&key("a", 10)) && cache.contains(&key("b", 10)));
         assert!(!cache.contains(&key("c", 10)));
+        assert!(cache.bytes() <= 1000);
     }
 
     #[test]

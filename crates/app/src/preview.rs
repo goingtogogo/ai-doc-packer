@@ -22,6 +22,8 @@ mod drawer;
 mod page_area;
 mod pages;
 mod state;
+#[cfg(test)]
+pub mod test_pdf;
 mod view;
 
 use cache::FileVersion;
@@ -65,6 +67,12 @@ pub struct OnScreen {
     pub turns: u8,
     pub thumbs: bool,
     pub drawn_px: u32,
+    /// Pages beside the ones on screen are drawn too.
+    pub draws_beside: bool,
+    /// Pictures still to come.
+    pub missing: usize,
+    pub bytes: usize,
+    pub failed: bool,
 }
 
 pub struct Preview {
@@ -147,13 +155,20 @@ impl Preview {
     #[cfg(test)]
     pub fn on_screen(&self) -> OnScreen {
         let pages = self.pages.as_ref();
+        let look = self.state.look();
+        let (missing, bytes) = self.state.missing_and_bytes();
+        let content = self.state.shown().map(|shown| &shown.content);
         OnScreen {
             page: pages.map_or(0, |p| p.in_the_middle(offset(&self.scroll).1) + 1),
             pages: pages.map_or(0, Pages::count),
             percent: self.zoom,
-            turns: self.turns,
+            turns: look.turns,
             thumbs: self.thumbs_shown(),
-            drawn_px: self.state.look().width_px,
+            drawn_px: look.width_px,
+            draws_beside: look.around != look.on_screen,
+            missing,
+            bytes,
+            failed: matches!(content, Some(state::Content::Failed(_))),
         }
     }
 
@@ -315,7 +330,7 @@ impl Preview {
             return;
         }
         let on_screen = pages.on_screen(offset(&self.scroll).1);
-        // Zoomed in, a page can take 40 MB, so none are drawn ahead.
+        // Zoomed in, a page can take 60 MB, so none are drawn ahead.
         let around = if self.zoom <= 100.0 {
             on_screen.start.saturating_sub(1)..(on_screen.end + 1).min(pages.count())
         } else {
@@ -325,14 +340,16 @@ impl Preview {
         let look = Look {
             on_screen,
             around,
-            width_px: if self.resizing {
-                self.state.look().width_px
-            } else {
-                self.to_px(pages.page_width)
-            },
+            width_px: self.to_px(pages.page_width),
             turns: self.turns,
             thumbs: thumbs.map_or(0..0, |t| t.on_screen(offset(&self.thumb_scroll).1)),
             thumb_width_px: thumbs.map_or(0, |t| self.to_px(t.page_width)),
+        };
+        let look = if self.resizing {
+            let width_px = self.state.look().width_px;
+            Look { width_px, ..look }
+        } else {
+            self.state.fitted(look)
         };
         if self.state.look_at(look) {
             self.wait_for_rest(cx);
@@ -368,10 +385,14 @@ impl Preview {
         cx.spawn(async move |this, cx| {
             while let Ok(done) = results.recv().await {
                 let updated = this.update(cx, |preview, cx| {
-                    let opened = matches!(done, Done::Opened { .. });
+                    let is_picture = matches!(done, Done::Drawn { .. });
+                    let changed = matches!(done, Done::Changed(_));
                     if preview.state.drawn(done) {
-                        if opened {
+                        if !is_picture {
                             preview.lay_out(Hold::Top);
+                        }
+                        if changed {
+                            preview.wait_for_rest(cx);
                         }
                         cx.notify();
                     }
