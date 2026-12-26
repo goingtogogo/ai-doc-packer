@@ -66,18 +66,19 @@ impl IndexDb {
         Ok(self.conn.last_insert_rowid())
     }
 
-    /// The id of the newest apply, if any has run.
+    /// The id of the newest apply that made a file, if any. One that failed or was cut short
+    /// before its first file left nothing to undo.
     pub fn latest_apply(&self) -> Result<Option<i64>, DbError> {
-        let id = self.conn.query_row(
-            "SELECT MAX(id) FROM operations WHERE kind = 'apply'",
-            [],
-            |row| row.get(0),
-        )?;
+        let id =
+            self.conn
+                .query_row("SELECT MAX(operation_id) FROM operation_files", [], |row| {
+                    row.get(0)
+                })?;
         Ok(id)
     }
 
-    /// Log one file the apply has just created. Called right after each file is written,
-    /// so a run that fails part-way still leaves every file it made undoable.
+    /// Log one file of the apply, in the same step as it gets its name, so undo knows it even
+    /// if the run fails part-way.
     pub(crate) fn log_created_file(
         &self,
         operation_id: i64,

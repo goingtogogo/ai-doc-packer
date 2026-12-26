@@ -462,7 +462,7 @@ fn a_failure_part_way_is_logged_so_undo_removes_what_was_copied() {
     else {
         panic!("expected Incomplete, got {err:?}");
     };
-    assert!(matches!(*cause, ApplyError::NoFreeName { .. }));
+    assert!(cause.to_string().contains("no free name for 02-p60"));
     assert!(s.out.join("01-passport.pdf").exists());
     let undone = undo(&s.db, operation_id).unwrap();
     assert_eq!(undone.removed, [s.out.join("01-passport.pdf")]);

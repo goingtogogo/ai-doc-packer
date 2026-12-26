@@ -57,6 +57,11 @@ fn reopen_shares_the_file_and_refuses_memory() {
     let first = second.start_apply("/out/a").unwrap();
     let newest = second.start_apply("/out/b").unwrap();
     assert!(newest > first);
+    let log = |operation, path| second.log_created_file(operation, path, None, "h", (1, 2));
+    log(first, "/out/a/README.txt").unwrap();
+    // The newest failed on its first file, so there is nothing of it to undo.
+    assert_eq!(db.latest_apply().unwrap(), Some(first));
+    log(newest, "/out/b/README.txt").unwrap();
     assert_eq!(db.latest_apply().unwrap(), Some(newest));
     let memory = IndexDb::open_in_memory().unwrap();
     assert!(matches!(memory.reopen(), Err(DbError::InMemory)));
