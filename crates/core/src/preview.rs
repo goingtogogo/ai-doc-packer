@@ -7,10 +7,14 @@ use std::path::Path;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
+mod text;
+#[cfg(target_os = "macos")]
 pub use macos::PreviewFile;
 
 #[cfg(all(test, target_os = "macos"))]
 mod tests;
+#[cfg(all(test, target_os = "macos"))]
+mod text_tests;
 
 /// The longest side of a picture. An A4 page this tall takes about 47 MB.
 pub const MAX_SIDE_PX: u32 = 4096;
@@ -73,6 +77,77 @@ pub struct Pixels {
     pub bgra: Vec<u8>,
 }
 
+/// A place on a page: shares of its width and height (0 to 1) from the top left, as the
+/// reader sees the page before any turn of the view. It stays right at any zoom.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Spot {
+    pub x: f64,
+    pub y: f64,
+}
+
+impl Spot {
+    /// The same place once the page is turned clockwise by `turns` quarters.
+    pub fn turned(self, turns: u8) -> Spot {
+        let Spot { x, y } = self;
+        match turns % 4 {
+            1 => Spot { x: 1.0 - y, y: x },
+            2 => Spot {
+                x: 1.0 - x,
+                y: 1.0 - y,
+            },
+            3 => Spot { x: y, y: 1.0 - x },
+            _ => self,
+        }
+    }
+}
+
+/// A box on a page, in the same shares as [`Spot`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Area {
+    pub left: f64,
+    pub top: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+impl Area {
+    /// The same box once the page is turned clockwise by `turns` quarters.
+    pub fn turned(self, turns: u8) -> Area {
+        let corner = |x, y| Spot { x, y }.turned(turns);
+        let a = corner(self.left, self.top);
+        let b = corner(self.left + self.width, self.top + self.height);
+        Area {
+            left: a.x.min(b.x),
+            top: a.y.min(b.y),
+            width: (a.x - b.x).abs(),
+            height: (a.y - b.y).abs(),
+        }
+    }
+}
+
+/// Selected text and where it is, one area per line. It holds the document's words, so it is
+/// never logged and has no `Debug`.
+#[derive(Clone, PartialEq)]
+pub struct PageText {
+    pub text: String,
+    pub areas: Vec<Area>,
+}
+
+#[derive(Clone, PartialEq)]
+pub struct Link {
+    pub area: Area,
+    pub target: LinkTarget,
+}
+
+/// Where a link goes. No `Debug`, as an address can name a person.
+#[derive(Clone, PartialEq)]
+pub enum LinkTarget {
+    /// A page of the same file, from 0.
+    Page(usize),
+    /// A web or email address, in full.
+    Address(String),
+}
+
 /// No drawing off macOS, so core still builds there and every file is `CantShow`.
 #[cfg(not(target_os = "macos"))]
 pub struct PreviewFile;
@@ -89,6 +164,22 @@ impl PreviewFile {
 
     pub fn draw(&self, _page: usize, _width_px: u32, _turns: u8) -> Result<Pixels, PreviewError> {
         Err(PreviewError::CantShow)
+    }
+
+    pub fn text_between(&self, _page: usize, _from: Spot, _to: Spot) -> Option<PageText> {
+        None
+    }
+
+    pub fn word_at(&self, _page: usize, _spot: Spot) -> Option<PageText> {
+        None
+    }
+
+    pub fn find(&self, _page: usize, _words: &str) -> Vec<Vec<Area>> {
+        Vec::new()
+    }
+
+    pub fn links(&self, _page: usize) -> Vec<Link> {
+        Vec::new()
     }
 }
 

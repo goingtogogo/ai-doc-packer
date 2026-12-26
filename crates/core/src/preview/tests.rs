@@ -14,7 +14,7 @@ use crate::extract::pdf::tests::{build_pdf, save};
 
 const WHITE: [u8; 4] = [255, 255, 255, 255];
 
-fn fixture(name: &str) -> PathBuf {
+pub(super) fn fixture(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../fixtures")
         .join(name)
@@ -39,7 +39,7 @@ impl Pixels {
     }
 }
 
-fn page_dict(doc: &mut Document, page: ObjectId) -> &mut Dictionary {
+pub(super) fn page_dict(doc: &mut Document, page: ObjectId) -> &mut Dictionary {
     doc.get_object_mut(page).unwrap().as_dict_mut().unwrap()
 }
 
@@ -53,11 +53,11 @@ fn pdf_with_red_corner() -> (Document, ObjectId) {
     (doc, page)
 }
 
-fn rect(numbers: [i64; 4]) -> Object {
+pub(super) fn rect(numbers: [i64; 4]) -> Object {
     Object::Array(numbers.into_iter().map(Object::Integer).collect())
 }
 
-fn write(dir: &TempDir, name: &str, bytes: &[u8]) -> PathBuf {
+pub(super) fn write(dir: &TempDir, name: &str, bytes: &[u8]) -> PathBuf {
     let path = dir.path().join(name);
     std::fs::write(&path, bytes).unwrap();
     path

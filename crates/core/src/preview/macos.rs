@@ -70,6 +70,13 @@ impl PreviewFile {
             Kind::Image(..) => Err(PreviewError::CantShow),
         })
     }
+
+    pub(super) fn pdf(&self) -> Option<&PDFDocument> {
+        match &self.0 {
+            Kind::Pdf(doc) => Some(doc),
+            Kind::Image(..) => None,
+        }
+    }
 }
 
 fn open_pdf(path: &Path) -> Result<Kind, PreviewError> {
@@ -82,6 +89,15 @@ fn open_pdf(path: &Path) -> Result<Kind, PreviewError> {
         return Err(PreviewError::Locked);
     }
     Ok(Kind::Pdf(doc))
+}
+
+pub(super) fn pdf_page(doc: &PDFDocument, page: usize) -> Option<Retained<PDFPage>> {
+    // SAFETY: a plain read. PDFKit may raise an exception for a page past the end.
+    if page >= unsafe { doc.pageCount() } {
+        return None;
+    }
+    // SAFETY: the page is inside the document.
+    unsafe { doc.pageAtIndex(page) }
 }
 
 fn pdf_page_size(page: &PDFPage) -> PageSize {
@@ -105,12 +121,7 @@ fn draw_pdf_page(
     width_px: u32,
     turns: u8,
 ) -> Result<Pixels, PreviewError> {
-    // SAFETY: a plain read. PDFKit may raise an exception for a page past the end.
-    if page >= unsafe { doc.pageCount() } {
-        return Err(PreviewError::CantShow);
-    }
-    // SAFETY: the page is inside the document.
-    let page = unsafe { doc.pageAtIndex(page) }.ok_or(PreviewError::CantShow)?;
+    let page = pdf_page(doc, page).ok_or(PreviewError::CantShow)?;
     let size = pdf_page_size(&page);
     let turned = size_in_pixels(size.turned(turns), width_px)?;
     draw_on_white(turned, turns, |context, area| {
