@@ -13,7 +13,7 @@ use gpui_kit::{RenderImage, SharedString};
 
 use super::cache::{Cache, FileVersion, PictureKey};
 use super::drawer::{Done, Drawer, Job};
-use super::form::{Form, ToFill, Values};
+use super::form::{Form, Made, ToFill, Values};
 use super::texts::Texts;
 use crate::file_kind::FileKind;
 use crate::rows::{Confidence, Row};
@@ -108,8 +108,8 @@ pub struct State {
     /// Always about the shown file, like `form`.
     texts: Texts,
     form: Form,
-    /// The last box the user filled in had to go back to what it was.
-    fill_failed: bool,
+    /// A tick or a choice had to go back to what it was.
+    went_back: bool,
     look: Look,
     /// The files above and below the shown one.
     beside: Vec<PathBuf>,
@@ -132,7 +132,7 @@ impl State {
             shown: None,
             texts: Texts::default(),
             form: Form::default(),
-            fill_failed: false,
+            went_back: false,
             look: Look::default(),
             beside: Vec::new(),
             ahead: Vec::new(),
@@ -191,8 +191,9 @@ impl State {
         &self.form
     }
 
-    pub fn fill_failed(&self) -> bool {
-        self.fill_failed
+    /// A tick or a choice the user made just now can't go into the PDF.
+    pub fn went_back(&self) -> bool {
+        self.went_back
     }
 
     /// The user went into a text box, or left the one they were in.
@@ -202,7 +203,7 @@ impl State {
     }
 
     pub fn fill_in(&mut self, id: BoxId, value: Value) {
-        self.fill_failed = false;
+        self.went_back = false;
         self.form.fill_in(id, value);
         self.ask();
     }
@@ -212,13 +213,21 @@ impl State {
         self.form.to_fill(self.shown.as_ref()?.file.as_ref()?)
     }
 
-    pub fn form_saved(&mut self, values: Arc<Values>, operation: i64) {
-        self.form.saved(values, operation);
+    pub fn form_saved(&mut self, values: Arc<Values>) {
+        self.form.saved(values);
         self.look_again(); // it may have been edited while it had unsaved values
     }
 
-    pub fn form_copy_removed(&mut self, operation: i64) {
-        self.form.copy_removed(operation);
+    /// Takes the PDF made from these values; false if the user has filled in more since.
+    pub fn form_made(&mut self, values: &Arc<Values>, made: Made) -> bool {
+        let Some(went_back) = self.form.take_made(values, made) else {
+            return false;
+        };
+        self.went_back |= went_back;
+        self.ask();
+        // It may have been edited while it had unsaved values, and now it has none.
+        self.look_again();
+        true
     }
 
     /// Back to the form as it is on disk.
@@ -231,7 +240,7 @@ impl State {
 
     fn forget_form(&mut self) {
         self.form = Form::default();
-        self.fill_failed = false;
+        self.went_back = false;
         self.cache.keep_filled(&[]);
     }
 
@@ -292,7 +301,8 @@ impl State {
 
     /// Looks at the shown file on disk again; true if it was edited, deleted or downloaded.
     pub fn look_again(&mut self) -> bool {
-        if self.form.keeps_version() {
+        // The unsaved values belong to the version in memory, whatever happens to the file.
+        if self.form.is_unsaved() {
             return false;
         }
         let Some(shown) = &self.shown else {
@@ -411,6 +421,7 @@ impl State {
             jobs.extend(on_screen.map(Job::Draw));
             if is_pdf(&file.path) {
                 jobs.extend(self.form.box_jobs(file, look.on_screen.clone()));
+                jobs.extend(self.form.original_job(file));
                 jobs.extend(self.texts.selection_job(file));
                 jobs.extend(self.texts.link_jobs(file, look.on_screen.clone()));
             }
@@ -432,6 +443,7 @@ impl State {
         if let Some(shown) = &self.shown
             && let (Some(file), Content::Pages(sizes)) = (&shown.file, &shown.content)
         {
+            jobs.extend(self.form.other_box_jobs(file, sizes.len()));
             jobs.extend(self.texts.search_jobs(file, sizes.len()));
         }
         // What doesn't fit in memory with the more important ones is not drawn.
@@ -516,30 +528,15 @@ impl State {
                 taken
             }
             Done::ReadOriginal { file, pdf } => {
-                if self.is_shown(&file) {
+                let taken = self.is_shown(&file);
+                if taken {
                     self.form.take_original(pdf);
                     self.ask();
                 }
-                false
+                taken
             }
-            Done::Filled {
-                file,
-                values,
-                result,
-            } => {
-                if !self.is_shown(&file) {
-                    return false;
-                }
-                let Some(result) = self.form.take_filled(&values, result) else {
-                    return false;
-                };
-                // Stays until the next box, as the rest of the form is filled in right after.
-                self.fill_failed |= result.is_err();
-                self.ask();
-                if result.is_err() {
-                    self.look_again();
-                }
-                true
+            Done::Filled { file, values, made } => {
+                self.is_shown(&file) && self.form_made(&values, made)
             }
             Done::Boxes {
                 file,
@@ -550,6 +547,10 @@ impl State {
                 let taken = self.is_shown(&file);
                 if taken {
                     self.form.take_boxes(page, filled, boxes);
+                    // The first boxes: the user can fill them in once the original is read.
+                    if self.form.original_job(&file).is_some() {
+                        self.ask();
+                    }
                 }
                 taken
             }
@@ -664,7 +665,7 @@ impl State {
 
     pub fn keep_only(&mut self, paths: &HashSet<&Path>) {
         // A form with unsaved values stays until the user says what to do with them.
-        let form = self.path().filter(|_| self.form.keeps_version());
+        let form = self.path().filter(|_| self.form.is_unsaved());
         let form = form.map(Path::to_path_buf);
         self.cache
             .retain(|path| paths.contains(path) || Some(path) == form.as_deref());
@@ -1408,7 +1409,7 @@ mod tests {
             ..state.look().clone()
         });
         take_until(&mut state, &results, |state| {
-            state.missing_and_bytes().0 == 0 && state.form().boxes(0).count() == 6
+            state.missing_and_bytes().0 == 0 && state.form().boxes(0).len() == 6
         });
         (state, results)
     }
@@ -1475,34 +1476,27 @@ mod tests {
     }
 
     #[test]
-    fn a_box_that_cannot_be_filled_in_says_so_until_the_next_one() {
+    fn a_tick_that_goes_back_says_so_until_the_next_one() {
         let dir = tempfile::TempDir::new().unwrap();
-        let (mut state, _results) = show_form(&dir);
-        let fail = |state: &mut State| {
-            let to_fill = state.to_fill().unwrap();
-            state.drawn(Done::Filled {
-                file: to_fill.file,
-                values: to_fill.values,
-                result: Err(doc_packer_core::preview::CantFill),
-            });
-        };
-        state.fill_in(TICK, Value::Tick(true));
-        fail(&mut state);
-        assert!(state.fill_failed() && !state.form().is_unsaved());
-
-        // The box before it is filled in after all, and the message stays.
+        let (mut state, results) = show_form(&dir);
         state.fill_in(TICK, Value::Tick(true));
         state.fill_in(BoxId { page: 0, index: 99 }, Value::Tick(true));
-        fail(&mut state);
-        let to_fill = state.to_fill().unwrap();
-        assert!(to_fill.values.list() == [(TICK, Value::Tick(true))]);
-        state.drawn(Done::Filled {
-            file: to_fill.file.clone(),
-            values: to_fill.values.clone(),
-            result: to_fill.make(),
+        take_until(&mut state, &results, State::went_back);
+        assert!(state.to_fill().unwrap().values.list() == [(TICK, Value::Tick(true))]);
+        state.fill_in(TICK, Value::Tick(false));
+        assert!(!state.went_back());
+    }
+
+    #[test]
+    fn a_signed_form_shows_no_boxes() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let (mut state, _results) = show_form(&dir);
+        let file = state.shown().unwrap().file.clone().unwrap();
+        assert!(!state.form().boxes(0).is_empty());
+        state.drawn(Done::ReadOriginal {
+            file,
+            pdf: Err(doc_packer_core::preview::CantFill),
         });
-        assert!(state.fill_failed() && state.form().is_unsaved());
-        state.fill_in(TICK, Value::Tick(true));
-        assert!(!state.fill_failed());
+        assert!(state.form().boxes(0).is_empty());
     }
 }

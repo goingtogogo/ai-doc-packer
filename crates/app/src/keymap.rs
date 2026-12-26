@@ -25,10 +25,15 @@ pub const PREVIEW_BUTTONS_CONTEXT: &str = "PreviewButtons";
 /// and ⌘C go to the box, not to the preview or the list.
 pub const PREVIEW_TYPING_CONTEXT: &str = "PreviewTyping";
 
+/// Around a form's text box, so Tab goes from box to box.
+pub const FORM_BOX_CONTEXT: &str = "FormBox";
+
 gpui_kit::actions!(
     preview,
     [
         CopyText,
+        NextBox,
+        PreviousBox,
         FindInFile,
         ZoomIn,
         ZoomOut,
@@ -120,6 +125,9 @@ fn bindings() -> Vec<KeyBinding> {
         // The text box passes Esc on when it has nothing to clear.
         KeyBinding::new("escape", ClosePreview, Some(PREVIEW_TYPING_CONTEXT)),
         KeyBinding::new("cmd-c", CopyText, Some(PREVIEW_CONTEXT)),
+        // As deep as the text box's own Tab, and bound later, so these win.
+        KeyBinding::new("tab", NextBox, Some("FormBox > Input")),
+        KeyBinding::new("shift-tab", PreviousBox, Some("FormBox > Input")),
         KeyBinding::new("pageup", PageUp, Some(PREVIEW_CONTEXT)),
         KeyBinding::new("pagedown", PageDown, Some(PREVIEW_CONTEXT)),
         KeyBinding::new("home", ScrollToTop, Some(PREVIEW_CONTEXT)),

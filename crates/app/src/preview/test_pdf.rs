@@ -93,6 +93,11 @@ pub fn text_pdf(lines: &[&str]) -> String {
 /// at most 3 letters, one for many lines and a tick box that is the only answer of its question.
 /// The second has one text box. Each is 200 by 20 points, 50 from the left, 100 apart.
 pub fn form_pdf() -> String {
+    long_form_pdf(0)
+}
+
+/// The same with this many empty pages after it.
+pub fn long_form_pdf(empty_pages: usize) -> String {
     let tick = |field: &str, on: &str| {
         format!("{field} /V /Off /AS /Off /AP << /N << /{on} 6 0 R /Off 7 0 R >> >>")
     };
@@ -116,12 +121,18 @@ pub fn form_pdf() -> String {
         format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Annots [{boxes}] >>")
     };
     let (first, second) = ("8 0 R 9 0 R 10 0 R 11 0 R 12 0 R 13 0 R", "14 0 R");
+    let empty: String = (15..15 + empty_pages)
+        .map(|object| format!("{object} 0 R "))
+        .collect();
     let mut objects = vec![
         format!(
             "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [{first} {second}] \
              /DA (/Helv 12 Tf 0 g) /DR << /Font << /Helv 5 0 R >> >> >> >>"
         ),
-        "<< /Type /Pages /Count 2 /Kids [3 0 R 4 0 R] >>".to_string(),
+        format!(
+            "<< /Type /Pages /Count {} /Kids [3 0 R 4 0 R {empty}] >>",
+            2 + empty_pages
+        ),
         page(first),
         page(second),
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
@@ -135,6 +146,7 @@ pub fn form_pdf() -> String {
             top - 20
         ));
     }
+    objects.extend((0..empty_pages).map(|_| page("")));
     write_pdf(&objects)
 }
 

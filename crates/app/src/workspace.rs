@@ -230,17 +230,13 @@ impl Workspace {
                 .add_new_files(new_files.clone(), Instant::now()),
             LibraryEvent::RowsChanged { .. } => {
                 let rows = library.read(cx).rows();
+                self.stay_if_only_the_disk_changed(cx);
                 self.preview.update(cx, |preview, cx| {
                     preview.keep_only(&rows);
                     preview.look_again(cx);
                 });
             }
-            LibraryEvent::FilledCopySaved { operation } => {
-                self.filled_copy_saved(*operation, window, cx)
-            }
-            LibraryEvent::Undone { operation } => self
-                .preview
-                .update(cx, |preview, cx| preview.form_copy_removed(*operation, cx)),
+            LibraryEvent::FilledCopySaved { saved } => self.filled_copy_saved(*saved, window, cx),
         }
     }
 

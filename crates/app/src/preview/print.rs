@@ -56,7 +56,9 @@ unsafe impl Send for PrintCopy {}
 impl PrintCopy {
     /// The form with what the user filled in. As slow as `read`.
     fn filled(form: &ToFill) -> Result<PrintCopy, PrintError> {
-        let filled = form.make().map_err(|_| PrintError::CantPrint)?;
+        let made = form.make();
+        let whole = made.filled.filter(|_| made.refused.is_empty());
+        let filled = whole.ok_or(PrintError::CantPrint)?;
         // The notes were all drawn when it was filled in.
         PrintCopy::ready(guarded(|| from_data(&NSData::with_bytes(&filled.pdf.0))).flatten())
     }

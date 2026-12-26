@@ -7,8 +7,8 @@ use std::time::Duration;
 use gpui_kit::base::Root;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
-    Bounds, Modifiers, PinchEvent, Pixels, Point, TestAppContext, TouchPhase, VisualTestContext,
-    point, px, size,
+    Bounds, InputEvent as _, Modifiers, MouseDownEvent, MouseUpEvent, PinchEvent, Pixels, Point,
+    TestAppContext, TouchPhase, VisualTestContext, point, px, size,
 };
 use tempfile::TempDir;
 

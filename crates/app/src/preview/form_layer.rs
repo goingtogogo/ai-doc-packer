@@ -4,21 +4,23 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use doc_packer_core::preview::{BoxId, BoxKind, FormBox, Value};
+use doc_packer_core::preview::{Area, BoxId, BoxKind, Value, shortened, text_length};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Div, Entity, FocusHandle, Focusable as _,
+    App, AppContext as _, Context, Div, Entity, FocusHandle, Focusable as _,
     InteractiveElement as _, IntoElement as _, ParentElement as _, Pixels, SharedString, Size,
-    Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px, size,
+    Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, point, px,
+    size,
 };
 
-use super::form::{ToFill, Values};
-use super::{Preview, PreviewEvent};
-use crate::keymap::PREVIEW_BUTTONS_CONTEXT;
+use super::form::{BoxNow, Made, ToFill, Values};
+use super::pages::Pages;
+use super::{Preview, PreviewEvent, offset};
+use crate::keymap::{FORM_BOX_CONTEXT, NextBox, PREVIEW_BUTTONS_CONTEXT, PreviousBox};
 use crate::theme::{color, tokens};
 use crate::ui::hint;
 
@@ -31,6 +33,8 @@ const LETTERS: f32 = 0.02;
 /// The text box the user is in.
 pub(super) struct OpenBox {
     id: BoxId,
+    /// On its page, before the view is turned.
+    area: Area,
     text: BoxText,
     _typed: Subscription,
 }
@@ -45,6 +49,22 @@ impl BoxText {
         match self {
             BoxText::OneLine(input) => input.read(cx).value().to_string(),
             BoxText::ManyLines(input) => input.read(cx).value().to_string(),
+        }
+    }
+
+    /// The caret stays where it is, or goes to the end of a shorter text.
+    fn set_value(&self, value: String, window: &mut Window, cx: &mut App) {
+        match self {
+            BoxText::OneLine(input) => input.update(cx, |input, cx| {
+                let at = value.floor_char_boundary(input.cursor());
+                input.set_value(value, window, cx);
+                input.set_selected_range(at..at, cx);
+            }),
+            BoxText::ManyLines(input) => input.update(cx, |input, cx| {
+                let at = value.floor_char_boundary(input.cursor());
+                input.set_value(value, window, cx);
+                input.set_selected_range(at..at, cx);
+            }),
         }
     }
 
@@ -80,15 +100,21 @@ impl Preview {
         Some((to_fill.file.path.clone(), to_fill))
     }
 
-    /// The copy made by this action has these values.
-    pub fn form_saved(&mut self, values: Arc<Values>, operation: i64, cx: &mut Context<Self>) {
-        self.state.form_saved(values, operation);
+    /// A copy on disk has these values.
+    pub fn form_saved(&mut self, values: Arc<Values>, cx: &mut Context<Self>) {
+        self.state.form_saved(values);
         self.file_may_have_changed(cx);
     }
 
-    pub fn form_copy_removed(&mut self, operation: i64, cx: &mut Context<Self>) {
-        self.state.form_copy_removed(operation);
+    /// The column then says which box is not in the PDF.
+    pub fn form_made(&mut self, values: &Arc<Values>, made: Made, cx: &mut Context<Self>) {
+        self.state.form_made(values, made);
         cx.notify();
+    }
+
+    /// The text of a box is not in the PDF, so a copy must not be saved yet.
+    pub fn has_refused_text(&self) -> bool {
+        self.state.form().has_refused_text()
     }
 
     pub fn discard_form(&mut self, cx: &mut Context<Self>) {
@@ -123,14 +149,18 @@ impl Preview {
     }
 
     /// A form box has the keyboard.
-    pub(super) fn is_filling_in(&self, window: &Window, cx: &App) -> bool {
+    pub fn is_filling_in(&self, window: &Window, cx: &App) -> bool {
         let open_box = self.open_box.as_ref();
         open_box.is_some_and(|open_box| open_box.text.has_keyboard(window, cx))
     }
 
     fn open_text_box(&mut self, id: BoxId, window: &mut Window, cx: &mut Context<Self>) {
         self.close_box(window, cx);
-        let Some((form_box, newer)) = self.state.form().find(id) else {
+        let form = self.state.form();
+        let Some(BoxNow {
+            form_box, newer, ..
+        }) = form.find(id)
+        else {
             return;
         };
         let BoxKind::Text {
@@ -142,21 +172,28 @@ impl Preview {
             return;
         };
         let value = match newer {
-            Some(Value::Text(newer)) => newer.clone(),
+            Some(Value::Text(newer)) => newer,
             _ => value.clone(),
         };
         let max_length = max_length.unwrap_or(usize::MAX);
+        let end = value.len();
         let (text, typed) = if *many_lines {
-            let input = cx.new(|cx| TextareaState::new(window, cx).default_value(value));
+            let input = cx.new(|cx| {
+                let mut input = TextareaState::new(window, cx).default_value(value);
+                input.set_selected_range(end..end, cx);
+                input
+            });
             let typed = cx.subscribe_in(&input, window, move |preview, _, event, window, cx| {
                 preview.typed_in_box(id, max_length, event, window, cx)
             });
             (BoxText::ManyLines(input), typed)
         } else {
             let input = cx.new(|cx| {
-                InputState::new(window, cx)
+                let mut input = InputState::new(window, cx)
                     .default_value(value)
-                    .validate(move |text, _| length(text) <= max_length)
+                    .validate(move |text, _| text_length(text) <= max_length);
+                input.set_selected_range(end..end, cx);
+                input
             });
             let typed = cx.subscribe_in(&input, window, move |preview, _, event, window, cx| {
                 preview.typed_in_box(id, max_length, event, window, cx)
@@ -164,8 +201,10 @@ impl Preview {
             (BoxText::OneLine(input), typed)
         };
         text.focus_handle(cx).focus(window, cx);
+        let area = form_box.area;
         self.open_box = Some(OpenBox {
             id,
+            area,
             text,
             _typed: typed,
         });
@@ -186,22 +225,38 @@ impl Preview {
         };
         match event {
             InputEvent::Change => {
-                let mut value = open_box.text.value(cx);
-                // A box for one line refuses the letter by itself.
-                if length(&value) > max_length
-                    && let BoxText::ManyLines(input) = &open_box.text
-                {
-                    value = shortened(&value, max_length);
-                    let value = value.clone();
-                    input.update(cx, |input, cx| input.set_value(value, window, cx));
+                let typed = open_box.text.value(cx);
+                // A box for one line refuses a letter too many by itself.
+                let value = shortened(&can_be_filled_in(&typed), max_length);
+                if value != typed {
+                    open_box.text.set_value(value.clone(), window, cx);
                 }
                 self.state.fill_in(id, Value::Text(value));
+                self.bring_open_box_into_view();
                 cx.notify();
             }
             InputEvent::PressEnter { .. } if matches!(open_box.text, BoxText::OneLine(_)) => {
                 self.close_box(window, cx);
             }
             _ => {}
+        }
+    }
+
+    fn bring_open_box_into_view(&mut self) {
+        if let (Some(open_box), Some(pages)) = (&self.open_box, &self.pages) {
+            let area = open_box.area.turned(self.turns);
+            let (x, y) = pages.reveal(open_box.id.page, area, offset(&self.scroll));
+            self.scroll.set_offset(point(px(x), px(y)));
+        }
+    }
+
+    /// Tab, or ⇧Tab for the one before. At the end the box stays open.
+    fn go_to_text_box(&mut self, next: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let open_box = self.open_box.as_ref();
+        let form = self.state.form();
+        if let Some(id) = open_box.and_then(|open_box| form.text_box_beside(open_box.id, next)) {
+            self.open_text_box(id, window, cx);
+            self.bring_open_box_into_view();
         }
     }
 
@@ -220,51 +275,73 @@ impl Preview {
         page_size: Size<Pixels>,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let boxes = self.state.form().boxes(page);
-        let boxes = boxes.map(|(form_box, newer)| self.render_box(form_box, newer, page_size, cx));
-        let boxes: Vec<_> = boxes.collect();
+        let open_box = self.open_box.as_ref().map(|open_box| open_box.id);
+        let boxes = self.state.form().boxes(page).into_iter();
+        let boxes = boxes.filter(|now| Some(now.form_box.id) != open_box);
+        let boxes: Vec<_> = boxes
+            .map(|now| self.render_box(&now, page_size, cx))
+            .collect();
         sheet.children(boxes)
+    }
+
+    /// The text box the user is in. It lies over all pages and not in its own, as GPUI takes the
+    /// keyboard from a box it no longer draws, and pages out of view are not drawn.
+    pub(super) fn render_open_box(&self, pages: &Pages, cx: &mut Context<Self>) -> Option<Div> {
+        let open_box = self.open_box.as_ref()?;
+        let (page, page_size) = pages.picture_place(open_box.id.page, offset(&self.scroll));
+        let (left, top, box_size) = place_on(page_size, open_box.area.turned(self.turns));
+        let smallest = match open_box.text {
+            BoxText::OneLine(_) => SMALLEST_LINE,
+            BoxText::ManyLines(_) => SMALLEST_TEXT,
+        };
+        let open_size = box_size.max(&smallest.map(px)).min(&page_size);
+        let input = match &open_box.text {
+            BoxText::OneLine(input) => Input::new(input)
+                .small()
+                .h(open_size.height)
+                .into_any_element(),
+            BoxText::ManyLines(input) => {
+                Textarea::new(input).h(open_size.height).into_any_element()
+            }
+        };
+        let id = open_box.id;
+        let place = div()
+            .key_context(FORM_BOX_CONTEXT)
+            .on_action(cx.listener(|preview, _: &NextBox, window, cx| {
+                preview.go_to_text_box(true, window, cx)
+            }))
+            .on_action(cx.listener(|preview, _: &PreviousBox, window, cx| {
+                preview.go_to_text_box(false, window, cx)
+            }))
+            .debug_selector(|| format!("box-{}-{}", id.page, id.index))
+            .absolute()
+            .block_mouse_except_scroll()
+            .left(page.x + left.min(page_size.width - open_size.width))
+            .top(page.y + top.min(page_size.height - open_size.height))
+            .w(open_size.width)
+            .h(open_size.height)
+            .child(input);
+        Some(place)
     }
 
     fn render_box(
         &self,
-        form_box: &FormBox,
-        newer: Option<&Value>,
+        now: &BoxNow,
         page_size: Size<Pixels>,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        let BoxNow {
+            form_box, newer, ..
+        } = now;
         let id = form_box.id;
-        let area = form_box.area.turned(self.turns);
-        let (left, top) = (
-            page_size.width * area.left as f32,
-            page_size.height * area.top as f32,
-        );
-        let box_size = size(
-            page_size.width * area.width as f32,
-            page_size.height * area.height as f32,
-        );
+        let (left, top, box_size) = place_on(page_size, form_box.area.turned(self.turns));
         let place = div()
             .id(SharedString::from(format!("box-{}-{}", id.page, id.index)))
             .debug_selector(|| format!("box-{}-{}", id.page, id.index))
             .absolute()
             // A press here is not the start of a text selection.
             .block_mouse_except_scroll();
-        if let Some(open_box) = self.open_box.as_ref().filter(|open_box| open_box.id == id) {
-            let smallest = match open_box.text {
-                BoxText::OneLine(_) => SMALLEST_LINE,
-                BoxText::ManyLines(_) => SMALLEST_TEXT,
-            };
-            let open_size = box_size.max(&smallest.map(px)).min(&page_size);
-            return place
-                .left(left.min(page_size.width - open_size.width))
-                .top(top.min(page_size.height - open_size.height))
-                .w(open_size.width)
-                .h(open_size.height)
-                .child(render_open_box(&open_box.text, open_size));
-        }
         let accent = color(&tokens().colors.accent);
-        // The picture still has the old value, so the new one covers it for a moment.
-        let covered = self.state.form().is_newer_than_page(id);
         let place = place
             .left(left)
             .top(top)
@@ -272,9 +349,10 @@ impl Preview {
             .h(box_size.height)
             .bg(accent.opacity(0.08))
             .hover(|style| style.bg(accent.opacity(0.16)))
-            .when(covered, |place| {
+            .when(now.covers_page, |place| {
                 let letters = (page_size.width * LETTERS).min(box_size.height * 0.7);
-                let value = newer.map(|value| value_text(value, &form_box.kind));
+                let value = newer.as_ref();
+                let value = value.map(|value| value_text(value, &form_box.kind));
                 place
                     .bg(gpui_kit::white())
                     .text_color(gpui_kit::black())
@@ -282,6 +360,9 @@ impl Preview {
                     .line_height(letters * 1.2)
                     .overflow_hidden()
                     .children(value)
+            })
+            .when(now.refused, |place| {
+                place.border_1().border_color(cx.theme().danger)
             });
         match &form_box.kind {
             BoxKind::Text { .. } => place.cursor_text().on_click(
@@ -316,15 +397,20 @@ impl Preview {
 
     /// Shows once the user filled in something, until a copy holds it.
     pub(super) fn render_form_bar(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let failed = self.state.fill_failed().then(|| {
-            hint(
-                "The app can't fill in that box, so it is as it was before. Check the rest of the \
-                 form before you save a copy.",
-                cx,
+        let why = if self.has_refused_text() {
+            Some(
+                "The app can't put the text in the red box into the PDF. Change it or clear it, \
+                 then save.",
             )
-            .flex_1()
-            .min_w_0()
-        });
+        } else if self.state.went_back() {
+            Some(
+                "The app can't fill in that box, so it is as it was before. The rest of the form \
+                 is kept.",
+            )
+        } else {
+            None
+        };
+        let failed = why.map(|why| hint(why, cx).flex_1().min_w_0());
         let save = self.has_unsaved_values().then(|| {
             Button::new("save-filled")
                 .small()
@@ -347,14 +433,19 @@ impl Preview {
     }
 }
 
-fn render_open_box(text: &BoxText, open_size: Size<Pixels>) -> AnyElement {
-    match text {
-        BoxText::OneLine(input) => Input::new(input)
-            .small()
-            .h(open_size.height)
-            .into_any_element(),
-        BoxText::ManyLines(input) => Textarea::new(input).h(open_size.height).into_any_element(),
-    }
+/// Where a part of a page is on it, and how large.
+fn place_on(page_size: Size<Pixels>, area: Area) -> (Pixels, Pixels, Size<Pixels>) {
+    let across = |share: f64| page_size.width * share as f32;
+    let down = |share: f64| page_size.height * share as f32;
+    let box_size = size(across(area.width), down(area.height));
+    (across(area.left), down(area.top), box_size)
+}
+
+/// PDFs can't hold most control characters, such as the page break in text copied from one.
+fn can_be_filled_in(typed: &str) -> String {
+    let typed = typed.trim_start_matches('\u{FEFF}').replace("\r\n", "\n");
+    let is_bad = |letter: char| letter.is_control() && !matches!(letter, '\n' | '\t');
+    typed.replace(is_bad, " ")
 }
 
 /// Every option of a choice, the current one ticked.
@@ -365,14 +456,17 @@ fn choice_menu(
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
     let form = preview.read(cx).state.form();
-    let Some((form_box, newer)) = form.find(id) else {
+    let Some(BoxNow {
+        form_box, newer, ..
+    }) = form.find(id)
+    else {
         return menu;
     };
     let BoxKind::Choice { options, chosen } = &form_box.kind else {
         return menu;
     };
     let chosen = match newer {
-        Some(Value::Choice(newer)) => Some(*newer),
+        Some(Value::Choice(newer)) => Some(newer),
         _ => *chosen,
     };
     let items = options.iter().enumerate().map(|(ix, option)| {
@@ -400,9 +494,9 @@ fn value_text(value: &Value, kind: &BoxKind) -> SharedString {
 }
 
 #[cfg(test)]
-pub fn in_words((form_box, newer): (&FormBox, Option<&Value>)) -> String {
-    let kind = &form_box.kind;
-    if let Some(newer) = newer {
+pub fn in_words(now: &BoxNow) -> String {
+    let kind = &now.form_box.kind;
+    if let Some(newer) = &now.newer {
         return value_text(newer, kind).to_string();
     }
     let value = match kind {
@@ -411,22 +505,6 @@ pub fn in_words((form_box, newer): (&FormBox, Option<&Value>)) -> String {
         BoxKind::Choice { chosen, .. } => Value::Choice(chosen.unwrap_or(usize::MAX)),
     };
     value_text(&value, kind).to_string()
-}
-
-/// As PDF counts a text's length: an emoji is two.
-fn length(text: &str) -> usize {
-    text.encode_utf16().count()
-}
-
-/// As much of the start of `text` as fits.
-fn shortened(text: &str, max_length: usize) -> String {
-    let mut left = max_length;
-    let fits = |letter: &char| {
-        let fits = letter.len_utf16() <= left;
-        left -= if fits { letter.len_utf16() } else { left };
-        fits
-    };
-    text.chars().take_while(fits).collect()
 }
 
 #[cfg(test)]
@@ -439,5 +517,11 @@ mod tests {
         assert_eq!(shortened("abcdef", 5), "abcde");
         assert_eq!(shortened("ab\u{1F600}c", 3), "ab");
         assert_eq!(shortened("ab\u{1F600}c", 4), "ab\u{1F600}");
+    }
+
+    #[test]
+    fn letters_a_pdf_cannot_hold_become_spaces() {
+        assert_eq!(can_be_filled_in("\u{FEFF}a\u{c}b\0"), "a b ");
+        assert_eq!(can_be_filled_in("Ağa\tЛ\r\nc\n"), "Ağa\tЛ\nc\n");
     }
 }

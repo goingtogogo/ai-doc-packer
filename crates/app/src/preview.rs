@@ -215,7 +215,7 @@ impl Preview {
     #[cfg(test)]
     pub fn boxes_on(&self, page: usize) -> Vec<String> {
         let boxes = self.state.form().boxes(page);
-        boxes.map(form_layer::in_words).collect()
+        boxes.iter().map(form_layer::in_words).collect()
     }
 
     /// The pages on screen have everything the user filled in.

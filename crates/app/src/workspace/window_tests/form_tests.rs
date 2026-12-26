@@ -3,8 +3,9 @@
 use doc_packer_core::preview::{BoxKind, PreviewFile};
 
 use super::*;
+use crate::preview::form::BoxNow;
 use crate::preview::print::fake_panel;
-use crate::preview::test_pdf::form_pdf;
+use crate::preview::test_pdf::{form_pdf, long_form_pdf};
 
 const NAME: &str = "box-0-0";
 const TICK: &str = "box-0-1";
@@ -34,8 +35,12 @@ impl TestWindow {
     }
 
     fn boxes(&mut self) -> Vec<String> {
+        self.boxes_on(0)
+    }
+
+    fn boxes_on(&mut self, page: usize) -> Vec<String> {
         self.cx
-            .update(|_, cx| self.workspace.read(cx).preview.read(cx).boxes_on(0))
+            .update(|_, cx| self.workspace.read(cx).preview.read(cx).boxes_on(page))
     }
 
     fn is_unsaved(&mut self) -> bool {
@@ -82,6 +87,59 @@ impl TestWindow {
         assert_eq!(question, QUESTION);
         self.cx.simulate_prompt_answer(answer);
         self.cx.run_until_parked();
+    }
+
+    fn is_in_view(&mut self, name: &'static str) -> bool {
+        self.cx.update(|window, cx| window.render_frame(cx));
+        let place = self.cx.debug_bounds(name);
+        let pages = self.bounds("pages-view");
+        place.is_some_and(|place| pages.contains(&place.center()))
+    }
+
+    fn scroll_down(&mut self, far: f32) {
+        let position = self.page_middle();
+        self.cx.simulate_event(gpui_kit::ScrollEvent {
+            position,
+            delta: gpui_kit::ScrollDelta::Pixels(point(px(0.0), px(-far))),
+            ..Default::default()
+        });
+        self.cx.run_until_parked();
+    }
+
+    fn quits(&mut self) -> usize {
+        self.cx.update(|_, cx| cx.global::<Quits>().0)
+    }
+
+    fn undo_is_empty(&mut self) -> bool {
+        self.cx.update(|_, cx| {
+            let library = self.workspace.read(cx).library.read(cx);
+            library.last_action().is_none()
+        })
+    }
+
+    fn rename_b(&mut self) {
+        let action = FileAction::Rename {
+            file: self.path_of("b.pdf"),
+            new_name: "c.pdf".into(),
+        };
+        self.cx.update(|_, cx| {
+            let library = self.workspace.read(cx).library.clone();
+            library.update(cx, |library, cx| library.run_file_action(action, cx));
+        });
+        self.wait_for("the rename", |window| !window.is_acting());
+        assert!(self.files().contains(&"c.pdf".to_string()));
+    }
+
+    /// An index run, and the list with what it found.
+    fn index_again(&mut self) {
+        let app_dir = self._dirs[1].path().to_path_buf();
+        let folders = vec![self._dirs[0].path().canonicalize().unwrap()];
+        run_index(&db_path(&app_dir), &folders, &IndexJob::default(), None).unwrap();
+        self.cx.update(|_, cx| {
+            let library = self.workspace.read(cx).library.clone();
+            library.update(cx, |library, cx| library.load_rows(cx));
+        });
+        self.wait_until(|_| true);
     }
 
     fn save(&mut self) {
@@ -190,7 +248,14 @@ fn ticks_choices_and_texts_go_into_the_copy_and_never_into_the_original(cx: &mut
     // The boxes read back from the filled PDF say the same.
     let copy = fs::read(window.path_of("a (filled).pdf")).unwrap();
     let boxes = PreviewFile::from_pdf(&copy).unwrap().form_boxes(0);
-    let words = boxes.iter().map(|b| crate::preview::in_words((b, None)));
+    let words = boxes.iter().map(|form_box| {
+        crate::preview::in_words(&BoxNow {
+            form_box,
+            newer: None,
+            covers_page: false,
+            refused: false,
+        })
+    });
     assert_eq!(words.collect::<Vec<_>>(), filled);
 
     window.click_middle(TICK);
@@ -263,16 +328,15 @@ fn closing_the_column_the_window_or_the_app_asks_first(cx: &mut TestAppContext) 
 #[gpui_kit::test]
 fn the_app_quits_at_once_unless_a_form_is_unsaved(cx: &mut TestAppContext) {
     let mut window = TestWindow::with_form(cx, WIDE);
-    let quits = |window: &mut TestWindow| window.cx.update(|_, cx| cx.global::<Quits>().0);
     // As the Dock and logging out do it.
     let dock_quit = |window: &mut TestWindow| {
         window.cx.cx.update(|cx| cx.dispatch_action(&Quit));
         window.cx.run_until_parked();
     };
     window.press("cmd-q");
-    assert_eq!(quits(&mut window), 1);
+    assert_eq!(window.quits(), 1);
     dock_quit(&mut window);
-    assert_eq!(quits(&mut window), 2);
+    assert_eq!(window.quits(), 2);
     assert!(!window.cx.has_pending_prompt());
 
     window.click_middle(TICK);
@@ -280,7 +344,7 @@ fn the_app_quits_at_once_unless_a_form_is_unsaved(cx: &mut TestAppContext) {
     window.answer("Cancel");
     dock_quit(&mut window);
     window.answer("Cancel");
-    assert_eq!(quits(&mut window), 2);
+    assert_eq!(window.quits(), 2);
 }
 
 #[gpui_kit::test]
@@ -312,17 +376,22 @@ fn an_edit_or_a_delete_on_disk_does_not_take_the_values(cx: &mut TestAppContext)
 }
 
 #[gpui_kit::test]
-fn undo_in_a_box_never_reaches_the_files(cx: &mut TestAppContext) {
+fn undo_in_a_form_never_reaches_the_files(cx: &mut TestAppContext) {
     let mut window = TestWindow::with_form(cx, WIDE);
-    window.click_middle(TICK);
-    window.save();
+    window.rename_b();
     window.type_name("ab");
     for _ in 0..5 {
         window.press("cmd-z");
     }
     window.rest();
     assert_eq!(window.boxes()[0], "");
-    assert_eq!(window.files().len(), 4, "the copy is still there");
+
+    // After a tick the keyboard is on the page.
+    window.click_middle(TICK);
+    window.press("cmd-z");
+    window.rest();
+    assert!(window.files().contains(&"c.pdf".to_string()));
+    assert_eq!(window.boxes()[1], "✓");
 }
 
 /// Without care the page would take this for the start of a text selection.
@@ -365,7 +434,7 @@ fn a_copy_that_cannot_be_saved_keeps_the_form_open(cx: &mut TestAppContext) {
             workspace.save_filled_copy(None, window_, cx)
         });
     });
-    assert!(window.status().contains("then save again"));
+    assert!(window.status().contains("save it again in a moment"));
     window.wait_for("the other action", |window| !window.is_acting());
     assert_eq!(window.files(), ONLY_THE_FILES);
     assert!(window.is_unsaved());
@@ -376,16 +445,27 @@ fn a_copy_that_cannot_be_saved_keeps_the_form_open(cx: &mut TestAppContext) {
     assert_eq!(window.files().len(), 4);
 }
 
+/// It holds the only copy of what was typed. The same key press must not go on to the rename.
 #[gpui_kit::test]
-fn undo_removes_the_copy_and_the_values_are_unsaved_again(cx: &mut TestAppContext) {
+fn undo_keeps_the_filled_copy_and_the_next_one_undoes_the_rename(cx: &mut TestAppContext) {
     let mut window = TestWindow::with_form(cx, WIDE);
+    window.rename_b();
     window.type_name("Jordan");
     window.press("escape");
     window.save();
     window.press("cmd-z");
-    window.wait_for("the undo", |window| window.is_unsaved());
-    assert_eq!(window.files(), ONLY_THE_FILES);
-    assert_eq!(window.boxes()[0], "Jordan");
+    window.wait_for("the message", |window| {
+        window.status().contains("delete it in Finder")
+    });
+    window.wait_for("the undo", |window| !window.is_acting());
+    let files = ["a (filled).pdf", "a.pdf", "c.pdf", "visa"];
+    assert_eq!(window.files(), files);
+    assert!(!window.is_unsaved());
+    window.press("cmd-z");
+    window.wait_for("the undo", |window| !window.is_acting());
+    let files = ["a (filled).pdf", "a.pdf", "b.pdf", "visa"];
+    assert_eq!(window.files(), files);
+    assert!(window.undo_is_empty());
 }
 
 #[gpui_kit::test]
@@ -426,4 +506,249 @@ fn leaving_a_box_with_the_mouse_keeps_what_was_typed(cx: &mut TestAppContext) {
     assert!(!window.is_unsaved());
     window.press("space");
     assert!(!window.is_open());
+}
+
+/// The list would take the keys: letters search, and Enter renames the original.
+#[gpui_kit::test]
+fn a_box_scrolled_out_of_view_keeps_the_keyboard(cx: &mut TestAppContext) {
+    let mut window = TestWindow::with_first_file(cx, WIDE, A4, long_form_pdf(10));
+    window.wait_for("the boxes", |window| !window.boxes().is_empty());
+    window.click_middle(NAME);
+    window.type_text("ab");
+    window.scroll_down(6000.0);
+    assert!(window.bounds(NAME).bottom() < px(0.0));
+    window.type_text("cd");
+    assert_eq!(window.boxes()[0], "abcd");
+    assert!(window.is_in_view(NAME));
+    window.scroll_down(6000.0);
+    window.press("enter");
+    window.type_text("zz");
+    window.press("enter");
+    assert_eq!(window.files(), ONLY_THE_FILES);
+    assert_eq!(window.boxes()[0], "abcd");
+}
+
+#[gpui_kit::test]
+fn tab_goes_from_box_to_box(cx: &mut TestAppContext) {
+    let mut window = TestWindow::with_form(cx, WIDE);
+    window.type_name("ab");
+    window.press("tab");
+    window.type_text("cd");
+    window.press("tab");
+    window.type_text("ef");
+    // The last one is on the next page. After it Tab does nothing, and it is no text.
+    window.press("tab");
+    window.type_text("g");
+    window.press("tab");
+    window.type_text("h");
+    let boxes = window.boxes();
+    assert_eq!([&*boxes[0], &*boxes[3], &*boxes[4]], ["ab", "cd", "ef"]);
+    assert_eq!(window.boxes_on(1), ["gh"]);
+    assert!(window.is_in_view("box-1-0") && !window.is_in_view(NAME));
+    window.press("shift-tab");
+    window.press("shift-tab");
+    window.press("shift-tab");
+    window.type_text("i");
+    assert_eq!(window.boxes()[0], "abi");
+    assert!(window.is_in_view(NAME));
+}
+
+#[gpui_kit::test]
+fn cmd_enter_in_a_box_does_not_apply(cx: &mut TestAppContext) {
+    let mut window = TestWindow::with_form(cx, WIDE);
+    window.click("expand-preview");
+    for name in [NAME, LONG] {
+        window.click_middle(name);
+        window.press("cmd-enter");
+        // Apply leaves the expanded preview, so the user sees the chat.
+        assert!(window.is_expanded(), "{name}");
+    }
+}
+
+/// As in text copied out of a PDF.
+#[gpui_kit::test]
+fn letters_no_pdf_can_hold_do_not_empty_the_box(cx: &mut TestAppContext) {
+    let mut window = TestWindow::with_form(cx, WIDE);
+    let paste = |window: &mut TestWindow, text: &str| {
+        let item = gpui_kit::ClipboardItem::new_string(text.to_string());
+        window.cx.update(|_, cx| cx.write_to_clipboard(item));
+        window.press("cmd-v");
+    };
+    window.click_middle(NAME);
+    paste(&mut window, "\u{feff}Jor\u{c}dan");
+    assert_eq!(window.boxes()[0], "Jor dan");
+    window.click_middle(LONG);
+    paste(&mut window, "a\u{1}b\r\nc");
+    assert_eq!(window.boxes()[4], "a b\nc");
+    window.save();
+    assert_eq!(window.saved_name("a (filled).pdf"), "Jor dan");
+}
+
+/// Space and Return press what has the keyboard, by GPUI's own rule for macOS: the first button
+/// gets Return, and the last one that isn't a `PromptButton::cancel` gets Space.
+#[test]
+fn no_key_discards_the_form_by_accident() {
+    use gpui_kit::PromptButton;
+    for answers in [
+        crate::workspace::unsaved_form::form_answers(),
+        crate::workspace::unsaved_form::waiting_answers(),
+    ] {
+        let has_keyboard = answers
+            .iter()
+            .rfind(|answer| !matches!(answer, PromptButton::Cancel(_)));
+        assert_eq!(has_keyboard.unwrap().label().as_ref(), "Cancel");
+        let first = answers[0].label();
+        assert!(!["Discard", "Quit now"].contains(&first.as_ref()));
+    }
+}
+
+#[gpui_kit::test]
+fn a_form_deleted_on_disk_does_not_ask_by_itself(cx: &mut TestAppContext) {
+    let mut window = TestWindow::with_form(cx, WIDE);
+    window.click_middle(TICK);
+    fs::remove_file(window.path_of("a.pdf")).unwrap();
+    window.index_again();
+    assert!(!window.cx.has_pending_prompt());
+    assert_eq!(window.preview_file().as_deref(), Some("a.pdf"));
+    assert!(window.is_unsaved());
+    window.index_again();
+    assert!(!window.cx.has_pending_prompt());
+
+    // The user's own step still asks.
+    window.press("escape");
+    window.answer("Save a copy");
+    window.wait_for("the column to close", |window| !window.is_open());
+    assert!(window.files().contains(&"a (filled).pdf".to_string()));
+}
+
+/// The first value must have something to go into.
+#[gpui_kit::test]
+fn an_edit_on_disk_right_before_the_first_value_loses_nothing(cx: &mut TestAppContext) {
+    let mut window = TestWindow::with_form(cx, WIDE);
+    fs::write(window.path_of("a.pdf"), blank_pdf(1, A4)).unwrap();
+    window.click_middle(TICK);
+    window.look_again();
+    window.wait_for("the picture", |window| window.is_drawn_filled());
+    assert_eq!(window.boxes()[1], "✓");
+    assert!(window.is_unsaved());
+    window.save();
+    let copy = fs::read(window.path_of("a (filled).pdf")).unwrap();
+    assert_eq!(PreviewFile::from_pdf(&copy).unwrap().form_boxes(0).len(), 6);
+}
+
+#[gpui_kit::test]
+fn quitting_goes_on_after_the_answer(cx: &mut TestAppContext) {
+    let mut window = TestWindow::with_form(cx, WIDE);
+    window.click_middle(TICK);
+    window.press("cmd-q");
+    window.answer("Discard");
+    assert_eq!(window.quits(), 1);
+
+    let mut window = TestWindow::with_form(cx, WIDE);
+    window.click_middle(TICK);
+    window.press("cmd-q");
+    window.answer("Save a copy");
+    window.wait_for("the quit", |window| window.quits() == 1);
+    assert_eq!(window.files().len(), 4);
+
+    // It is not forgotten if another question is open already.
+    let mut window = TestWindow::with_form(cx, WIDE);
+    window.click_middle(TICK);
+    window.press("space");
+    assert!(!window.cx.simulate_close());
+    window.answer("Save a copy");
+    window.wait_for("the quit", |window| window.quits() == 1);
+}
+
+impl TestWindow {
+    /// Starts to save, and stops before anything of it has run.
+    fn start_saving(&mut self) {
+        self.cx.update(|window, cx| {
+            self.workspace.update(cx, |workspace, cx| {
+                workspace.save_filled_copy(None, window, cx)
+            })
+        });
+    }
+
+    /// ⌘Q without waiting for the save, as if the disk was slow.
+    fn quit_at_once(&mut self) {
+        self.cx.update(|window, cx| {
+            self.workspace.update(cx, |workspace, cx| {
+                workspace.ask_about_form(Leave::Quit, window, cx)
+            })
+        });
+    }
+}
+
+#[gpui_kit::test]
+fn quitting_during_a_save_waits_for_it(cx: &mut TestAppContext) {
+    let mut window = TestWindow::with_form(cx, WIDE);
+    window.click_middle(TICK);
+    window.start_saving();
+    window.quit_at_once();
+    assert!(window.status().contains("press ⌘Q again"));
+    // The list changes meanwhile. The quit still counts.
+    window.cx.update(|window_, cx| {
+        window.workspace.update(cx, |workspace, cx| {
+            workspace.ask_about_form(Leave::File, window_, cx)
+        })
+    });
+    assert_eq!(window.quits(), 0);
+    window.wait_for("the quit", |window| window.quits() == 1);
+    assert_eq!(window.files().len(), 4);
+}
+
+#[gpui_kit::test]
+fn a_save_that_hangs_does_not_block_quitting(cx: &mut TestAppContext) {
+    let mut window = TestWindow::with_form(cx, WIDE);
+    window.click_middle(TICK);
+    let hang = |workspace: &mut Workspace, _: &mut Context<Workspace>| workspace.save_for_ever();
+    window.cx.update(|_, cx| window.workspace.update(cx, hang));
+    let answer = |window: &mut TestWindow, answer: &str| {
+        window.press("cmd-q");
+        let (question, _) = window.cx.pending_prompt().expect("a question");
+        assert!(question.contains("still being saved"));
+        window.cx.simulate_prompt_answer(answer);
+        window.cx.run_until_parked();
+    };
+    window.press("cmd-q");
+    assert!(window.status().contains("press ⌘Q again"));
+    answer(&mut window, "Wait, then quit");
+    answer(&mut window, "Cancel");
+    // The quit was taken back, so the next one is the first again.
+    window.press("cmd-q");
+    assert!(!window.cx.has_pending_prompt());
+    assert_eq!(window.quits(), 0);
+    answer(&mut window, "Quit now");
+    assert_eq!(window.quits(), 1);
+}
+
+#[gpui_kit::test]
+fn what_is_typed_during_a_save_is_still_unsaved(cx: &mut TestAppContext) {
+    let mut window = TestWindow::with_form(cx, WIDE);
+    window.click_middle(TICK);
+    window.start_saving();
+    let position = window.cx.debug_bounds(ANSWER).unwrap().center();
+    // Without letting the save run on, as `simulate_click` does.
+    window.cx.update(|window, cx| {
+        let down = MouseDownEvent {
+            position,
+            click_count: 1,
+            ..Default::default()
+        };
+        let up = MouseUpEvent {
+            position,
+            click_count: 1,
+            ..Default::default()
+        };
+        window.dispatch_event(down.to_platform_input(), cx);
+        window.dispatch_event(up.to_platform_input(), cx);
+    });
+    window.quit_at_once();
+    window.wait_for("the copy", |window| window.files().len() == 4);
+    window.wait_for("the question", |window| window.cx.has_pending_prompt());
+    assert_eq!(window.quits(), 0);
+    window.answer("Save a copy");
+    window.wait_for("the quit", |window| window.quits() == 1);
+    assert_eq!(window.files().len(), 5);
 }

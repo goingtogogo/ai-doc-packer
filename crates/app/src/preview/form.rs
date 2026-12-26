@@ -6,7 +6,9 @@ use std::fmt;
 use std::ops::Range;
 use std::sync::Arc;
 
-use doc_packer_core::preview::{BoxId, CantFill, FormBox, Value, fill, read_pdf};
+use doc_packer_core::preview::{
+    BoxId, BoxKind, CantFill, FormBox, PreviewFile, Value, fill, read_pdf,
+};
 
 use super::cache::FileVersion;
 use super::drawer::Job;
@@ -67,25 +69,73 @@ impl fmt::Debug for Filled {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ToFill {
     pub file: Arc<FileVersion>,
-    /// `None` if it was not read yet.
-    original: Option<PdfBytes>,
+    original: PdfBytes,
     pub values: Arc<Values>,
-    /// Set if it was made already.
-    filled: Option<Filled>,
+    /// The last one made, which may have fewer values.
+    last: Option<Filled>,
+}
+
+/// The filled PDF with every value that can go in.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Made {
+    /// `None` if there is no such value.
+    pub filled: Option<Filled>,
+    /// The boxes whose new value can't go in.
+    pub refused: Vec<BoxId>,
 }
 
 impl ToFill {
     /// Slow for a long file, so never on the main thread.
-    pub fn make(&self) -> Result<Filled, CantFill> {
-        if let Some(filled) = &self.filled {
-            return Ok(filled.clone());
+    pub fn make(&self) -> Made {
+        if let Some(filled) = self.put_in(self.values.clone()) {
+            return Made {
+                filled: Some(filled),
+                refused: Vec::new(),
+            };
         }
-        let read = || read_original(&self.file).ok_or(CantFill);
-        let original = self.original.clone().map_or_else(read, Ok)?;
-        Ok(Filled {
-            values: self.values.clone(),
-            pdf: PdfBytes(Arc::new(fill(&original.0, self.values.list())?)),
+        // One of the new values can't go in. One at a time shows which, so the others stay.
+        let mut filled = self.last.clone();
+        let mut refused = Vec::new();
+        for (id, value) in self.values.list() {
+            let values = filled.as_ref().map(|filled| &*filled.values);
+            if values.and_then(|values| values.of(*id)) == Some(value) {
+                continue;
+            }
+            let values = values.cloned().unwrap_or_default().with(*id, value.clone());
+            if let Some(more) = self.put_in(Arc::new(values)) {
+                filled = Some(more);
+            } else if !self.is_there_already(filled.as_ref(), *id, value) {
+                refused.push(*id);
+            }
+        }
+        Made { filled, refused }
+    }
+
+    fn put_in(&self, values: Arc<Values>) -> Option<Filled> {
+        if let Some(last) = &self.last
+            && last.values == values
+        {
+            return Some(last.clone());
+        }
+        let pdf = fill(&self.original.0, values.list()).ok()?;
+        Some(Filled {
+            values,
+            pdf: PdfBytes(Arc::new(pdf)),
         })
+    }
+
+    /// The user put back the text that was there, in a box macOS can't write to.
+    fn is_there_already(&self, filled: Option<&Filled>, id: BoxId, value: &Value) -> bool {
+        let pdf = filled.map_or(&self.original, |filled| &filled.pdf);
+        let Ok(opened) = PreviewFile::from_pdf(&pdf.0) else {
+            return false;
+        };
+        let boxes = opened.form_boxes(id.page);
+        let form_box = boxes.iter().find(|form_box| form_box.id == id);
+        matches!(
+            (form_box.map(|form_box| &form_box.kind), value),
+            (Some(BoxKind::Text { value: there, .. }), Value::Text(text)) if there == text
+        )
     }
 }
 
@@ -97,24 +147,39 @@ pub fn read_original(file: &FileVersion) -> Option<PdfBytes> {
     same.then(|| PdfBytes(Arc::new(pdf)))
 }
 
+/// A box and what the user put in it since the page was read or drawn.
+pub struct BoxNow<'a> {
+    pub form_box: &'a FormBox,
+    pub newer: Option<Value>,
+    /// The picture of the page still has an older value.
+    pub covers_page: bool,
+    /// Its text can't go into the PDF.
+    pub refused: bool,
+}
+
 #[derive(Default)]
 pub struct Form {
-    /// The file as it was when the user started, so an edit on disk can't take their values.
+    /// The file as it was when its boxes were read, so an edit on disk can't take what the user
+    /// fills in. They can start once it is there.
     original: Option<PdfBytes>,
     /// The text box the user is in. Its text goes into the PDF when they leave it.
     typing_in: Option<BoxId>,
     /// `None` until the user fills in something.
     values: Option<Arc<Values>>,
+    /// Texts that can't go into the PDF. They stay in their boxes until the user changes them.
+    refused: Values,
     /// The last values that went into the PDF; the newest ones may still be on their way.
     filled: Option<Filled>,
     /// The ones the pages on screen are drawn with. They stay until the new pages are ready.
     on_screen: Option<Filled>,
-    /// The ones in the copy the user saved last, and the number of that action.
-    saved: Option<(Arc<Values>, i64)>,
+    /// The ones in the copy the user saved last.
+    saved: Option<Arc<Values>>,
     /// `None` until a page with boxes was read.
     can_fill: Option<bool>,
     /// Each page's boxes, and the values they were read with.
     boxes: HashMap<usize, (Option<Filled>, Vec<FormBox>)>,
+    /// The field of each box in `boxes`.
+    fields: HashMap<BoxId, String>,
 }
 
 impl Form {
@@ -127,29 +192,27 @@ impl Form {
     }
 
     pub fn fill_in(&mut self, id: BoxId, value: Value) {
+        let field = self.fields.get(&id);
+        let fields = &self.fields;
+        // Another box of the same field shows this value now.
+        self.refused
+            .0
+            .retain(|(other, _)| *other != id && fields.get(other) != field);
         let values = self.values.as_deref().cloned().unwrap_or_default();
         self.values = Some(Arc::new(values.with(id, value)));
     }
 
     pub fn is_unsaved(&self) -> bool {
-        let saved = self.saved.as_ref().map(|(values, _)| values);
-        self.values.is_some() && self.values.as_ref() != saved
+        self.has_refused_text() || (self.values.is_some() && self.values != self.saved)
     }
 
-    /// The unsaved values belong to the version of the file in memory, so the column stays on
-    /// that one whatever happens to the file.
-    pub fn keeps_version(&self) -> bool {
-        self.original.is_some() && self.is_unsaved()
+    /// A text on screen is not in the PDF, so a saved copy would lack it.
+    pub fn has_refused_text(&self) -> bool {
+        !self.refused.0.is_empty()
     }
 
-    pub fn saved(&mut self, values: Arc<Values>, operation: i64) {
-        self.saved = Some((values, operation));
-    }
-
-    /// Undo removed the copy that this action saved. If it was the last one, nothing on disk
-    /// holds the values any more.
-    pub fn copy_removed(&mut self, operation: i64) {
-        self.saved.take_if(|(_, saved_by)| *saved_by == operation);
+    pub fn saved(&mut self, values: Arc<Values>) {
+        self.saved = Some(values);
     }
 
     /// What to draw: the original, or the last filled PDF.
@@ -173,49 +236,33 @@ impl Form {
         self.values.as_ref() == self.filled.as_ref().map(|filled| &filled.values)
     }
 
-    pub fn take_original(&mut self, original: PdfBytes) {
-        self.original.get_or_insert(original);
+    /// `Err` if the PDF is signed.
+    pub fn take_original(&mut self, original: Result<PdfBytes, CantFill>) {
+        match original {
+            Ok(original) => drop(self.original.get_or_insert(original)),
+            Err(CantFill) => self.can_fill = Some(false),
+        }
     }
 
-    /// Takes a filled PDF, or puts the newest change back if it can't be filled in.
-    /// `None` if the user has filled in more since.
-    pub fn take_filled(
-        &mut self,
-        values: &Arc<Values>,
-        result: Result<Filled, CantFill>,
-    ) -> Option<Result<(), CantFill>> {
+    /// Takes the PDF made from these values. A text that can't go in stays in its box; a tick or
+    /// a choice goes back, and then this is `Some(true)`. `None` if the user has filled in more
+    /// since, as the next PDF has it all.
+    pub fn take_made(&mut self, values: &Arc<Values>, made: Made) -> Option<bool> {
         if self.values.as_ref() != Some(values) {
             return None;
         }
-        match result {
-            Ok(filled) => {
-                self.filled = Some(filled);
-                Some(Ok(()))
+        let mut went_back = false;
+        for id in made.refused {
+            match values.of(id) {
+                Some(text @ Value::Text(_)) => {
+                    self.refused = self.refused.with(id, text.clone());
+                }
+                _ => went_back = true,
             }
-            Err(err) => {
-                self.values = self.without_newest_change();
-                Some(Err(err))
-            }
         }
-    }
-
-    /// The user may have filled in more than one box since the last filled PDF, and the others
-    /// must not go with the newest.
-    fn without_newest_change(&self) -> Option<Arc<Values>> {
-        let before = self.filled.as_ref().map(|filled| &filled.values);
-        let is_changed =
-            |(id, value): &&(BoxId, Value)| before.and_then(|before| before.of(*id)) != Some(value);
-        let mut changed: Vec<_> = self.values.as_ref()?.list().iter().collect();
-        changed.retain(is_changed);
-        changed.pop();
-        if changed.is_empty() {
-            return before.cloned();
-        }
-        let mut values = before.map(|before| (**before).clone()).unwrap_or_default();
-        for (id, value) in changed {
-            values = values.with(*id, value.clone());
-        }
-        Some(Arc::new(values))
+        self.values = made.filled.as_ref().map(|filled| filled.values.clone());
+        self.filled = made.filled;
+        Some(went_back)
     }
 
     pub fn take_boxes(
@@ -229,6 +276,8 @@ impl Form {
                 if !boxes.is_empty() {
                     self.can_fill = Some(true);
                 }
+                let fields = boxes.iter().map(|it| (it.id, it.field.clone()));
+                self.fields.extend(fields);
                 self.boxes.insert(page, (filled, boxes));
             }
             Err(CantFill) => self.can_fill = Some(false),
@@ -239,18 +288,20 @@ impl Form {
     pub fn to_fill(&self, file: &Arc<FileVersion>) -> Option<ToFill> {
         Some(ToFill {
             file: file.clone(),
-            original: self.original.clone(),
+            original: self.original.clone()?,
             values: self.values.clone()?,
-            filled: self.filled.clone().filter(|_| self.is_ready()),
+            last: self.filled.clone(),
         })
     }
 
-    /// Reading the original once the user starts, then putting in what they filled in.
+    /// Reading the original of a form, so the user can start.
+    pub fn original_job(&self, file: &Arc<FileVersion>) -> Option<Job> {
+        let is_form = self.can_fill == Some(true) && self.original.is_none();
+        is_form.then(|| Job::ReadOriginal(file.clone()))
+    }
+
+    /// Putting in what the user filled in, once they left the text box.
     pub fn fill_job(&self, file: &Arc<FileVersion>) -> Option<Job> {
-        if self.original.is_none() {
-            let started = self.typing_in.is_some() || self.values.is_some();
-            return started.then(|| Job::ReadOriginal(file.clone()));
-        }
         if self.typing_in.is_some() || self.is_ready() {
             return None;
         }
@@ -275,18 +326,61 @@ impl Form {
         pages.filter(|page| !is_known(page)).map(job).collect()
     }
 
-    /// The boxes of a page, each with what the user put in it since it was read.
-    pub fn boxes(&self, page: usize) -> impl Iterator<Item = (&FormBox, Option<&Value>)> {
-        let (read_with, boxes) = match self.boxes.get(&page) {
-            Some((filled, boxes)) => (filled.as_ref(), boxes.as_slice()),
-            None => (None, [].as_slice()),
+    /// The boxes of the other pages of a form, so Tab knows the next one.
+    pub fn other_box_jobs(&self, file: &Arc<FileVersion>, pages: usize) -> Vec<Job> {
+        if self.can_fill != Some(true) {
+            return Vec::new();
+        }
+        let is_new = |page: &usize| !self.boxes.contains_key(page);
+        let jobs = (0..pages).filter(is_new);
+        jobs.flat_map(|page| self.box_jobs(file, page..page + 1))
+            .collect()
+    }
+
+    /// The boxes of a page, each with what the user put in it since it was read. None before the
+    /// original is there.
+    pub fn boxes(&self, page: usize) -> Vec<BoxNow<'_>> {
+        let ready = self.original.is_some() && self.can_fill == Some(true);
+        let Some((read_with, boxes)) = self.boxes.get(&page).filter(|_| ready) else {
+            return Vec::new();
         };
-        let values = self.values.as_ref();
-        let values = values.filter(|now| read_with.is_none_or(|read| read.values != **now));
-        boxes.iter().map(move |form_box| {
-            let newer = values.and_then(|values| values.of(form_box.id));
-            (form_box, newer)
-        })
+        let newest = self.newest(self.values.as_deref());
+        let read = self.newest(read_with.as_ref().map(|filled| &*filled.values));
+        let drawn = self.newest(self.on_screen.as_ref().map(|filled| &*filled.values));
+        let now = |form_box: &'_ FormBox| {
+            let field = form_box.field.as_str();
+            let refused = self.refused.of(form_box.id);
+            let newest = newest.get(field);
+            let newer = newest.filter(|newest| read.get(field) != Some(newest));
+            let newer = newer.map(|(id, value)| match value {
+                // The user picked or cleared another answer of the question.
+                Value::Tick(_) if *id != form_box.id => Value::Tick(false),
+                value => value.clone(),
+            });
+            let changed = newest.is_some() && drawn.get(field) != newest;
+            (refused.cloned().or(newer), changed || refused.is_some())
+        };
+        let boxes = boxes.iter().map(|form_box| {
+            let (newer, covers_page) = now(form_box);
+            BoxNow {
+                form_box,
+                newer,
+                covers_page,
+                refused: self.refused.of(form_box.id).is_some(),
+            }
+        });
+        boxes.collect()
+    }
+
+    /// The newest value of each field and the box it was put in. It decides what all boxes of
+    /// the field hold.
+    fn newest<'a>(&'a self, values: Option<&'a Values>) -> HashMap<&'a str, &'a (BoxId, Value)> {
+        let entries = values.into_iter().flat_map(Values::list);
+        let with_field = |entry: &'a (BoxId, Value)| Some((self.fields.get(&entry.0)?, entry));
+        let entries = entries.filter_map(with_field);
+        entries
+            .map(|(field, entry)| (field.as_str(), entry))
+            .collect()
     }
 
     /// The pages on screen have everything the user filled in.
@@ -295,15 +389,24 @@ impl Form {
         self.is_ready() && self.on_screen == self.filled
     }
 
-    pub fn find(&self, id: BoxId) -> Option<(&FormBox, Option<&Value>)> {
-        self.boxes(id.page).find(|(form_box, _)| form_box.id == id)
+    pub fn find(&self, id: BoxId) -> Option<BoxNow<'_>> {
+        let boxes = self.boxes(id.page).into_iter();
+        boxes.into_iter().find(|now| now.form_box.id == id)
     }
 
-    /// The user filled in this box since the pages on screen were drawn.
-    pub fn is_newer_than_page(&self, id: BoxId) -> bool {
-        let on_page = self.on_screen.as_ref().and_then(|on| on.values.of(id));
-        let now = self.values.as_ref().and_then(|values| values.of(id));
-        now.is_some() && now != on_page
+    /// The next text box after this one, or the one before.
+    pub fn text_box_beside(&self, id: BoxId, next: bool) -> Option<BoxId> {
+        let mut texts: Vec<BoxId> = self
+            .boxes
+            .values()
+            .flat_map(|(_, boxes)| boxes)
+            .filter(|form_box| matches!(form_box.kind, BoxKind::Text { .. }))
+            .map(|form_box| form_box.id)
+            .collect();
+        texts.sort_by_key(|id| (id.page, id.index));
+        let at = texts.iter().position(|text| *text == id)?;
+        let beside = if next { at + 1 } else { at.checked_sub(1)? };
+        texts.get(beside).copied()
     }
 }
 
@@ -329,92 +432,136 @@ mod tests {
                 on: false,
                 can_untick: true,
             },
+            field: index.to_string(),
         }
     }
 
     fn form() -> Form {
         let mut form = Form::default();
         form.take_boxes(0, None, Ok(vec![tick_box(0), tick_box(1)]));
-        form.take_original(PdfBytes(Arc::default()));
+        assert!(form.boxes(0).is_empty(), "the original is not there yet");
+        form.take_original(Ok(PdfBytes(Arc::default())));
         form
     }
 
-    fn newer(form: &Form, index: usize) -> Option<bool> {
-        match form.find(id(index)).unwrap().1? {
-            Value::Tick(on) => Some(*on),
-            _ => None,
+    /// A value can't be printed, so that it is never in a log.
+    fn in_words(value: &Value) -> String {
+        match value {
+            Value::Tick(on) => if *on { TICKED } else { CLEARED }.to_string(),
+            Value::Text(text) => text.clone(),
+            Value::Choice(_) => panic!("no choices here"),
         }
+    }
+
+    fn newer(form: &Form, index: usize) -> String {
+        let newer = form.find(id(index)).unwrap().newer;
+        newer.as_ref().map_or(String::new(), in_words)
+    }
+
+    const TICKED: &str = "ticked";
+    const CLEARED: &str = "cleared";
+
+    fn text(text: &str) -> Value {
+        Value::Text(text.into())
+    }
+
+    fn filled(values: &Arc<Values>) -> Option<Filled> {
+        Some(Filled {
+            values: values.clone(),
+            pdf: PdfBytes(Arc::default()),
+        })
     }
 
     fn put_in(form: &mut Form) {
         let values = form.values.clone().unwrap();
-        let filled = Filled {
-            values: values.clone(),
-            pdf: PdfBytes(Arc::default()),
+        let made = Made {
+            filled: filled(&values),
+            refused: Vec::new(),
         };
-        assert_eq!(form.take_filled(&values, Ok(filled)), Some(Ok(())));
+        assert_eq!(form.take_made(&values, made), Some(false));
     }
 
     #[test]
     fn a_value_shows_at_once_and_is_unsaved_until_a_copy_holds_it() {
         let mut form = form();
+        let covers = |form: &Form, index| form.find(id(index)).unwrap().covers_page;
         assert!(!form.is_unsaved());
         form.fill_in(id(1), Value::Tick(true));
-        assert_eq!((newer(&form, 0), newer(&form, 1)), (None, Some(true)));
-        assert!(form.is_unsaved() && form.keeps_version());
-        assert!(form.is_newer_than_page(id(1)) && !form.is_newer_than_page(id(0)));
+        assert_eq!([newer(&form, 0), newer(&form, 1)], ["", TICKED]);
+        assert!(form.is_unsaved());
+        assert!(covers(&form, 1) && !covers(&form, 0));
 
         put_in(&mut form);
-        assert!(form.is_newer_than_page(id(1)));
+        assert!(covers(&form, 1));
         assert!(form.put_on_screen() && !form.put_on_screen());
-        assert!(!form.is_newer_than_page(id(1)));
+        assert!(!covers(&form, 1));
 
-        form.saved(form.values.clone().unwrap(), 7);
+        form.saved(form.values.clone().unwrap());
         assert!(!form.is_unsaved());
-        form.copy_removed(6);
-        assert!(!form.is_unsaved());
-        form.copy_removed(7);
-        assert!(form.is_unsaved());
-        form.saved(form.values.clone().unwrap(), 8);
         form.fill_in(id(0), Value::Tick(true));
         assert!(form.is_unsaved());
     }
 
+    /// Boxes with one name share a text, and the answers of a question a tick. Whatever is read
+    /// back and drawn meanwhile, the newest value counts.
     #[test]
-    fn a_box_that_cannot_be_filled_goes_back_and_the_others_stay() {
+    fn an_older_value_of_a_field_never_comes_back() {
+        let mut form = Form::default();
+        let two = || {
+            let boxes = [0, 1].map(|index| FormBox {
+                field: "same".into(),
+                ..tick_box(index)
+            });
+            boxes.to_vec()
+        };
+        form.take_original(Ok(PdfBytes(Arc::default())));
+        form.take_boxes(0, None, Ok(two()));
+        form.fill_in(id(0), Value::Tick(true));
+        assert_eq!([newer(&form, 0), newer(&form, 1)], [TICKED, CLEARED]);
+        put_in(&mut form);
+        form.fill_in(id(1), Value::Tick(true));
+        assert_eq!([newer(&form, 0), newer(&form, 1)], [CLEARED, TICKED]);
+        put_in(&mut form);
+        // The PDF's own values count now, and the page is not drawn with them yet.
+        form.take_boxes(0, form.filled.clone(), Ok(two()));
+        assert_eq!([newer(&form, 0), newer(&form, 1)], ["", ""]);
+        assert!(form.boxes(0).iter().all(|now| now.covers_page));
+
+        // The first answer again, after both were read back.
+        form.fill_in(id(0), Value::Tick(true));
+        assert_eq!([newer(&form, 0), newer(&form, 1)], [TICKED, CLEARED]);
+
+        form.fill_in(id(0), text("x"));
+        form.fill_in(id(1), text("y"));
+        assert_eq!([newer(&form, 0), newer(&form, 1)], ["y", "y"]);
+    }
+
+    #[test]
+    fn a_tick_that_cannot_go_in_goes_back_and_a_text_stays_in_its_box() {
         let mut form = form();
         form.fill_in(id(0), Value::Tick(true));
         put_in(&mut form);
-        form.fill_in(id(1), Value::Tick(true));
-        let values = form.values.clone().unwrap();
-        assert_eq!(
-            form.take_filled(&values, Err(CantFill)),
-            Some(Err(CantFill))
-        );
-        assert_eq!((newer(&form, 0), newer(&form, 1)), (Some(true), None));
-        assert!(form.is_ready());
-    }
-
-    #[test]
-    fn only_the_newest_of_two_changes_goes_back() {
-        let mut form = form();
-        let fail = |form: &mut Form| {
-            let values = form.values.clone().unwrap();
-            assert!(matches!(
-                form.take_filled(&values, Err(CantFill)),
-                Some(Err(_))
-            ));
+        let first = form.filled.clone();
+        let refuse = |form: &mut Form, index| {
+            let made = Made {
+                filled: first.clone(),
+                refused: vec![id(index)],
+            };
+            form.take_made(&form.values.clone().unwrap(), made)
         };
-        form.fill_in(id(0), Value::Tick(true));
         form.fill_in(id(1), Value::Tick(true));
-        fail(&mut form);
-        assert_eq!((newer(&form, 0), newer(&form, 1)), (Some(true), None));
-        assert!(form.is_unsaved() && !form.is_ready());
+        assert_eq!(refuse(&mut form, 1), Some(true));
+        assert_eq!([newer(&form, 0), newer(&form, 1)], [TICKED, ""]);
+        assert!(form.is_ready());
 
-        // The other one can't be filled in either.
-        form.fill_in(id(0), Value::Tick(false));
-        fail(&mut form);
-        assert!(!form.is_unsaved() && form.is_ready());
+        form.saved(form.values.clone().unwrap());
+        form.fill_in(id(1), text("no"));
+        assert_eq!(refuse(&mut form, 1), Some(false));
+        assert_eq!(newer(&form, 1), "no");
+        assert!(form.is_ready() && form.is_unsaved() && form.has_refused_text());
+        assert!(form.find(id(1)).unwrap().refused);
+        form.fill_in(id(1), text("yes"));
+        assert!(!form.has_refused_text());
     }
 
     #[test]
@@ -423,25 +570,104 @@ mod tests {
         form.fill_in(id(0), Value::Tick(true));
         let older = form.values.clone().unwrap();
         form.fill_in(id(0), Value::Tick(false));
-        assert_eq!(form.take_filled(&older, Err(CantFill)), None);
-        assert_eq!(newer(&form, 0), Some(false));
+        let made = Made {
+            filled: filled(&older),
+            refused: Vec::new(),
+        };
+        assert_eq!(form.take_made(&older, made), None);
+        assert_eq!(newer(&form, 0), CLEARED);
     }
 
     #[test]
-    fn the_original_is_read_at_once_and_typing_goes_in_after_the_box() {
+    fn a_box_that_cannot_be_filled_in_takes_no_other_with_it() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("a.pdf");
+        std::fs::write(&path, super::super::test_pdf::form_pdf()).unwrap();
+        let file = FileVersion::look_up(&path).unwrap();
+        let mut to_fill = ToFill {
+            original: read_original(&file).unwrap(),
+            file,
+            values: Arc::default(),
+            last: None,
+        };
+        let mut make = |changes: &[(usize, Value)]| {
+            let mut values = (*to_fill.values).clone();
+            for (index, value) in changes {
+                values = values.with(id(*index), value.clone());
+            }
+            to_fill.values = Arc::new(values);
+            let made = to_fill.make();
+            to_fill.last = made.filled.clone();
+            let values = made.filled.unwrap().values;
+            let values = values.list().iter();
+            let values = values.map(|(id, value)| (id.index, in_words(value)));
+            (values.collect::<Vec<_>>(), made.refused)
+        };
+        let good = (0, "Jordan".to_string());
+        let tick = (1, TICKED.to_string());
+        let made = make(&[(0, text("Jordan")), (99, text("x")), (1, Value::Tick(true))]);
+        assert_eq!(made, (vec![good.clone(), tick.clone()], vec![id(99)]));
+        // The last good text stays if the new one can't go in.
+        let (values, refused) = make(&[(0, text("a\u{1}b"))]);
+        assert_eq!(refused, [id(99), id(0)]);
+        assert!(values.contains(&good) && values.contains(&tick));
+    }
+
+    #[test]
+    fn the_original_is_read_once_there_is_a_form_and_typing_goes_in_after_the_box() {
         let dir = tempfile::TempDir::new().unwrap();
         let path = dir.path().join("a.pdf");
         std::fs::write(&path, "x").unwrap();
         let file = FileVersion::look_up(&path).unwrap();
         let mut form = Form::default();
-        assert_eq!(form.fill_job(&file), None);
+        assert_eq!(form.original_job(&file), None);
+        form.take_boxes(0, None, Ok(vec![tick_box(0)]));
+        let job = Job::ReadOriginal(file.clone());
+        assert_eq!(form.original_job(&file), Some(job));
+        form.take_original(Ok(read_original(&file).unwrap()));
+        assert_eq!(form.original_job(&file), None);
         form.type_in(Some(id(0)));
-        assert_eq!(form.fill_job(&file), Some(Job::ReadOriginal(file.clone())));
-        form.take_original(read_original(&file).unwrap());
-        form.fill_in(id(0), Value::Text("a".into()));
+        form.fill_in(id(0), text("a"));
         assert_eq!(form.fill_job(&file), None);
         form.type_in(None);
         assert!(matches!(form.fill_job(&file), Some(Job::Fill(_))));
+    }
+
+    #[test]
+    fn a_signed_form_has_no_boxes_to_fill_in() {
+        let mut form = Form::default();
+        form.take_boxes(0, None, Ok(vec![tick_box(0)]));
+        form.take_original(Err(CantFill));
+        assert!(form.boxes(0).is_empty());
+    }
+
+    #[test]
+    fn tab_goes_from_text_box_to_text_box() {
+        let mut form = Form::default();
+        let text_box = |page, index| FormBox {
+            id: BoxId { page, index },
+            kind: BoxKind::Text {
+                value: String::new(),
+                many_lines: false,
+                max_length: None,
+            },
+            ..tick_box(0)
+        };
+        form.take_boxes(1, None, Ok(vec![text_box(1, 0)]));
+        form.take_boxes(
+            0,
+            None,
+            Ok(vec![text_box(0, 0), tick_box(1), text_box(0, 2)]),
+        );
+        let beside = |page, index, next| {
+            let id = form.text_box_beside(BoxId { page, index }, next)?;
+            Some((id.page, id.index))
+        };
+        assert_eq!(beside(0, 0, true), Some((0, 2)));
+        assert_eq!(beside(0, 2, true), Some((1, 0)));
+        assert_eq!(beside(1, 0, true), None);
+        assert_eq!(beside(1, 0, false), Some((0, 2)));
+        assert_eq!(beside(0, 0, false), None);
     }
 
     #[test]

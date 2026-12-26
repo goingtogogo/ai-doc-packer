@@ -74,10 +74,8 @@ pub enum LibraryEvent {
     Indexed { agreed: HashSet<String> },
     /// The index caught up with a change on disk; `new_files` are the hashes to label.
     Synced { new_files: HashSet<String> },
-    /// "Save a filled copy" ended; `None` if nothing was saved, and the status says why.
-    FilledCopySaved { operation: Option<i64> },
-    /// ⌘Z took back this action, at least in part.
-    Undone { operation: i64 },
+    /// "Save a filled copy" ended. If nothing was saved, the status says why.
+    FilledCopySaved { saved: bool },
 }
 
 pub struct Library {
@@ -266,7 +264,7 @@ impl Library {
             let _ = this.update(cx, |library, cx| {
                 library.acting = false;
                 library.copying = None;
-                let operation = result.as_ref().ok().and_then(|done| done.operation_id);
+                let saved = matches!(&result, Ok(done) if done.operation_id.is_some());
                 match result {
                     Ok(outcome) => {
                         if let Some(operation_id) = outcome.operation_id {
@@ -280,7 +278,7 @@ impl Library {
                     Err(err) => library.replace_status(error_text(&err)),
                 }
                 if is_filled_copy {
-                    cx.emit(LibraryEvent::FilledCopySaved { operation });
+                    cx.emit(LibraryEvent::FilledCopySaved { saved });
                 }
                 // The index already has the new paths; show them.
                 library.load_rows(cx);
@@ -311,11 +309,6 @@ impl Library {
                 let message = match result {
                     Ok(outcome) => {
                         // Like Apply: a file the OS refused can be tried again with ⌘Z.
-                        if outcome.undone {
-                            cx.emit(LibraryEvent::Undone {
-                                operation: operation_id,
-                            });
-                        }
                         if outcome.retry_possible {
                             library.actions.push(step);
                         }

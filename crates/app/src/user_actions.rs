@@ -130,7 +130,14 @@ pub fn run_action(
             return Ok(run_drop(db_path, roots, files, target));
         }
         FileAction::SaveFilled { original, pdf } => {
-            return Ok(save_filled(&open()?, roots, original, &pdf.0)?);
+            let saved = open()
+                .map_err(ActionError::from)
+                .and_then(|db| save_filled(&db, roots, original, &pdf.0));
+            return Ok(saved.unwrap_or_else(|err| ActionOutcome {
+                operation_id: None,
+                paths: Vec::new(),
+                message: format!("The filled copy was not saved: {}", save_error_text(&err)),
+            }));
         }
         FileAction::Rename { file, new_name } => {
             ("Renamed", rename_file(&open()?, roots, file, new_name)?)
@@ -150,7 +157,7 @@ fn save_filled(
     let name = file_name(original);
     if let [saved] = report.done.as_slice() {
         let copy = file_name(&saved.to);
-        outcome.message = format!("Saved {copy} next to {name} · ⌘Z undoes it");
+        outcome.message = format!("Saved {copy} next to {name}");
     }
     if let [skipped] = report.skipped.as_slice() {
         // The copy always goes next to the form, so there is no other folder to choose.
@@ -248,6 +255,17 @@ pub(crate) fn error_text(err: &anyhow::Error) -> String {
     }
 }
 
+fn save_error_text(err: &ActionError) -> &'static str {
+    match err {
+        ActionError::TargetOutside { .. } | ActionError::TargetNotFolder { .. } => {
+            "the form's folder is gone or no longer added; bring it back or add it again (⌘O), \
+             then save again"
+        }
+        ActionError::Db(err) if err.is_busy() => INDEX_BUSY,
+        _ => "something went wrong in the app; save it again",
+    }
+}
+
 fn drop_error_text(err: &ActionError, target: &Path) -> String {
     match err {
         ActionError::TargetOutside { .. } | ActionError::TargetNotFolder { .. } => format!(
@@ -294,8 +312,6 @@ fn set_type(db: &IndexDb, file: &Path, doc_type: DocType) -> anyhow::Result<Acti
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UndoOutcome {
     pub message: String,
-    /// At least one file was put back, or its copy removed.
-    pub undone: bool,
     /// A file was kept only because the OS refused or its original can't be read right now,
     /// so ⌘Z may try again.
     pub retry_possible: bool,
@@ -307,7 +323,6 @@ pub fn undo(db_path: &Path, roots: &[PathBuf], operation_id: i64) -> anyhow::Res
     let report = undo_action(&db, roots, operation_id)?;
     Ok(UndoOutcome {
         message: undo_message(&report),
-        undone: !report.undone.is_empty(),
         retry_possible: report.kept.iter().any(|kept| {
             matches!(
                 kept.reason,
@@ -427,17 +442,17 @@ fn undo_message(report: &ActionUndoReport) -> String {
     let count = count_text(report.undone.len());
     let did = match report.kind {
         ActionKind::Copy => format!("removed the copy of {count}"),
-        ActionKind::Fill if report.undone.is_empty() => "removed nothing".to_string(),
-        ActionKind::Fill => "removed the filled copy".to_string(),
+        ActionKind::Fill => "removed nothing".to_string(),
         ActionKind::Move | ActionKind::Rename => format!("put back {count}"),
     };
     let mut parts = vec![format!("Undo {did}")];
     for kept in &report.kept {
-        parts.push(format!(
-            "{}: kept, {}",
-            file_name(&kept.path),
-            keep_text(&kept.reason)
-        ));
+        let name = file_name(&kept.path);
+        let why = keep_text(&kept.reason);
+        parts.push(match kept.reason {
+            UndoKeep::Gone => format!("{name}: {why}"),
+            _ => format!("{name}: kept, {why}"),
+        });
     }
     parts.join(" · ")
 }
@@ -452,6 +467,9 @@ const SKIP_BY_RESTART: &str = "earlier steps wait for this one; to skip it, rest
 fn keep_text(reason: &UndoKeep) -> String {
     match reason {
         UndoKeep::Gone => "it is no longer there".into(),
+        UndoKeep::OnlyCopy => {
+            "what you typed is only there; if you don't need it, delete it in Finder".into()
+        }
         UndoKeep::Changed => "it was edited after".into(),
         UndoKeep::Replaced => "another file is there now".into(),
         UndoKeep::Unreadable => format!(
@@ -771,20 +789,23 @@ mod tests {
         let done = run_action(&db, roots, &save).unwrap();
         assert_eq!(
             done.message,
-            "Saved passport (filled).pdf next to passport.pdf · ⌘Z undoes it"
+            "Saved passport (filled).pdf next to passport.pdf"
         );
         let copy = root.join("passport (filled).pdf");
         assert_eq!(fs::read(&copy).unwrap(), b"filled");
         let operation = done.operation_id.unwrap();
-        fs::write(&copy, b"signed").unwrap();
+        let undone = undo(&db, roots, operation).unwrap();
+        assert_eq!(
+            undone.message,
+            "Undo removed nothing · passport (filled).pdf: kept, what you typed is only there; \
+             if you don't need it, delete it in Finder"
+        );
+        assert!(!undone.retry_possible && copy.exists());
+        fs::remove_file(&copy).unwrap();
         assert_eq!(
             undo(&db, roots, operation).unwrap().message,
-            "Undo removed nothing · passport (filled).pdf: kept, it was edited after"
+            "Undo removed nothing · passport (filled).pdf: it is no longer there"
         );
-        fs::write(&copy, b"filled").unwrap();
-        let undone = undo(&db, roots, operation).unwrap();
-        assert_eq!(undone.message, "Undo removed the filled copy");
-        assert!(!copy.exists());
     }
 
     #[test]
@@ -804,6 +825,17 @@ mod tests {
             failed.message,
             "The filled copy of passport.pdf: not saved, files can't be saved in its folder; \
              change the folder's permissions in Finder (⌘I), then try again"
+        );
+
+        let gone = FileAction::SaveFilled {
+            original: root.join("old/passport.pdf"),
+            pdf: PdfBytes(Arc::default()),
+        };
+        let failed = run_action(&db, std::slice::from_ref(&root), &gone).unwrap();
+        assert_eq!(
+            failed.message,
+            "The filled copy was not saved: the form's folder is gone or no longer added; bring \
+             it back or add it again (⌘O), then save again"
         );
     }
 

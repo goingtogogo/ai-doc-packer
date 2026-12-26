@@ -25,10 +25,12 @@ impl Preview {
         let padding = px(tokens().layout.preview_padding);
         let origin = self.pages_origin.clone();
         div()
+            .debug_selector(|| "pages-view".to_string())
             .relative()
             .flex_1()
             .min_w_0()
             .h_full()
+            .overflow_hidden()
             .on_prepaint(move |bounds, _, _| origin.set(bounds.origin))
             .child(
                 v_virtual_list(
@@ -45,6 +47,7 @@ impl Preview {
                 .p(padding)
                 .gap(padding),
             )
+            .children(self.render_open_box(pages, cx))
             .scrollbar(&self.scroll, ScrollbarAxis::Both)
     }
 

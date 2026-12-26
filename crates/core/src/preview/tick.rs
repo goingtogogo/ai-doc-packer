@@ -177,11 +177,7 @@ fn same_names_go_together(doc: &Document, field: ObjectId) -> bool {
 }
 
 /// An entry of a field, or of the ones above it.
-fn inherited<'a>(
-    doc: &'a Document,
-    mut field: &'a Dictionary,
-    key: &[u8],
-) -> Option<&'a Object> {
+fn inherited<'a>(doc: &'a Document, mut field: &'a Dictionary, key: &[u8]) -> Option<&'a Object> {
     for _ in 0..MAX_DEPTH {
         if let Ok(value) = field.get(key) {
             return Some(doc.dereference(value).ok()?.1);

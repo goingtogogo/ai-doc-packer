@@ -265,7 +265,9 @@ fn a_change_to_another_box_is_noticed() {
     let answers = |second: &str| {
         let answer = |name: &str| format!("/AS /Off /AP << /N << /{name} 6 0 R /Off 7 0 R >> >>");
         let pdf = question(ANSWERS, [&answer("A"), &answer(second), &answer("C")]);
-        let pdf = String::from_utf8(pdf).unwrap().replace("/V /Off", "/V /A  ");
+        let pdf = String::from_utf8(pdf)
+            .unwrap()
+            .replace("/V /Off", "/V /A  ");
         PreviewFile::from_pdf(pdf.as_bytes()).unwrap()
     };
     let is_fine = |second| {

@@ -7,12 +7,13 @@ use std::sync::Arc;
 use async_channel::{Receiver, Sender};
 use doc_packer_core::preview::{
     Area, CantFill, FormBox, Link, PageSize, PageText, Pixels, PreviewError, PreviewFile, Spot,
+    may_change,
 };
 use gpui_kit::{RenderImage, SharedString};
 use image::{Frame, RgbaImage};
 
 use super::cache::{FileVersion, PictureKey};
-use super::form::{Filled, ToFill, Values, read_original};
+use super::form::{Filled, Made, ToFill, Values, read_original};
 use crate::user_actions::PdfBytes;
 
 /// How much text to select.
@@ -35,7 +36,7 @@ pub enum Job {
     /// Read the size of every page.
     Open(Arc<FileVersion>),
     Draw(PictureKey),
-    /// Read a form's bytes, to fill it in later.
+    /// Read a form's bytes, so the user can fill it in.
     ReadOriginal(Arc<FileVersion>),
     /// Put the user's values into the form.
     Fill(ToFill),
@@ -104,12 +105,13 @@ pub enum Done {
     },
     ReadOriginal {
         file: Arc<FileVersion>,
-        pdf: PdfBytes,
+        /// `Err` if it is signed.
+        pdf: Result<PdfBytes, CantFill>,
     },
     Filled {
         file: Arc<FileVersion>,
         values: Arc<Values>,
-        result: Result<Filled, CantFill>,
+        made: Made,
     },
     Boxes {
         file: Arc<FileVersion>,
@@ -253,14 +255,14 @@ fn work(job: &Job, open: &mut Option<OpenFile>) -> Done {
         Job::ReadOriginal(file) => match read_original(file) {
             Some(pdf) => Done::ReadOriginal {
                 file: file.clone(),
-                pdf,
+                pdf: may_change(&pdf.0).then_some(pdf).ok_or(CantFill),
             },
             None => Done::Changed(file.clone()),
         },
         Job::Fill(to_fill) => Done::Filled {
             file: to_fill.file.clone(),
             values: to_fill.values.clone(),
-            result: to_fill.make(),
+            made: to_fill.make(),
         },
         Job::Boxes {
             file,
