@@ -1,10 +1,14 @@
 //! Forms filled in with the app and then exported in a pack (#113 with ADR 0010).
 
+use pdf_extract::Document;
+
 use super::*;
+use crate::extract::pdf::tests::save;
+use crate::extract::{Page as TextPage, pdf_pages};
 use crate::preview::form_tests::{
-    ANSWERS, DRAWN, TICK, at, entries, form_pdf, holds, id, ink, question, text,
+    ANSWERS, DRAWN, TICK, area_of, at, form_pdf, id, ink, ink_in, question, text,
 };
-use crate::preview::{BoxId, Value, fill};
+use crate::preview::{Area, BoxId, Value, fill};
 
 const CHOICE: usize = 3;
 
@@ -40,7 +44,7 @@ fn answers(name: &str, tick: bool, country: usize, is_first: bool) -> Vec<(BoxId
     ]
 }
 
-fn join_all(forms: &[&[u8]]) -> Vec<u8> {
+fn merge_all(forms: &[&[u8]]) -> Vec<u8> {
     let documents: Vec<_> = forms
         .iter()
         .map(|form| (FileKind::Pdf, form.to_vec()))
@@ -52,60 +56,54 @@ fn join_all(forms: &[&[u8]]) -> Vec<u8> {
     merged.bytes
 }
 
-/// The first page of document `number` reads and looks as it does in `form`.
-fn assert_same(pdf: &[u8], number: usize, form: &[u8], values: &[(BoxId, Value)]) {
-    for (box_id, value) in values {
-        let there = BoxId {
-            page: 2 * number,
-            index: box_id.index,
-        };
-        let place = format!("document {number}, box {}", box_id.index);
-        let (before, after) = (ink(form, *box_id), ink(pdf, there));
-        // PDFKit draws a choice again, a few pixels differently, and then reads out its code.
-        if matches!(value, Value::Choice(_)) {
-            assert!(before > 50 && before.abs_diff(after) < 10, "{place}");
-        } else {
-            assert!(holds(pdf, there, value), "{place}");
-            assert_eq!(before, after, "{place}");
+/// The first page of document `number` has the ink of `form` in each of its first boxes.
+fn assert_same(pdf: &[u8], number: usize, form: &[u8], boxes: usize) {
+    for index in 0..boxes {
+        let mut area = area_of(form, id(index));
+        // Without the arrow that a list has on screen.
+        if boxes > CHOICE && index == CHOICE {
+            area = Area {
+                width: area.width * 0.8,
+                ..area
+            };
         }
-    }
-}
-
-#[test]
-fn a_filled_form_shows_its_values_in_the_joined_pdf() {
-    for (values, code) in [
-        (answers("Anna", true, 0, true), "uk"),
-        // PDFKit's own save loses every answer but the first of a question.
-        (answers("Boris", false, 1, false), "fr"),
-    ] {
-        let filled = fill(&form(), &values).unwrap();
-        let joined = join_all(&[&filled]);
-        assert_same(&joined, 0, &filled, &values);
-        let country = entries(&joined, "country");
-        assert_eq!(
-            country.get(b"V").unwrap().as_str().unwrap(),
-            code.as_bytes()
+        let (before, after) = (ink_in(form, 0, area), ink_in(pdf, 2 * number, area));
+        assert!(
+            before.abs_diff(after) <= before / 10,
+            "document {number}, box {index}: {before} became {after}"
         );
     }
 }
 
-/// Their boxes have the same names, and PDFKit gives boxes with one name the same ticks.
+fn words(pdf: &[u8], page: usize) -> String {
+    match &pdf_pages(pdf).unwrap()[page] {
+        TextPage::Text(text) => text.clone(),
+        _ => String::new(),
+    }
+}
+
+#[test]
+fn a_filled_form_shows_its_values_as_text_on_the_page() {
+    for (values, name, country) in [
+        (answers("Anna", true, 0, true), "Anna", "United Kingdom"),
+        (answers("Boris", false, 1, false), "Boris", "France"),
+    ] {
+        let filled = fill(&form(), &values).unwrap();
+        let merged = merge_all(&[&filled]);
+        assert_same(&merged, 0, &filled, 6);
+        let words = words(&merged, 0);
+        assert!(words.contains(name) && words.contains(country), "{words}");
+    }
+}
+
 #[test]
 fn copies_of_one_form_keep_their_own_values() {
     let empty = form();
-    let anna = answers("Anna", true, 0, true);
-    let boris = answers("Boris", false, 1, false);
-    let filled = [&anna, &boris].map(|values| fill(&empty, values).unwrap());
-    let joined = join_all(&[&empty, &filled[0], &filled[1], &filled[0]]);
-    for index in [0, 1, 4, 5] {
-        assert_eq!(ink(&joined, id(index)), 0, "the empty form, box {index}");
-    }
-    assert_same(&joined, 1, &filled[0], &anna);
-    assert_same(&joined, 2, &filled[1], &boris);
-    assert_same(&joined, 3, &filled[0], &anna);
-    // Only the later ones got new names.
-    for name in ["name", "name-2", "name-3", "name-4"] {
-        entries(&joined, name);
+    let anna = fill(&empty, &answers("Anna", true, 0, true)).unwrap();
+    let boris = fill(&empty, &answers("Boris", false, 1, false)).unwrap();
+    let merged = merge_all(&[&empty, &anna, &boris, &anna]);
+    for (number, form) in [&empty, &anna, &boris, &anna].into_iter().enumerate() {
+        assert_same(&merged, number, form, 6);
     }
 }
 
@@ -118,52 +116,104 @@ fn every_answer_of_a_question_survives_however_the_form_is_made() {
             let empty = question(flags, [drawing; 3]);
             for picked in 0..3 {
                 let filled = fill(&empty, &[(id(picked), Value::Tick(true))]).unwrap();
-                let joined = join_all(&[&filled, &empty, &filled]);
-                for index in 0..3 {
-                    let is_on = holds(&filled, id(index), &Value::Tick(true));
-                    let values = [(id(index), Value::Tick(is_on))];
-                    assert_same(&joined, 0, &filled, &values);
-                    assert_same(&joined, 1, &empty, &[(id(index), Value::Tick(false))]);
-                    assert_same(&joined, 2, &filled, &values);
-                }
+                assert!(ink(&filled, id(picked)) > 0);
+                let merged = merge_all(&[&filled, &empty, &filled]);
+                assert_same(&merged, 0, &filled, 3);
+                assert_same(&merged, 1, &empty, 3);
+                assert_same(&merged, 2, &filled, 3);
             }
         }
     }
 }
 
-/// Such a file is not turned down, and shows the tick that other apps show for it.
-#[test]
-fn a_tick_that_only_the_look_of_a_box_has_is_kept() {
-    let looks = "/AP << /N << /Ja 6 0 R /Off 7 0 R >> >>";
-    let form = form_pdf(&[&at(0, &format!("/FT /Btn /T (t) /AS /Ja {looks}"))], &[]);
-    let joined = join_all(&[&form]);
-    assert!(holds(&joined, id(0), &Value::Tick(true)));
-    assert!(ink(&joined, id(0)) > 100);
-}
-
 /// Half a letter in a name ends the app if it is read as a Rust string.
 #[test]
-fn a_field_with_half_a_letter_in_its_name_can_be_joined() {
+fn a_field_with_half_a_letter_in_its_name_is_exported() {
     let form = form_pdf(&[&at(0, "/FT /Tx /T <FEFFD800> /V (hello)")], &[]);
-    let joined = join_all(&[&form, &form]);
-    for page in [0, 2] {
-        assert!(ink(&joined, BoxId { page, index: 0 }) > 50);
+    assert_same(&merge_all(&[&form, &form]), 1, &form, 1);
+}
+
+fn turned(pdf: &[u8], degrees: i64) -> Vec<u8> {
+    let mut doc = Document::load_mem(pdf).unwrap();
+    let page = doc.get_pages()[&1];
+    let page = doc.get_object_mut(page).unwrap().as_dict_mut().unwrap();
+    page.set("Rotate", degrees);
+    save(&mut doc)
+}
+
+/// PDFKit itself leaves a signature out on a page that is turned.
+#[test]
+fn a_signature_shows_on_a_turned_page_too() {
+    let signed = "/FT /Sig /T (s) /V << /Type /Sig >> /AP << /N 6 0 R >>";
+    let upright = form_pdf(&[&at(0, signed)], &[]);
+    // The top left corner, where the box is.
+    let corner = Area {
+        left: 0.0,
+        top: 0.0,
+        width: 0.5,
+        height: 0.2,
+    };
+    let expected = ink_in(&upright, 0, corner);
+    assert!(expected > 100);
+    for turns in 0..4u8 {
+        let form = turned(&upright, 90 * i64::from(turns));
+        let found = ink_in(&merge_all(&[&form]), 0, corner.turned(turns));
+        // A page on its side is drawn smaller here.
+        assert!(found > expected / 2, "{turns} turns: {found}");
     }
 }
 
-/// The two boxes have one name but contradict each other, and only the renamed copy loses a tick.
+/// `Print` is flag 4 and `NoView` is 32. PDFKit would go by `Print` here.
 #[test]
-fn a_form_that_loses_a_tick_only_next_to_another_is_left_out_and_named() {
-    let look = |name| format!("/AP << /N << /{name} 6 0 R /Off 7 0 R >> >>");
-    let on = format!("/FT /Btn /T (b) /Ff 32768 /AS /Ja /V /Ja {}", look("Ja"));
-    let off = format!(
-        "/FT /Btn /T (b) /Ff 33587200 /AS /Off /V /Yes {}",
-        look("Yes")
-    );
-    let form = form_pdf(&[&at(0, &on), &at(1, &off)], &[]);
-    let other = form_pdf(&[&at(0, TICK)], &[]);
-    let documents = [&form, &form, &other].map(|form| (FileKind::Pdf, form.clone()));
-    let merged = merge(&documents).unwrap();
-    assert_eq!(merged.skipped, [(1, ExportSkip::Unreadable)]);
-    assert_eq!(merged.pages, 4);
+fn a_page_shows_the_notes_that_show_on_screen() {
+    let note = |flags| {
+        let place = "/Subtype /Stamp /Rect [50 600 250 700] /AP << /N 6 0 R >>";
+        form_pdf(&[&format!("{place} /F {flags}")], &[])
+    };
+    let place = Area {
+        left: 0.0,
+        top: 0.0,
+        width: 0.5,
+        height: 0.4,
+    };
+    for (flags, is_shown) in [(0, true), (4, true), (2, false), (6, false), (36, false)] {
+        let merged = merge_all(&[&note(flags)]);
+        assert_eq!(ink_in(&merged, 0, place) > 100, is_shown, "flags {flags}");
+    }
+}
+
+fn is_noticed(document: &[u8], finished: &[u8]) -> bool {
+    let document = open(FileKind::Pdf, document).ok().unwrap();
+    let finished = merge_all(&[finished]);
+    let different = different_documents(&finished, &[(5, document)]).unwrap();
+    if !different.is_empty() {
+        assert_eq!(different, [(5, ExportSkip::LooksDifferent)]);
+    }
+    !different.is_empty()
+}
+
+#[test]
+fn a_document_with_a_wrong_missing_or_extra_answer_is_named() {
+    let empty = form();
+    let fill = |value| fill(&empty, &[value]).unwrap();
+    let anna = fill((id(0), text("Anna")));
+    let one = fill((id(0), text("1")));
+    let tick = fill((id(1), Value::Tick(true)));
+    let bare = fill((id(2), Value::Tick(true)));
+    let uk = fill((id(CHOICE), Value::Choice(0)));
+    let france = fill((id(CHOICE), Value::Choice(1)));
+    for form in [&empty, &anna, &one, &tick, &bare, &uk, &france] {
+        assert!(!is_noticed(form, form));
+    }
+    for (name, form, other) in [
+        ("text", &anna, &empty),
+        ("another text", &anna, &one),
+        ("one digit", &one, &empty),
+        ("tick", &tick, &empty),
+        ("bare tick", &bare, &empty),
+        ("choice", &uk, &france),
+    ] {
+        assert!(is_noticed(form, other), "{name}: missing or wrong");
+        assert!(is_noticed(other, form), "{name}: extra or wrong");
+    }
 }

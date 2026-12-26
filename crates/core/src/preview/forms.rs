@@ -219,9 +219,7 @@ fn widget(file: &PreviewFile, id: BoxId) -> Option<Retained<PDFAnnotation>> {
 }
 
 /// A page's form boxes of any kind, in the order they have in the file.
-pub(crate) fn widgets(
-    notes: Option<Retained<NSArray<PDFAnnotation>>>,
-) -> Vec<Retained<PDFAnnotation>> {
+fn widgets(notes: Option<Retained<NSArray<PDFAnnotation>>>) -> Vec<Retained<PDFAnnotation>> {
     let notes = notes.iter().flat_map(|notes| notes.iter());
     let is_widget = |note: &Retained<PDFAnnotation>| {
         guarded(|| kind_of(note)).flatten().as_deref() == Some("/Widget")
@@ -229,14 +227,11 @@ pub(crate) fn widgets(
     notes.filter(is_widget).collect()
 }
 
-/// False for a damaged box, and for one that is no tick box or answer.
-pub(crate) fn is_ticked(widget: &PDFAnnotation) -> bool {
-    // SAFETY: plain reads on the thread that owns the document.
-    let ticked = guarded(|| unsafe {
-        widget.widgetControlType() != PDFWidgetControlType::PushButtonControl
-            && widget.buttonWidgetState() == PDFWidgetCellState::OnState
-    });
-    ticked == Some(true)
+/// True for a list to choose from. False for any other note.
+pub(crate) fn is_choice(note: &PDFAnnotation) -> bool {
+    // SAFETY: as in `box_kind`.
+    let field: Option<Retained<NSString>> = unsafe { objc2::msg_send![note, widgetFieldType] };
+    field.is_some_and(|field| to_text(&field) == "/Ch")
 }
 
 /// Raises for a damaged box, so only called in [`guarded`].
@@ -297,7 +292,7 @@ fn box_kind(widget: &PDFAnnotation) -> Option<BoxKind> {
 }
 
 /// PDFKit's own `shouldDisplay` says yes for a box that the PDF hides.
-fn is_hidden(widget: &PDFAnnotation) -> bool {
+pub(crate) fn is_hidden(widget: &PDFAnnotation) -> bool {
     const HIDDEN: isize = 1 << 1;
     const NOT_ON_SCREEN: isize = 1 << 5;
     // SAFETY: a plain read.

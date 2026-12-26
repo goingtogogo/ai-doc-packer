@@ -86,14 +86,14 @@ fn can_fill(pdf: &[u8]) -> bool {
     PreviewFile::from_pdf(pdf).unwrap().can_fill()
 }
 
-pub(crate) fn holds(pdf: &[u8], id: BoxId, value: &Value) -> bool {
+fn holds(pdf: &[u8], id: BoxId, value: &Value) -> bool {
     let boxes = boxes(pdf, id.page);
     let found = boxes.iter().find(|form_box| form_box.id == id).unwrap();
     value.is_in(&found.kind)
 }
 
 /// The box with this name, as other apps read it.
-pub(crate) fn entries(pdf: &[u8], name: &str) -> Dictionary {
+fn entries(pdf: &[u8], name: &str) -> Dictionary {
     let doc = Document::load_mem(pdf).unwrap();
     let mut boxes = doc
         .objects
@@ -108,14 +108,18 @@ pub(crate) fn entries(pdf: &[u8], name: &str) -> Dictionary {
 
 /// The number of dark pixels in a box, as the preview draws it.
 pub(crate) fn ink(pdf: &[u8], id: BoxId) -> usize {
+    ink_in(pdf, id.page, area_of(pdf, id))
+}
+
+pub(crate) fn area_of(pdf: &[u8], id: BoxId) -> Area {
+    let boxes = boxes(pdf, id.page);
+    let found = boxes.iter().find(|form_box| form_box.id == id);
+    found.unwrap().area
+}
+
+pub(crate) fn ink_in(pdf: &[u8], page: usize, area: Area) -> usize {
     let file = PreviewFile::from_pdf(pdf).unwrap();
-    let boxes = file.form_boxes(id.page);
-    let area = boxes
-        .iter()
-        .find(|form_box| form_box.id == id)
-        .unwrap()
-        .area;
-    let pixels = file.draw(id.page, 600, 0).unwrap();
+    let pixels = file.draw(page, 600, 0).unwrap();
     let is_inside = |ix: usize| {
         let x = (ix as u32 % pixels.width) as f64 / f64::from(pixels.width);
         let y = (ix as u32 / pixels.width) as f64 / f64::from(pixels.height);

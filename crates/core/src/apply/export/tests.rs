@@ -343,7 +343,7 @@ mod macos {
     }
 
     #[test]
-    fn a_filled_form_field_survives_the_merge() {
+    fn a_filled_form_field_becomes_part_of_the_page() {
         let s = setup();
         let mut doc = build_pdf(&[Some("Tenancy agreement")]);
         // The look of the filled field: a black box, so a render would show it too.
@@ -382,12 +382,8 @@ mod macos {
 
         let merged = Document::load(&report.file.path).unwrap();
         let annotations = merged.get_page_annotations(merged.get_pages()[&2]).unwrap();
-        assert_eq!(annotations.len(), 1);
-        assert_eq!(
-            annotations[0].get(b"V").unwrap().as_str().unwrap(),
-            b"Signed by Alex"
-        );
-        assert!(annotations[0].has(b"AP"), "the field's look is gone");
+        assert!(annotations.is_empty());
+        assert!(render(&report, 2).dark_share() > 0.01, "the look is gone");
     }
 
     #[test]

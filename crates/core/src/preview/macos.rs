@@ -148,7 +148,7 @@ pub(crate) fn notes(page: &PDFPage) -> Option<Retained<NSArray<PDFAnnotation>>> 
     unsafe { msg_send![page, annotations] }
 }
 
-fn pdf_page_size(page: &PDFPage) -> PageSize {
+pub(crate) fn pdf_page_size(page: &PDFPage) -> PageSize {
     // SAFETY: plain reads. The crop box is what a viewer shows.
     let (bounds, rotation) =
         unsafe { (page.boundsForBox(PDFDisplayBox::CropBox), page.rotation()) };
@@ -252,7 +252,7 @@ fn draw_image(
 
 /// Runs `draw` on a white bitmap of this size and returns its pixels. White, as pages and
 /// PNGs can be see-through. `draw` gets the area to fill, and what it draws comes out turned.
-fn draw_on_white(
+pub(crate) fn draw_on_white(
     (width, height): (u32, u32),
     turns: u8,
     draw: impl FnOnce(&CGContext, CGRect),

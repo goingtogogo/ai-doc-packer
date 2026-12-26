@@ -133,6 +133,9 @@ fn export_lines(report: &ExportReport, not_ok: usize) -> Vec<String> {
             ExportSkip::Unreadable => {
                 "it is damaged and could not be read. Get a new copy of it, then ask for the pack again"
             }
+            ExportSkip::LooksDifferent => {
+                "a page of it would not look the same there. Send this document separately"
+            }
         };
         lines.push(format!(
             "{} is not in the PDF: {reason}.",
@@ -592,16 +595,23 @@ requirements:
             },
             pages: 1,
             size: 3_440_000,
-            skipped: vec![doc_packer_core::apply::export::SkippedDocument {
-                source: PathBuf::from("/docs/statement.pdf"),
-                reason: ExportSkip::Locked,
-            }],
+            skipped: vec![
+                doc_packer_core::apply::export::SkippedDocument {
+                    source: PathBuf::from("/docs/statement.pdf"),
+                    reason: ExportSkip::Locked,
+                },
+                doc_packer_core::apply::export::SkippedDocument {
+                    source: PathBuf::from("/docs/form.pdf"),
+                    reason: ExportSkip::LooksDifferent,
+                },
+            ],
         };
         assert_eq!(
             export_lines(&report, 0),
             vec![
                 "Saved /out/test-pack.pdf (1 page, 3.4 MB). Undo (⌘Z) removes it.",
                 "statement.pdf is not in the PDF: it is locked with a password. Save a copy without the password, then ask for the pack again.",
+                "form.pdf is not in the PDF: a page of it would not look the same there. Send this document separately.",
             ]
         );
     }

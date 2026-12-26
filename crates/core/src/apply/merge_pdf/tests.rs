@@ -1,5 +1,5 @@
-//! After pages are inserted, PDFKit draws their notes again on a thread of its own. A damaged
-//! note raises an exception there that nothing can catch, so these run in other processes.
+//! PDFKit draws a changed note again on a thread of its own. A damaged note raises an exception
+//! there that nothing can catch, so these run in other processes.
 
 use super::*;
 use crate::extract::pdf::tests::{build_pdf, save};
@@ -13,20 +13,23 @@ const PDF: &str = "DOC_PACKER_TEST_HELD_PDF";
 /// PDFKit draws the notes well within this time.
 const HOLD: Duration = Duration::from_secs(3);
 
-/// Not a test of its own: the other process of the tests below.
+/// Not a test of its own: the other process of the test below.
 #[test]
-#[ignore = "started by the tests of damaged notes"]
-fn hold_a_joined_pdf() {
+#[ignore = "started by the test of damaged notes"]
+fn hold_a_drawn_pdf() {
     let Some(path) = std::env::var_os(PDF).map(PathBuf::from) else {
         return;
     };
     let good = save(&mut build_pdf(&[Some("good")]));
     let documents = [good, std::fs::read(path).unwrap()].map(|bytes| (FileKind::Pdf, bytes));
-    let joined = guarded(|| join(&documents, &[]));
-    // Not saved: a save may finish first and hide the problem.
+    let merged = merge(&documents).unwrap();
+    // `merge` lets go of its documents, so the same is done again with one that stays open.
+    let held = [(0, open(FileKind::Pdf, &documents[1].1).ok().unwrap())];
+    if let Drawn::Finished(bytes) = draw_all(&held).unwrap() {
+        assert!(different_documents(&bytes, &held).unwrap().is_empty());
+    }
     std::thread::sleep(HOLD);
-    let joined = joined.unwrap().unwrap();
-    println!("skipped {}", joined.skipped.len());
+    println!("skipped {}", merged.skipped.len());
 }
 
 /// How many documents were skipped, or `None` if macOS ended the process.
@@ -34,7 +37,7 @@ fn skipped_in_another_process(pdf: &[u8]) -> Option<usize> {
     let dir = tempfile::TempDir::new().unwrap();
     let path = dir.path().join("note.pdf");
     std::fs::write(&path, pdf).unwrap();
-    let name = "apply::merge_pdf::tests::hold_a_joined_pdf";
+    let name = "apply::merge_pdf::tests::hold_a_drawn_pdf";
     let output = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "--ignored", "--nocapture", name])
         .env(PDF, &path)
@@ -46,59 +49,65 @@ fn skipped_in_another_process(pdf: &[u8]) -> Option<usize> {
     output.status.success().then(|| skipped.parse().unwrap())
 }
 
-fn flags(flags: i64) -> Dictionary {
+fn with_flags(flags: i64) -> Vec<u8> {
     let mut entries = Dictionary::new();
     entries.set("F", flags);
-    entries
+    save(&mut damaged_note_pdf_with(entries))
 }
 
-#[test]
-fn a_damaged_note_never_reaches_the_joined_pdf() {
-    let mut broken_drawing = Dictionary::new();
-    broken_drawing.set("AP", Dictionary::from_iter([("N", Object::Integer(7))]));
-    let cases = [
-        ("plain", damaged_note_pdf()),
-        // Drawing the page leaves these two out, but PDFKit's own thread does not.
-        ("hidden", damaged_note_pdf_with(flags(2))),
-        ("not on screen", damaged_note_pdf_with(flags(32))),
-        ("broken drawing", damaged_note_pdf_with(broken_drawing)),
-    ];
-    std::thread::scope(|scope| {
-        let running = cases.map(|(name, mut doc)| {
-            let pdf = save(&mut doc);
-            (name, scope.spawn(move || skipped_in_another_process(&pdf)))
-        });
-        let results = running.map(|(name, thread)| (name, thread.join().unwrap()));
-        let expected = ["plain", "hidden", "not on screen", "broken drawing"];
-        assert_eq!(results, expected.map(|name| (name, Some(1))));
-    });
-}
-
-/// It draws fine, and raises an exception only when the joined PDF is saved.
-#[test]
-fn a_damaged_note_with_its_own_drawing_is_found_at_the_save() {
+/// The note is damaged, but how it looks is stored in the file.
+fn with_its_own_look() -> Vec<u8> {
+    // `build_pdf` numbers its objects the same way each time, so the next number is known.
+    let look = build_pdf(&[Some("one"), Some("two")]).add_object(Object::Null);
+    let mut entries = Dictionary::new();
+    let looks = Dictionary::from_iter([("N", Object::Reference(look))]);
+    entries.set("AP", looks);
+    let mut doc = damaged_note_pdf_with(entries);
     let mut form = Dictionary::new();
     form.set("Type", Object::Name(b"XObject".to_vec()));
     form.set("Subtype", Object::Name(b"Form".to_vec()));
     form.set("BBox", vec![0.into(), 0.into(), 50.into(), 50.into()]);
-    // `build_pdf` numbers its objects the same way each time, so the next number is known.
-    let mut doc = build_pdf(&[Some("one"), Some("two")]);
-    let look = doc.add_object(Object::Null);
-    let mut entries = Dictionary::new();
-    entries.set(
-        "AP",
-        Dictionary::from_iter([("N", Object::Reference(look))]),
-    );
-    let mut doc = damaged_note_pdf_with(entries);
     let added = doc.add_object(Stream::new(form, b"0 0 50 50 re f".to_vec()));
     assert_eq!(added, look);
-    let damaged = save(&mut doc);
+    save(&mut doc)
+}
 
-    let good = save(&mut build_pdf(&[Some("good")]));
-    let documents = [damaged.clone(), good].map(|bytes| (FileKind::Pdf, bytes));
-    let merged = merge(&documents).unwrap();
-    assert_eq!(merged.pages, 1);
-    assert_eq!(merged.skipped, [(0, ExportSkip::Unreadable)]);
-    // And its redraw does not end the process.
-    assert_eq!(skipped_in_another_process(&damaged), Some(0));
+#[test]
+fn a_damaged_note_leaves_its_document_out_only_if_it_shows_and_never_closes_the_app() {
+    let mut broken_look = Dictionary::new();
+    broken_look.set("AP", Dictionary::from_iter([("N", Object::Integer(7))]));
+    let cases = [
+        ("plain", save(&mut damaged_note_pdf()), 1),
+        (
+            "broken look",
+            save(&mut damaged_note_pdf_with(broken_look)),
+            1,
+        ),
+        ("hidden", with_flags(2), 0),
+        ("not on screen", with_flags(32), 0),
+        ("its own look", with_its_own_look(), 0),
+    ];
+    std::thread::scope(|scope| {
+        let running = cases.map(|(name, pdf, expected)| {
+            let thread = scope.spawn(move || skipped_in_another_process(&pdf));
+            (name, thread, expected)
+        });
+        for (name, thread, expected) in running {
+            assert_eq!(thread.join().unwrap(), Some(expected), "{name}");
+        }
+    });
+}
+
+#[test]
+fn a_jpeg_goes_in_byte_for_byte() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/corpus/v1/jordan/passport-photo.jpg"
+    );
+    let jpeg = std::fs::read(path).unwrap();
+    let merged = merge(&[(FileKind::Jpeg, jpeg.clone())]).unwrap();
+    // The picture itself, without the header at its start.
+    let picture = &jpeg[jpeg.len() / 4..jpeg.len() - 2];
+    let mut places = merged.bytes.windows(picture.len());
+    assert!(places.any(|bytes| bytes == picture));
 }

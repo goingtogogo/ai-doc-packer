@@ -102,6 +102,6 @@ The export writes and removes its PDF with the same code. Three things differ:
   clean-up at start remove the PDF only while all of them still hold the same bytes.
 - **Never in the index.** The PDF's hash is logged before the file exists. So even a whole PDF
   that a quit left unlogged is not listed, labelled or sent to the model.
-- **Forms keep their answers.** Fields with one name are one field in a PDF, so a later form with
-  the same field names gets new ones (`name-2`). If a tick is still lost, the form is left out and
-  named.
+- **Pages are drawn, not joined.** Joining PDFs mixed up the ticks of forms with the same field
+  names, and a damaged note could close the app. A drawn page has no fields, notes or links left.
+  A page that would look different leaves its whole document out, and it is named.
