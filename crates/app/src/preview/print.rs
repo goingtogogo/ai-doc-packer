@@ -13,6 +13,7 @@ use doc_packer_core::preview::{PreviewFile, guarded};
 use super::Preview;
 use super::cache::FileVersion;
 use super::form::ToFill;
+use super::form_layer::TEXT_REFUSED;
 #[cfg(not(test))]
 use super::print_panel::show;
 use super::state::is_pdf;
@@ -28,7 +29,11 @@ pub enum PrintError {
     /// Whoever made the PDF turned printing off.
     NotAllowed,
     CantPrint,
-    /// What the user sees in a box can't go into the PDF, so the paper would lack it.
+    /// The column shows it, but macOS would close the app when it prints the note.
+    DamagedNote,
+    /// The text in a box can't go into the PDF, so the paper would lack it.
+    TextRefused,
+    /// The same for a tick or a choice, which then goes back.
     BoxRefused,
 }
 
@@ -44,9 +49,14 @@ impl PrintError {
                 "Couldn't print this file",
                 "Check that it opens here, then try again.",
             ),
+            PrintError::DamagedNote => (
+                "This PDF can't be printed from here, as a note in it is damaged",
+                "Ask whoever made it for a new copy.",
+            ),
+            PrintError::TextRefused => ("Nothing was printed", TEXT_REFUSED),
             PrintError::BoxRefused => (
                 "Nothing was printed, as one box can't be filled in",
-                "Change or clear what is in it, then print again.",
+                "Check the form, then print again.",
             ),
         }
     }
@@ -63,6 +73,9 @@ impl PrintCopy {
     /// The form with what the user filled in. As slow as `read`.
     fn filled(form: &ToFill) -> Result<PrintCopy, PrintError> {
         let made = form.make();
+        if made.refused.iter().any(|id| form.is_text(*id)) {
+            return Err(PrintError::TextRefused);
+        }
         let whole = made.filled.filter(|_| made.refused.is_empty());
         let filled = whole.ok_or(PrintError::BoxRefused)?;
         // The notes were all drawn when it was filled in.
@@ -78,7 +91,7 @@ impl PrintCopy {
             shown.draw(0, 100, 0).map_err(|_| PrintError::CantPrint)?;
         }
         if !shown.can_draw_notes() {
-            return Err(PrintError::CantPrint);
+            return Err(PrintError::DamagedNote);
         }
         let copy = guarded(|| {
             let url = NSURL::from_file_path(&file.path)?;
@@ -168,7 +181,7 @@ impl Preview {
         self._print = cx.spawn_in(window, async move |this, cx| {
             let reading = cx.background_spawn(async move {
                 match form {
-                    _ if is_refused => Err(PrintError::BoxRefused),
+                    _ if is_refused => Err(PrintError::TextRefused),
                     Some(form) => PrintCopy::filled(&form),
                     None => PrintCopy::read(&file),
                 }
@@ -227,7 +240,9 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::preview::test_pdf::{A4, blank_pdf, damaged_note_pdf, fixture, mixed_pdf};
+    use crate::preview::form::{Form, read_original};
+    use crate::preview::test_pdf::{A4, blank_pdf, damaged_note_pdf, fixture, form_pdf, mixed_pdf};
+    use doc_packer_core::preview::{BoxId, Value};
 
     fn read(path: &Path) -> Result<PrintCopy, PrintError> {
         PrintCopy::read(&FileVersion::look_up(path).unwrap())
@@ -358,6 +373,25 @@ mod tests {
     fn a_pdf_with_a_note_that_cannot_be_drawn_is_refused() {
         let dir = TempDir::new().unwrap();
         let path = write(&dir, "a.pdf", damaged_note_pdf());
-        assert_eq!(read(&path).err(), Some(PrintError::CantPrint));
+        assert_eq!(read(&path).err(), Some(PrintError::DamagedNote));
+        // It does open here, so "check that it opens" would lead nowhere.
+        assert!(!PrintError::DamagedNote.message().1.contains("opens"));
+    }
+
+    #[test]
+    fn what_cannot_go_into_the_form_is_not_left_out_on_paper() {
+        let dir = TempDir::new().unwrap();
+        let path = write(&dir, "a.pdf", form_pdf());
+        let file = FileVersion::look_up(&path).unwrap();
+        let print = |index, value| {
+            let mut form = Form::default();
+            form.take_original(Ok(read_original(&file).unwrap()));
+            form.fill_in(BoxId { page: 0, index }, value);
+            PrintCopy::filled(&form.to_fill(&file).unwrap()).err()
+        };
+        let text = |text: &str| Value::Text(text.into());
+        assert_eq!(print(0, text("Jordan")), None);
+        assert_eq!(print(0, text("a\u{1}b")), Some(PrintError::TextRefused));
+        assert_eq!(print(99, Value::Tick(true)), Some(PrintError::BoxRefused));
     }
 }

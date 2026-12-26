@@ -63,6 +63,15 @@ impl OpenFolders {
     pub fn set(&mut self, path: &Path, open: bool) {
         self.toggled.insert(path.to_path_buf(), open);
     }
+
+    /// Opens every folder the file is in, up to the added one.
+    pub fn open_to(&mut self, file: &Path, roots: &[PathBuf]) {
+        let folders = file.ancestors().skip(1);
+        for folder in folders.take_while(|folder| roots.iter().any(|root| folder.starts_with(root)))
+        {
+            self.set(folder, true);
+        }
+    }
 }
 
 /// What Left or Right does on the selected line.

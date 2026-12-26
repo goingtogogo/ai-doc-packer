@@ -228,8 +228,10 @@ impl Workspace {
             LibraryEvent::Synced { new_files } => self
                 .follower
                 .add_new_files(new_files.clone(), Instant::now()),
-            LibraryEvent::RowsChanged { .. } => {
+            LibraryEvent::RowsChanged { moved, .. } => {
                 let rows = library.read(cx).rows();
+                self.preview
+                    .update(cx, |preview, _| preview.files_moved(moved));
                 self.stay_if_only_the_disk_changed(cx);
                 self.preview.update(cx, |preview, cx| {
                     preview.keep_only(&rows);

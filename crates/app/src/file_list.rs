@@ -19,6 +19,7 @@ use crate::selection::Selection;
 use crate::tree::{
     Guides, KeyMove, Line, LineKind, OpenFolders, Tree, breadcrumb, key_left, key_right, line_path,
 };
+use crate::user_actions::{Moved, new_path};
 
 mod edit;
 mod menu;
@@ -77,8 +78,8 @@ impl FileList {
         let subscriptions = vec![
             cx.subscribe_in(&filter, window, Self::on_filter_event),
             cx.subscribe(&library, |list, _, event, cx| {
-                if let LibraryEvent::RowsChanged { keep_scroll } = event {
-                    list.rows_changed(*keep_scroll, cx)
+                if let LibraryEvent::RowsChanged { keep_scroll, moved } = event {
+                    list.rows_changed(*keep_scroll, moved, cx)
                 }
             }),
             // The empty-list message depends on whether an index run is going.
@@ -136,15 +137,22 @@ impl FileList {
     }
 
     /// The rows are read again after every run, index and file action, so the selection
-    /// (and the breadcrumb that follows it) is found again by path, not reset.
-    fn rows_changed(&mut self, keep_scroll: bool, cx: &mut Context<Self>) {
-        let head = self.selection.head().and_then(|ix| self.path_of(ix));
+    /// (and the breadcrumb that follows it) is found again by path, not reset. It goes along
+    /// with the files the user `moved`.
+    fn rows_changed(&mut self, keep_scroll: bool, moved: &[Moved], cx: &mut Context<Self>) {
+        let old_head = self.selection.head().and_then(|ix| self.path_of(ix));
+        let head = old_head.clone().map(|path| new_path(path, moved));
         let marked: Vec<PathBuf> = self
             .selection
             .marked()
             .filter_map(|ix| self.path_of(ix))
+            .map(|path| new_path(path, moved))
             .collect();
         let library = self.library.read(cx);
+        let head_moved = head.as_ref().filter(|_| head != old_head).cloned();
+        if let Some(path) = &head_moved {
+            self.open.open_to(path, &library.settings().folders);
+        }
         self.rows = library.rows();
         self.tree = Rc::new(Tree::build(
             &library.settings().folders,
@@ -155,6 +163,11 @@ impl FileList {
         self.matches = match_flags(&self.rows, &query);
         self.refresh_lines();
         self.selection = reselect(&self.tree, &self.rows, &self.lines, head, &marked);
+        // The search hides the new name. The preview keeps the file, as while typing a search.
+        if head_moved.is_some() && self.matches.is_some() && self.picked_path() != head_moved {
+            self.selection.clear();
+            self.search_typed = true;
+        }
         if keep_scroll {
             cx.notify();
         } else {
@@ -357,7 +370,7 @@ impl FileList {
 }
 
 /// A selection over the rebuilt `lines`: the lines that still show `head` and `marked`.
-/// If none do (a rename, a move), the nearest folder above `head` that still shows is
+/// If none do (another app moved the file), the nearest folder above `head` that still shows is
 /// selected, so the breadcrumb stays in that folder.
 fn reselect(
     tree: &Tree,

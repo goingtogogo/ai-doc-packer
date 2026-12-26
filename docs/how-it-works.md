@@ -156,9 +156,11 @@ flowchart TD
 
 - Adding a folder starts indexing and labelling in the background (see above).
 - Click a file's type tag to pick another type. Labelling never replaces a type you picked.
-- Space or a double-click shows the selected file (a PDF's first page, or an image) in a column
-  next to the list. `↑/↓` moves to the next file, ⤢ makes it fill the window. It is read only: pictures are drawn on your
-  Mac, kept in memory and never sent. ⌘Y opens the file in macOS Quick Look instead.
+- Space or a double-click shows the selected file (all pages of a PDF, or an image) in a column
+  next to the list. `↑/↓` moves to the next file, ⤢ makes it fill the window. You can select and
+  copy text, search (⌘F), turn the pages, print (⌘P) and fill in forms. The file itself never
+  changes: "Save a filled copy" puts a new PDF next to it. Pages are drawn on your Mac, kept in
+  memory and never sent. ⌘Y opens the file in macOS Quick Look instead.
 - Right-click a file for: Add to Chat, Open in Quick Look, Reveal in Finder, Copy, Cut, Paste, Copy
   Path and Rename.
 - Sizes, colours and fonts come from `crates/app/design-tokens.json`. The app ships with the

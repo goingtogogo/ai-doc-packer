@@ -18,6 +18,7 @@ use gpui_kit::{
 use crate::file_list::{FileList, Picked};
 use crate::rows::Row;
 use crate::theme::tokens;
+use crate::user_actions::{Moved, new_path};
 
 mod bar;
 mod cache;
@@ -40,6 +41,7 @@ mod view;
 
 use cache::FileVersion;
 use drawer::Done;
+pub use form_layer::TEXT_REFUSED;
 #[cfg(test)]
 pub use form_layer::in_words;
 use pages::{EDGE, Hold, LastTurn, Pages, page_fit, pinch, zoom_in, zoom_out};
@@ -189,7 +191,7 @@ impl Preview {
         let (missing, bytes) = self.state.missing_and_bytes();
         let content = self.state.shown().map(|shown| &shown.content);
         OnScreen {
-            page: pages.map_or(0, |p| p.in_the_middle(offset(&self.scroll).1) + 1),
+            page: pages.map_or(0, |p| p.current(offset(&self.scroll).1) + 1),
             pages: pages.map_or(0, Pages::count),
             percent: self.zoom,
             turns: look.turns,
@@ -299,6 +301,17 @@ impl Preview {
         }
         if change.file || change.details {
             cx.notify();
+        }
+    }
+
+    /// The user moved or renamed these in the list. The shown file stays where it is scrolled to.
+    pub fn files_moved(&mut self, moved: &[Moved]) {
+        let Some(path) = self.state.path().map(Path::to_path_buf) else {
+            return;
+        };
+        let now = new_path(path.clone(), moved);
+        if now != path {
+            self.state.file_moved(&now);
         }
     }
 

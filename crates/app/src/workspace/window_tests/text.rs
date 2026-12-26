@@ -29,8 +29,12 @@ impl TestWindow {
     /// Where a place on the first page is in the window: `x` and `y` are in points from the
     /// top left of the upright page.
     pub(super) fn place(&mut self, x: f32, y: f32) -> Point<Pixels> {
+        self.place_on("page-0", x, y)
+    }
+
+    fn place_on(&mut self, page: &'static str, x: f32, y: f32) -> Point<Pixels> {
         let turned = self.on_screen().turns == 1;
-        let page = self.bounds("page-0");
+        let page = self.bounds(page);
         let (width, height) = (A4.0 as f32, A4.1 as f32);
         let (x, y, width) = if turned {
             (height - y, x, height)
@@ -116,7 +120,7 @@ impl TestWindow {
         self.wait_for_text(text, |selected, _| selected.as_deref() == Some(text));
     }
 
-    fn wait_for_count(&mut self, wanted: Option<Count>) {
+    pub(super) fn wait_for_count(&mut self, wanted: Option<Count>) {
         self.wait_for_text("the search", |_, count| count == wanted);
     }
 
@@ -281,14 +285,34 @@ fn a_match_is_marked_and_comes_into_view_on_a_turned_page(cx: &mut TestAppContex
 #[gpui_kit::test]
 fn a_search_starts_at_the_page_in_view(cx: &mut TestAppContext) {
     let mut window = TestWindow::with_text(cx, WIDE);
-    while window.on_screen().page < 2 {
+    let view = window.bounds("pages-view");
+    let first_page = |window: &mut TestWindow| {
+        window.on_screen();
+        window.cx.debug_bounds("page-0")
+    };
+    while first_page(&mut window).is_some_and(|page| page.intersects(&view)) {
         window.press("pagedown");
     }
-    assert!(window.on_screen().page < 4);
     window.press("cmd-f");
-    window.type_text("tax");
+    window.paste("tax");
     window.wait_for_count(Some(Count::Matches(2, 2)));
-    assert_eq!(window.on_screen().page, 3);
+    // The "a" of "three tax".
+    let found = window.place_on("page-2", LINE_LEFT + 7.5 * LETTER, LINE_MIDDLE);
+    assert!(window.bounds("pages-view").contains(&found));
+}
+
+/// Page 1 is still in view, but the count names page 2.
+#[gpui_kit::test]
+fn a_search_starts_at_the_first_page_in_view(cx: &mut TestAppContext) {
+    let mut window = TestWindow::with_text(cx, WIDE);
+    window.press("cmd--");
+    window.press("cmd--");
+    let height = window.bounds("page-0").size.height;
+    window.scroll_down(f32::from(height) * 0.7);
+    assert_eq!(window.on_screen().page, 2);
+    window.press("cmd-f");
+    window.paste("tax");
+    window.wait_for_count(Some(Count::Matches(1, 2)));
 }
 
 #[gpui_kit::test]

@@ -1,7 +1,7 @@
 # Preview column: images and PDFs inside the app
 
-Issue #111. Status: **draft, with the owner's answers worked in** (section 12).
-Tickets 1 to 7 (section 11) are built. Numbers marked "spike" were measured; budgets are targets.
+Issue #111. Status: **built**, tickets 1 to 7 (section 11). The owner's answers are in section 12.
+Numbers marked "spike" were measured; budgets are targets.
 
 ## 1. What we build
 
@@ -154,8 +154,7 @@ Speed is measured by hand, outside the code. The app has no timing code for the 
   and `Esc` or × brings the list back.
 - **Expanded (⤢):** the document fills the window; the list and the chat are both hidden, and so
   are the footer, folder path, search and pack buttons. The file name, strip, buttons and page
-  count stay. Click ⤢ again or press `Esc` to go back. The owner wants to try this one, so its
-  ticket ends with a check on screen.
+  count stay. Click ⤢ again or press `Esc` to go back.
 - `⌘K` and Settings need the chat's place, so they leave expanded mode first. So do `⌘N`, `⌘Z`,
   `⌘↩` and `⌘O`, as their results show in the chat or the footer, and the first-run notice. With
   the column at its normal size, Settings opens in the chat's place, as now, and the preview
@@ -180,12 +179,13 @@ classification or the user's own pick, or "Not classified yet". An unsure type g
   pinch it is only stretched; the sharp one is drawn once the fingers rest.
 - The middle of the view stays in place. A page wider than the column scrolls sideways.
 - A new file starts at 100% on page 1.
-- "3 / 12" is the page in the middle of the view. Images show no count.
+- "3 / 12" is the first page that is at least half in view. If there is none, as when zoomed in,
+  it is the page in the middle. At the very bottom it is the last page. Images show no count.
+- After the user renames or moves the file in the list, the list and the column stay on it, at the
+  same place.
 
 ## 7. What you can do with a file
 
-Tried in Swift on synthetic files: selecting text, searching, reading a link's address, and filling
-a text box and a tick box, saving a copy and reading it back. The rest is still to be tried.
 Text, search, links, forms and thumbnails are for PDFs. Printing and rotating also work for images.
 
 - **Select and copy text.** Drag to select, double-click for a word, `⌘C` to copy. PDFKit gives
@@ -194,13 +194,14 @@ Text, search, links, forms and thumbnails are for PDFs. Printing and rotating al
   also be copied from a PDF marked "no copying": it is the user's own document.
 - **Search.** `⌘F` opens a search box in the preview: matches are marked, with a count, and
   `Enter` / `⇧Enter` go to the next or previous one. It works page by page in the background,
-  and drawing goes first, so a long PDF stays smooth while matches come in. It starts at the page
-  in view. Capital letters don't matter. Another file closes the box. It stops at 5,000 matches,
+  and drawing goes first, so a long PDF stays smooth while matches come in. It starts at the first
+  page in view. Capital letters don't matter. Another file closes the box. It stops at 5,000 matches,
   and the count then says "of the first 5000 matches".
 - **Print.** `⌘P` opens the normal Mac print window for the whole file, with any form values
   typed so far. Pages larger than the printable area are made smaller to fit. Turning the view
-  doesn't turn the print. If the PDF doesn't allow printing, or the file can't be read, a message
-  says so. When the column shows a message instead of a file, `⌘P` does nothing.
+  doesn't turn the print. If the PDF doesn't allow printing, a note in it is damaged, or
+  the file can't be read, a message says so. When the column shows a message instead of a file,
+  `⌘P` does nothing.
 - **Links.** The pointer turns into a hand and shows the address. A link inside the PDF jumps to
   its page. A web or email link asks first, with the full address, then opens in the user's
   browser or mail app. Any other kind (a file, an app) does nothing. Neither does an address over
@@ -222,10 +223,12 @@ Text, search, links, forms and thumbnails are for PDFs. Printing and rotating al
     macOS's own thread, where an error would close the app.
   - Every change makes a new PDF in memory from the original's bytes, and reads it back: every
     other box must read as before. A tick or a choice that can't go in goes back; a text stays in
-    its box, marked red, and must be changed or cleared before saving. The column says so. The
-    other values stay. A PDF with changed values that are still "live" is never kept.
-  - If the file is edited, moved or deleted while something is not saved, the column stays on the
-    version the user filled in.
+    its box, marked red, and must be changed or cleared before saving. The column, the footer and
+    the print message say so in the same words. The other values stay. A PDF with changed values
+    that are still "live" is never kept.
+  - If another app edits, moves or deletes the file while something is not saved, the column stays
+    on the version the user filled in. Pages, text and search then come from its bytes in memory.
+  - If the user renames the file in the list, the filled copy gets the new name.
 - **Rotate.** `⌘L` and `⌘R` turn all pages a quarter left or right. This changes the view only; it
   isn't saved and resets on the next file.
 - **Thumbnails.** A button shows small pages down the left side of the preview; a click jumps to
@@ -313,7 +316,7 @@ keyboard list.
 
 1. **Space and double-click** open this column. Quick Look moves to `⌘Y` and the menu.
 2. **Window:** starts at 1040 px and grows to 1340 px when the preview opens.
-3. **Expanded:** the document fills the window and hides the list and the chat. To try out.
+3. **Expanded:** the document fills the window and hides the list and the chat.
 4. **Start:** the column is closed when the app starts.
 5. **Strip:** file name and type only. No dates, no "Valid / Expired" badge.
 6. **Locked PDFs:** a message for now, no password box.

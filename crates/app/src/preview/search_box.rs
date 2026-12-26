@@ -78,7 +78,7 @@ impl Preview {
             InputEvent::Change => {
                 let words = input.read(cx).value();
                 let pages = self.pages.as_ref();
-                let page = pages.map_or(0, |p| p.in_the_middle(offset(&self.scroll).1));
+                let page = pages.map_or(0, |p| p.on_screen(offset(&self.scroll).1).start);
                 self.state
                     .change_texts(|texts| texts.search_for(&words, page));
             }
