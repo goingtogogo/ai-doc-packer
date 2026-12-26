@@ -15,6 +15,8 @@ pub enum ActionKind {
     Move,
     Rename,
     Copy,
+    /// A filled form saved as a new file (ADR 0010).
+    Fill,
 }
 
 impl ActionKind {
@@ -23,6 +25,7 @@ impl ActionKind {
             ActionKind::Move => "move",
             ActionKind::Rename => "rename",
             ActionKind::Copy => "copy",
+            ActionKind::Fill => "fill",
         }
     }
 
@@ -31,13 +34,14 @@ impl ActionKind {
             "move" => Some(ActionKind::Move),
             "rename" => Some(ActionKind::Rename),
             "copy" => Some(ActionKind::Copy),
+            "fill" => Some(ActionKind::Fill),
             _ => None,
         }
     }
 }
 
 /// One file of an action, as logged. For a move or rename `from` is where it was; for a
-/// copy it is the file copied, which stays.
+/// copy it is the file copied, and for a filled copy the empty form; both stay.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoggedAction {
     pub from: PathBuf,
@@ -104,17 +108,19 @@ impl IndexDb {
     }
 
     /// Note the hidden file a copy is about to be written to, before it exists, so whatever
-    /// a quit leaves there is known to be ours.
+    /// a quit leaves there is known to be ours. `hash` is the finished file's, or empty if it
+    /// is not known yet.
     pub(crate) fn log_unfinished(
         &self,
         operation_id: i64,
         from: &str,
         unfinished: &str,
+        hash: &str,
     ) -> Result<(), DbError> {
         self.conn.execute(
             "INSERT INTO file_actions (operation_id, from_path, to_path, hash, dev, ino, state)
-             VALUES (?1, ?2, ?3, '', 0, 0, 'copying')",
-            params![operation_id, from, unfinished],
+             VALUES (?1, ?2, ?3, ?4, 0, 0, 'copying')",
+            params![operation_id, from, unfinished, hash],
         )?;
         Ok(())
     }
@@ -164,6 +170,21 @@ impl IndexDb {
             )
             .optional()?;
         Ok(original.map(PathBuf::from))
+    }
+
+    /// The hash of the finished filled form that was being written to the hidden `path`, or
+    /// `None` if something else was.
+    pub(crate) fn filled_hash_of(&self, path: &str) -> Result<Option<String>, DbError> {
+        let hash = self
+            .conn
+            .query_row(
+                "SELECT hash FROM file_actions
+                 WHERE to_path = ?1 AND state = 'copying' AND hash != ''",
+                params![path],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(hash)
     }
 
     /// The folder the user picked for the pack Apply that was writing the unfinished `path`,

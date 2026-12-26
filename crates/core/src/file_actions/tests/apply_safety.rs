@@ -252,7 +252,7 @@ fn a_leftover_outside_added_folders_is_kept_unless_that_apply_was_writing_it() {
     let not_in_its_folder = deeper.join(".doc-packer-1.part");
     fs::write(&not_in_its_folder, b"half").unwrap();
     let operation = s.db.start_apply(s.outside.to_str().unwrap()).unwrap();
-    s.db.log_unfinished(operation, "", not_in_its_folder.to_str().unwrap())
+    s.db.log_unfinished(operation, "", not_in_its_folder.to_str().unwrap(), "")
         .unwrap();
 
     remove_unfinished_copies(&s.db, &s.roots()).unwrap();

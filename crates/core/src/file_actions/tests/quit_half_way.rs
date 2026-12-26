@@ -229,6 +229,7 @@ fn a_cut_short_copy_is_kept_when_its_original_is_gone_or_changed() {
             original: original.clone(),
             hidden: hidden.clone(),
             cut_off: Some(cut_off.clone()),
+            filled: false,
         };
         assert_eq!(kept, [expected]);
         assert_eq!(fs::read(&hidden).unwrap(), b"letter bytes");
@@ -253,6 +254,7 @@ fn a_hidden_copy_is_kept_on_any_disk_when_its_original_is_gone() {
         original,
         hidden: hidden.clone(),
         cut_off: None,
+        filled: false,
     };
     assert_eq!(kept, [expected]);
     assert!(hidden.exists());

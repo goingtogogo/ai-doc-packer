@@ -35,13 +35,24 @@ pub(crate) enum Content<'a> {
     CopyOf(&'a str),
     /// Bytes the app made itself, like Apply's `README.txt`.
     Bytes(&'a [u8]),
+    /// The user's form at `original`, filled in. No other file holds what the user typed.
+    Filled { original: &'a str, pdf: &'a [u8] },
 }
 
 impl Content<'_> {
     fn source(&self) -> Option<&str> {
         match self {
             Content::CopyOf(source) => Some(source),
+            Content::Filled { original, .. } => Some(original),
             Content::Bytes(_) => None,
+        }
+    }
+
+    /// What tells a whole filled form from a cut-off one after a quit.
+    fn hash_if_filled(&self) -> String {
+        match self {
+            Content::Filled { pdf, .. } => blake3::hash(pdf).to_hex().to_string(),
+            Content::CopyOf(_) | Content::Bytes(_) => String::new(),
         }
     }
 }
@@ -104,6 +115,7 @@ pub(super) fn start_copy(job: &Job) -> Result<Hidden, SkipReason> {
             job.operation_id,
             job.content.source().unwrap_or_default(),
             path_text,
+            &job.content.hash_if_filled(),
         )
         .map_err(log_reason)?;
     match OpenOptions::new().write(true).create_new(true).open(&path) {
@@ -125,7 +137,7 @@ pub(super) fn finish_copy(job: &Job, hidden: &mut Hidden) -> Result<IndexedFile,
         Content::CopyOf(source) => {
             copy_and_hash(Path::new(source), &mut hidden.file).map_err(copy_reason)?
         }
-        Content::Bytes(bytes) => {
+        Content::Bytes(bytes) | Content::Filled { pdf: bytes, .. } => {
             hidden.file.write_all(bytes).map_err(io_reason)?;
             blake3::hash(bytes).to_hex().to_string()
         }
@@ -271,12 +283,17 @@ pub struct KeptCopy {
     pub hidden: PathBuf,
     /// The cut-off file at the copy's real name (exFAT and FAT disks only).
     pub cut_off: Option<PathBuf>,
+    /// The hidden file is a whole filled form (ADR 0010), and `original` the empty one.
+    pub filled: bool,
 }
 
 /// Removes what a quit left of the copies in the log, where [`may_clean`] allows it and the
-/// original still holds the same bytes. Returns what it kept because of the original.
+/// original still holds the same bytes. A whole filled form always stays, as no other file holds
+/// what the user typed. Returns what it kept.
 pub fn remove_unfinished_copies(db: &IndexDb, roots: &[PathBuf]) -> Result<Vec<KeptCopy>, DbError> {
     let mut kept = Vec::new();
+    // Filled forms that are also there, whole, under their real name.
+    let mut saved_forms = Vec::new();
     // Before the hidden copies, which show whether these are ours.
     for half in db.half_written_copies()? {
         if !may_clean(db, &half.path, roots)? {
@@ -291,7 +308,11 @@ pub fn remove_unfinished_copies(db: &IndexDb, roots: &[PathBuf]) -> Result<Vec<K
             (Ok(half), Ok(hidden)) => half.size == hidden.size,
             _ => false,
         };
+        let filled = db.filled_hash_of(&half.hidden.to_string_lossy())?;
         let checked = if whole {
+            if filled.is_some() && hash_at(&half.path) == filled {
+                saved_forms.push(half.hidden.clone());
+            }
             Err(Removal::NotOurs)
         } else {
             check_half_written(&half.hidden, &half.path, half.ino)
@@ -306,6 +327,7 @@ pub fn remove_unfinished_copies(db: &IndexDb, roots: &[PathBuf]) -> Result<Vec<K
                         original,
                         hidden: half.hidden,
                         cut_off: Some(half.path),
+                        filled: filled.is_some(),
                     });
                     continue;
                 }
@@ -330,12 +352,23 @@ pub fn remove_unfinished_copies(db: &IndexDb, roots: &[PathBuf]) -> Result<Vec<K
                 if !is_file || file.try_lock().is_err() {
                     continue;
                 }
-                match db.original_of(&path.to_string_lossy())? {
-                    Some(original) if !original_has(&original, &path, false) => {
+                let path_text = path.to_string_lossy();
+                let filled = db.filled_hash_of(&path_text)?;
+                let not_needed = |original: &Path| match &filled {
+                    // A file that can't be read right now may be whole, so it stays.
+                    Some(_) => {
+                        let now = hash_at(&path);
+                        saved_forms.contains(&path) || (now.is_some() && now != filled)
+                    }
+                    None => original_has(original, &path, false),
+                };
+                match db.original_of(&path_text)? {
+                    Some(original) if !not_needed(&original) => {
                         kept.push(KeptCopy {
                             original,
                             hidden: path,
                             cut_off: None,
+                            filled: filled.is_some(),
                         });
                     }
                     _ => discard_hidden(db, &Hidden { path, file }),
@@ -346,6 +379,10 @@ pub fn remove_unfinished_copies(db: &IndexDb, roots: &[PathBuf]) -> Result<Vec<K
         }
     }
     Ok(kept)
+}
+
+fn hash_at(path: &Path) -> Option<String> {
+    index::hash_file(path).ok().map(|file| file.hash)
 }
 
 /// True if nothing is lost without `hidden`: `original` still holds all its bytes, and no

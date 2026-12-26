@@ -1,5 +1,6 @@
-//! The user's own moves, renames and copies in the file list (ADR 0009). Pack Apply shares
-//! only `make_file` and `remove_copy`; the agent calls nothing here.
+//! The user's own moves, renames and copies in the file list (ADR 0009), and the filled copies
+//! of forms they save (ADR 0010). Pack Apply shares only `make_file` and `remove_copy`; the
+//! agent calls nothing here.
 
 use std::fs;
 use std::io;
@@ -106,7 +107,7 @@ pub enum SkipReason {
 pub struct ActionUndoReport {
     /// What was undone, so the caller can say "put back" or "removed".
     pub kind: ActionKind,
-    /// Moved back to where it was (move, rename) or removed (copy).
+    /// Moved back to where it was (move, rename) or removed (copy, filled copy).
     pub undone: Vec<PathBuf>,
     pub kept: Vec<KeptAction>,
     /// Files an earlier undo already dealt with.
@@ -259,6 +260,48 @@ pub fn copy_dropped_files(
     )
 }
 
+/// Saves `pdf`, the form at `original` with the user's values in it, next to it as
+/// `form (filled).pdf`; a taken name gets a suffix. The original is not even opened.
+pub fn save_filled_copy(
+    db: &IndexDb,
+    roots: &[PathBuf],
+    original: &Path,
+    pdf: &[u8],
+) -> Result<ActionReport, ActionError> {
+    let folder = check_target(original.parent().unwrap_or(Path::new("")), roots)?;
+    let original_text = utf8(original)?;
+    let name = file_name(original);
+    let (stem, ext) = split_name(&name);
+    let save = |operation_id, _: &Path| {
+        let made = make_file(&Job {
+            db,
+            operation_id,
+            content: Content::Filled {
+                original: original_text,
+                pdf,
+            },
+            folder: &folder,
+            stem: &format!("{stem} (filled)"),
+            ext,
+            // Left out of the index, so the next re-index finds it as new and it gets a label.
+            log_as: LogAs::UserCopy {
+                add_to_index: false,
+            },
+        })?;
+        Ok(DoneFile {
+            from: original.to_path_buf(),
+            to: made.path,
+        })
+    };
+    run_each(
+        db,
+        ActionKind::Fill,
+        &folder,
+        &[original.to_path_buf()],
+        save,
+    )
+}
+
 /// Logs one operation of `kind` into `folder`, then runs `one` on each file. A file it
 /// refuses is skipped and reported; the others go on.
 fn run_each(
@@ -286,7 +329,7 @@ fn run_each(
     Ok(report)
 }
 
-/// Undo a move, rename or copy: put each moved file back, or remove each copy, if it is
+/// Undo a move, rename, copy or filled copy: put each moved file back, or remove each copy, if it is
 /// still the same file with the same bytes and inside the added `roots`. Safe to call again.
 pub fn undo_action(
     db: &IndexDb,
@@ -310,12 +353,15 @@ pub fn undo_action(
         }
         // A folder taken off the list, or swapped for a link to elsewhere, is not ours.
         let still_inside = |path: &Path| inside(&resolve_folder(path), roots);
-        let moved_back_outside = kind != ActionKind::Copy && !still_inside(&file.from);
+        let is_move = matches!(kind, ActionKind::Move | ActionKind::Rename);
+        let moved_back_outside = is_move && !still_inside(&file.from);
         let outcome = if !still_inside(&file.to) || moved_back_outside {
             Err(UndoKeep::OutsideFolders)
         } else {
             match kind {
-                ActionKind::Copy => undo_copy(db, operation_id, file),
+                ActionKind::Copy => undo_copy(db, operation_id, file, Some(&file.from)),
+                // No other file ever had these bytes, so there is no original to check.
+                ActionKind::Fill => undo_copy(db, operation_id, file, None),
                 ActionKind::Move | ActionKind::Rename => undo_move(db, operation_id, file),
             }
         };
@@ -392,11 +438,16 @@ fn undo_move(db: &IndexDb, operation_id: i64, file: &LoggedAction) -> Result<(),
     }
 }
 
-fn undo_copy(db: &IndexDb, operation_id: i64, file: &LoggedAction) -> Result<(), UndoKeep> {
+fn undo_copy(
+    db: &IndexDb,
+    operation_id: i64,
+    file: &LoggedAction,
+    source: Option<&Path>,
+) -> Result<(), UndoKeep> {
     let to = file.to.to_str().ok_or(UndoKeep::Unreadable)?;
     let copy = CopyToRemove {
         path: &file.to,
-        source: Some(&file.from),
+        source,
         hash: &file.hash,
         id: (file.dev, file.ino),
     };
@@ -409,7 +460,8 @@ fn undo_copy(db: &IndexDb, operation_id: i64, file: &LoggedAction) -> Result<(),
 /// A file the app made, as the log describes it.
 pub(crate) struct CopyToRemove<'a> {
     pub(crate) path: &'a Path,
-    /// The original; `None` for a file that is no copy, like Apply's `README.txt`.
+    /// The original; `None` for a file that is no copy, like Apply's `README.txt` or a
+    /// filled form.
     pub(crate) source: Option<&'a Path>,
     pub(crate) hash: &'a str,
     pub(crate) id: (u64, u64),
