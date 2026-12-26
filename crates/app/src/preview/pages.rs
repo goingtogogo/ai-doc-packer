@@ -4,7 +4,7 @@
 use std::ops::Range;
 use std::rc::Rc;
 
-use doc_packer_core::preview::PageSize;
+use doc_packer_core::preview::{Area, PageSize, Spot};
 use gpui_kit::{Pixels, Size, px, size};
 
 /// The page's thin edge, drawn outside the picture.
@@ -153,6 +153,48 @@ impl Pages {
         self.view.height * 0.9
     }
 
+    /// The left end of a page's picture, counted from the left end of its row.
+    fn picture_left(&self) -> f32 {
+        (self.content_width() - self.page_width) / 2.0
+    }
+
+    fn picture_height(&self, page: usize) -> f32 {
+        self.heights
+            .get(page)
+            .map_or(1.0, |height| height - 2.0 * EDGE)
+    }
+
+    /// The place on `page` under a point of the view, as turned now. A point beside the page
+    /// gives the nearest place on it.
+    pub fn spot_at(&self, page: usize, (x, y): (f32, f32), offset: (f32, f32)) -> Spot {
+        let (offset_x, offset_y) = self.clamp(offset);
+        let left = self.padding + offset_x + self.picture_left();
+        let top = self.padding + offset_y - self.offset_of(page) + EDGE;
+        let share = |length: f32, whole: f32| f64::from((length / whole).clamp(0.0, 1.0));
+        Spot {
+            x: share(x - left, self.page_width),
+            y: share(y - top, self.picture_height(page)),
+        }
+    }
+
+    /// The offset that shows this part of `page`. It stays as it is if all of it is in the
+    /// view already; otherwise the part comes to the middle.
+    pub fn reveal(&self, page: usize, area: Area, offset: (f32, f32)) -> (f32, f32) {
+        let (x, y) = self.clamp(offset);
+        let (left, width) = (area.left as f32, area.width as f32);
+        let (top, height) = (area.top as f32, area.height as f32);
+        let left = self.picture_left() + left * self.page_width;
+        let top = -self.offset_of(page) + EDGE + top * self.picture_height(page);
+        let x = shown(x, left, width * self.page_width, self.inner_width());
+        let y = shown(
+            y,
+            top,
+            height * self.picture_height(page),
+            self.inner_height(),
+        );
+        self.clamp((x, y))
+    }
+
     pub fn on_screen(&self, offset_y: f32) -> Range<usize> {
         let (_, offset_y) = self.clamp((0.0, offset_y));
         let top = -offset_y - self.padding;
@@ -216,6 +258,15 @@ impl Pages {
         let x = self.inner_width() / 2.0 - share * self.content_width();
         self.clamp((x, y))
     }
+}
+
+/// The offset at which a stretch of the content shows in a view this long.
+fn shown(offset: f32, start: f32, length: f32, view: f32) -> f32 {
+    let from = start + offset;
+    if from >= 0.0 && from + length <= view {
+        return offset;
+    }
+    view / 2.0 - (start + length / 2.0)
 }
 
 #[cfg(test)]
@@ -394,6 +445,46 @@ mod tests {
         let (before, after) = (portrait(12, 100.0), portrait(2, 100.0));
         let offset = (0.0, before.offset_of(9));
         assert_eq!(after.follow(&before, offset, Hold::Top), (0.0, 0.0));
+    }
+
+    #[test]
+    fn a_point_of_the_view_is_a_place_on_the_page() {
+        let pages = portrait(12, 100.0);
+        let spot = |page, point, offset| {
+            let Spot { x, y } = pages.spot_at(page, point, offset);
+            (x as f32, y as f32)
+        };
+        // The picture starts after the padding and the page's edge.
+        assert_eq!(spot(0, (11.0, 11.0), (0.0, 0.0)), (0.0, 0.0));
+        assert_eq!(spot(0, (111.0, 161.0), (0.0, 0.0)), (0.5, 0.5));
+        assert_eq!(spot(2, (111.0, 161.0), (0.0, -624.0)), (0.5, 0.5));
+        // Outside the page: its nearest place.
+        assert_eq!(spot(1, (-50.0, 20.0), (0.0, 0.0)), (0.0, 0.0));
+        assert_eq!(spot(0, (900.0, 900.0), (0.0, 0.0)), (1.0, 1.0));
+
+        let wide = portrait(1, 200.0);
+        let Spot { x, .. } = wide.spot_at(0, (111.0, 11.0), (-100.0, 0.0));
+        assert_eq!(x as f32, 0.5);
+    }
+
+    #[test]
+    fn a_match_comes_into_view_and_one_in_view_moves_nothing() {
+        let area = |left, top| Area {
+            left,
+            top,
+            width: 0.1,
+            height: 0.1,
+        };
+        let pages = portrait(12, 100.0);
+        assert_eq!(pages.reveal(0, area(0.5, 0.5), (0.0, -20.0)), (0.0, -20.0));
+        let (_, y) = pages.reveal(5, area(0.5, 0.5), (0.0, 0.0));
+        // The middle of the match is in the middle of the view.
+        assert_eq!(y, 200.0 - (5.0 * 312.0 + 1.0 + 0.55 * 300.0));
+        // Also sideways, when the page is wider than the view.
+        let wide = portrait(1, 400.0);
+        let (x, _) = wide.reveal(0, area(0.9, 0.0), (0.0, 0.0));
+        assert_eq!(wide.reveal(0, area(0.9, 0.0), (x, 0.0)), (x, 0.0));
+        assert!(x < -500.0, "{x}");
     }
 
     #[test]

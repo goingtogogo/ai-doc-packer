@@ -1,7 +1,7 @@
 # Preview column: images and PDFs inside the app
 
 Issue #111. Status: **draft, with the owner's answers worked in** (section 12).
-Tickets 1 to 4 (section 11) are built. Numbers marked "spike" were measured; budgets are targets.
+Tickets 1 to 5 (section 11) are built. Numbers marked "spike" were measured; budgets are targets.
 
 ## 1. What we build
 
@@ -193,7 +193,8 @@ Text, search, links, forms and thumbnails are for PDFs. Printing and rotating al
   selection on a page can take 30 ms, so it runs on the PDF thread. One page at a time.
 - **Search.** `⌘F` opens a search box in the preview: matches are marked, with a count, and
   `Enter` / `⇧Enter` go to the next or previous one. It works page by page in the background,
-  and drawing goes first, so a long PDF stays smooth while matches come in.
+  and drawing goes first, so a long PDF stays smooth while matches come in. It starts at the page
+  in view. Capital letters don't matter. Another file closes the box.
 - **Print.** `⌘P` opens the normal Mac print window for the whole file, with any form values
   typed so far.
 - **Links.** The pointer turns into a hand and shows the address. A link inside the PDF jumps to

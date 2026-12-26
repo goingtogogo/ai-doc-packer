@@ -18,6 +18,8 @@ use crate::preview::OnScreen;
 use crate::preview::test_pdf::{A4, blank_pdf};
 use crate::settings::{Settings, db_path, settings_path};
 
+mod text;
+
 /// Wide enough for all three columns, and too narrow for them.
 const WIDE: f32 = 1340.0;
 const SMALL: f32 = 900.0;
@@ -37,10 +39,21 @@ impl TestWindow {
 
     /// The same, with every page this size.
     fn with_pages(cx: &mut TestAppContext, width: f32, page: (u32, u32)) -> TestWindow {
+        TestWindow::with_first_file(cx, width, page, blank_pdf(12, page))
+    }
+
+    /// The same, with this as `a.pdf`.
+    fn with_first_file(
+        cx: &mut TestAppContext,
+        width: f32,
+        page: (u32, u32),
+        first: String,
+    ) -> TestWindow {
         let (docs, data) = (TempDir::new().unwrap(), TempDir::new().unwrap());
         let root = docs.path().canonicalize().unwrap();
         fs::create_dir(root.join("visa")).unwrap();
-        for (name, pages) in [("a.pdf", 12), ("b.pdf", 2), ("visa/c.pdf", 3)] {
+        fs::write(root.join("a.pdf"), first).unwrap();
+        for (name, pages) in [("b.pdf", 2), ("visa/c.pdf", 3)] {
             fs::write(root.join(name), blank_pdf(pages, page)).unwrap();
         }
         let app_dir = data.path().to_path_buf();

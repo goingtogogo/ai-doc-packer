@@ -15,7 +15,7 @@ use gpui_kit::{
 use super::pages::EDGE;
 use super::state::{Content, Details};
 use super::{Preview, PreviewEvent};
-use crate::keymap::{PREVIEW_BUTTONS_CONTEXT, PREVIEW_CONTEXT};
+use crate::keymap::{CopyText, PREVIEW_BUTTONS_CONTEXT, PREVIEW_CONTEXT, PREVIEW_SEARCH_CONTEXT};
 use crate::theme::{color, tokens};
 use crate::ui::hint;
 
@@ -50,6 +50,8 @@ impl Render for Preview {
         };
         let has_pages = matches!(content, Some(Content::Pages(_) | Content::Opening));
         let bar = has_pages.then(|| self.render_bar(cx));
+        let search = self.render_search_box(cx);
+        let typing = self.is_typing(window, cx);
         let view = cx.entity();
         let body = v_flex()
             .id("preview-body")
@@ -66,10 +68,16 @@ impl Render for Preview {
                     view.update(cx, |preview, cx| preview.measured(bounds.size, cx))
                 })
             })
+            .on_drag_move(cx.listener(Self::text_dragged))
             .child(inside);
         v_flex()
-            .key_context(PREVIEW_CONTEXT)
+            .key_context(if typing {
+                PREVIEW_SEARCH_CONTEXT
+            } else {
+                PREVIEW_CONTEXT
+            })
             .track_focus(&self.focus)
+            .on_action(cx.listener(|preview, _: &CopyText, _, cx| preview.copy_text(cx)))
             .size_full()
             .bg(color(&tokens().colors.background))
             .border_1()
@@ -77,6 +85,7 @@ impl Render for Preview {
             .rounded(cx.theme().radius_lg)
             .overflow_hidden()
             .child(strip(shown.map(|shown| &shown.details), self.expanded, cx))
+            .children(search)
             .child(body)
             .children(bar)
     }

@@ -1,7 +1,7 @@
 //! The scrolling pages, and the thumbnails to their left.
 
 use gpui_kit::component::scroll::{ScrollableElement as _, ScrollbarAxis};
-use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex, v_virtual_list};
+use gpui_kit::component::{ActiveTheme as _, ElementExt as _, h_flex, v_flex, v_virtual_list};
 use gpui_kit::{
     AnyElement, Context, Div, InteractiveElement as _, IntoElement as _, ObjectFit,
     ParentElement as _, RenderImage, StatefulInteractiveElement as _, Styled as _,
@@ -23,11 +23,13 @@ pub fn thumbs_pane_width() -> f32 {
 impl Preview {
     pub(super) fn render_pages(&self, pages: &Pages, cx: &mut Context<Self>) -> Div {
         let padding = px(tokens().layout.preview_padding);
+        let origin = self.pages_origin.clone();
         div()
             .relative()
             .flex_1()
             .min_w_0()
             .h_full()
+            .on_prepaint(move |bounds, _, _| origin.set(bounds.origin))
             .child(
                 v_virtual_list(
                     cx.entity(),
@@ -66,6 +68,7 @@ impl Preview {
             .border_color(cx.theme().border)
             .overflow_hidden()
             .children(inside);
+        let sheet = self.with_text(sheet, page, cx);
         Some(
             h_flex()
                 .flex_shrink_0()

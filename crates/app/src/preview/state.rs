@@ -8,11 +8,12 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use async_channel::Receiver;
-use doc_packer_core::preview::{PageSize, PreviewError};
+use doc_packer_core::preview::{Area, PageSize, PreviewError};
 use gpui_kit::{RenderImage, SharedString};
 
 use super::cache::{Cache, FileVersion, PictureKey};
 use super::drawer::{Done, Drawer, Job};
+use super::texts::Texts;
 use crate::file_kind::FileKind;
 use crate::rows::{Confidence, Row};
 
@@ -103,6 +104,8 @@ pub struct Change {
 
 pub struct State {
     shown: Option<Shown>,
+    /// Always about the shown file.
+    texts: Texts,
     look: Look,
     /// The files above and below the shown one.
     beside: Vec<PathBuf>,
@@ -123,6 +126,7 @@ impl State {
         let (done, results) = async_channel::unbounded();
         let state = State {
             shown: None,
+            texts: Texts::default(),
             look: Look::default(),
             beside: Vec::new(),
             ahead: Vec::new(),
@@ -157,6 +161,22 @@ impl State {
         &self.look
     }
 
+    pub fn texts(&self) -> &Texts {
+        &self.texts
+    }
+
+    /// Changes what is selected or searched, and asks for what that needs.
+    pub fn change_texts<T>(&mut self, change: impl FnOnce(&mut Texts) -> T) -> T {
+        let changed = change(&mut self.texts);
+        self.ask();
+        changed
+    }
+
+    /// Where the view should go to show a new match.
+    pub fn match_to_show(&mut self) -> Option<(usize, Area)> {
+        self.texts.go_to()
+    }
+
     pub fn beside(&self) -> &[PathBuf] {
         &self.beside
     }
@@ -172,6 +192,7 @@ impl State {
         self.beside = beside;
         let Some(details) = details else {
             let had_file = self.shown.take().is_some();
+            self.texts = Texts::default();
             if had_file {
                 self.ahead.clear();
                 self.ask();
@@ -192,6 +213,7 @@ impl State {
             };
         }
         let file = FileVersion::look_up(&details.path);
+        self.texts = Texts::default();
         self.look = Look {
             width_px,
             ..Look::default()
@@ -213,6 +235,7 @@ impl State {
             return false;
         }
         let details = shown.details.clone();
+        self.texts.file_changed();
         self.start(details, file);
         true
     }
@@ -304,7 +327,12 @@ impl State {
             let on_screen = look.on_screen.clone().filter(can_draw).map(page);
             let thumbs = look.thumbs.clone().filter(can_draw).map(thumb);
             let beside = beside.filter(can_draw).map(page);
-            jobs.extend(on_screen.chain(thumbs).chain(beside).map(Job::Draw));
+            jobs.extend(on_screen.map(Job::Draw));
+            if is_pdf(&file.path) {
+                jobs.extend(self.texts.selection_job(file));
+                jobs.extend(self.texts.link_jobs(file, look.on_screen.clone()));
+            }
+            jobs.extend(thumbs.chain(beside).map(Job::Draw));
         }
         for (file, width_px) in &self.ahead {
             if self.cache.sizes(file).is_none() {
@@ -316,6 +344,12 @@ impl State {
                 turns: 0,
                 file: file.clone(),
             }));
+        }
+        // Searching a long file takes a while, so all drawing goes first.
+        if let Some(shown) = &self.shown
+            && let (Some(file), Content::Pages(sizes)) = (&shown.file, &shown.content)
+        {
+            jobs.extend(self.texts.search_jobs(file, sizes.len()));
         }
         // What doesn't fit in memory with the more important ones is not drawn.
         let mut room = CACHE_BYTES;
@@ -332,12 +366,12 @@ impl State {
             .iter()
             .filter_map(|job| match job {
                 Job::Draw(key) => Some(key.clone()),
-                Job::Open(_) => None,
+                _ => None,
             })
             .collect();
         jobs.retain(|job| match job {
-            Job::Open(_) => true,
             Job::Draw(key) => !self.cache.contains(key),
+            _ => true,
         });
         let (pdfs, photos) = jobs.into_iter().partition(|job| is_pdf(&job.file().path));
         self.pdfs.only(pdfs);
@@ -366,11 +400,30 @@ impl State {
                 match &mut self.shown {
                     Some(shown) if on_screen && matches!(shown.content, Content::Opening) => {
                         shown.content = content;
+                        // The pages to search are known now.
+                        if self.texts.is_searching() {
+                            self.ask();
+                        }
                         true
                     }
                     _ => false,
                 }
             }
+            Done::Selected {
+                file,
+                page,
+                reach,
+                text,
+            } => self.is_shown(&file) && self.texts.take_selection(page, reach, text),
+            Done::Links { file, page, links } => {
+                self.is_shown(&file) && self.texts.take_links(page, links)
+            }
+            Done::Found {
+                file,
+                page,
+                words,
+                matches,
+            } => self.is_shown(&file) && self.texts.take_matches(page, &words, matches),
             Done::Changed(file) => {
                 self.ahead.retain(|(ahead, _)| *ahead != file);
                 self.is_shown(&file) && self.look_again()
@@ -470,6 +523,7 @@ impl State {
 
     pub fn clear(&mut self) {
         self.shown = None;
+        self.texts = Texts::default();
         self.beside.clear();
         self.ahead.clear();
         self.broken.clear();
@@ -485,10 +539,22 @@ pub fn is_pdf(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::preview::drawer::next_result;
-    use crate::preview::test_pdf::blank_pdf;
+    use crate::preview::drawer;
+    use crate::preview::test_pdf::{blank_pdf, text_pdf};
+    use crate::preview::texts::Count;
+    use doc_packer_core::preview::Spot;
 
     const WIDTH: u32 = 300;
+
+    /// The links of a page come after its picture, and most tests are not about them.
+    fn next_result(results: &Receiver<Done>) -> Done {
+        loop {
+            match drawer::next_result(results) {
+                Done::Links { .. } => {}
+                done => return done,
+            }
+        }
+    }
 
     fn fixture(name: &str) -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -541,7 +607,9 @@ mod tests {
             loop {
                 let done = next_result(results);
                 let is_page = matches!(done, Done::Drawn { .. });
-                all_shown &= state.drawn(done);
+                // An edit can be noticed twice: by the picture and by the page's links.
+                let changed = matches!(done, Done::Changed(_));
+                all_shown &= state.drawn(done) || changed;
                 if is_page {
                     break;
                 }
@@ -909,6 +977,129 @@ mod tests {
         });
         assert!(is_ready(&mut state));
         assert!(state.sizes().is_some());
+    }
+
+    /// Takes results until one is about text.
+    fn next_text(results: &Receiver<Done>) -> Done {
+        loop {
+            let done = drawer::next_result(results);
+            if matches!(done, Done::Selected { .. } | Done::Found { .. }) {
+                return done;
+            }
+        }
+    }
+
+    fn select_all(state: &mut State) {
+        let corner = |at| Spot { x: at, y: at };
+        state.change_texts(|texts| {
+            texts.press(0, corner(0.0));
+            texts.drag_to(corner(1.0));
+        });
+    }
+
+    fn search(state: &mut State, words: &str) {
+        state.change_texts(|texts| {
+            texts.open_search();
+            texts.search_for(words, 0);
+        });
+    }
+
+    #[test]
+    fn text_that_comes_after_the_user_moved_on_is_dropped() {
+        let (mut state, results) = State::new();
+        select(&mut state, "passport.pdf");
+        draw(&mut state, &results, 1);
+        select_all(&mut state);
+        let selected = next_text(&results);
+        search(&mut state, "jordan");
+        let found = next_text(&results);
+
+        select(&mut state, "brp.pdf");
+        // The same place is pressed and the same words are typed there.
+        select_all(&mut state);
+        search(&mut state, "jordan");
+        for late in [selected, found] {
+            assert!(!state.drawn(late));
+        }
+        assert_eq!(state.texts().selected_text(), None);
+        assert!(state.texts().marks(0).matches.is_empty());
+
+        while state.texts().selected_text().is_none() || state.texts().marks(0).matches.is_empty() {
+            state.drawn(drawer::next_result(&results));
+        }
+        assert!(state.texts().selected_text().unwrap().contains("PERMIT"));
+    }
+
+    #[test]
+    fn text_read_before_an_edit_is_dropped() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("a.pdf");
+        std::fs::write(&path, text_pdf(&["tax", "no", "tax"])).unwrap();
+        let (mut state, results) = State::new();
+        show(&mut state, path.clone());
+        draw(&mut state, &results, 1);
+        select_all(&mut state);
+        let selected = next_text(&results);
+        search(&mut state, "tax");
+        let found = next_text(&results);
+
+        std::fs::write(&path, text_pdf(&["free", "free", "free", "tax"])).unwrap();
+        assert!(state.look_again());
+        assert!(!state.drawn(selected) && !state.drawn(found));
+        // The words are looked for in the new version, once it is open.
+        let done = std::iter::from_fn(|| {
+            let done = drawer::next_result(&results);
+            state.drawn(done);
+            let count = state.texts().count(state.sizes().map(|sizes| sizes.len()));
+            Some(count.unwrap())
+        });
+        let mut done = done.skip_while(|count| *count == Count::Searching);
+        assert_eq!(done.next(), Some(Count::Matches(1, 1)));
+        assert_eq!(state.texts().selected_text(), None);
+    }
+
+    #[test]
+    fn pages_are_drawn_before_a_file_is_searched() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("a.pdf");
+        std::fs::write(&path, text_pdf(&["tax"; 40])).unwrap();
+        let (mut state, results) = State::new();
+        show(&mut state, path);
+        draw(&mut state, &results, 1);
+        search(&mut state, "tax");
+        // The user scrolls while the search is on.
+        state.look_at(Look {
+            on_screen: 5..7,
+            around: 4..8,
+            ..state.look().clone()
+        });
+        let mut searched = 0;
+        let mut drawn = 0;
+        while drawn < 4 {
+            match drawer::next_result(&results) {
+                Done::Found { .. } => searched += 1,
+                Done::Drawn { .. } => drawn += 1,
+                _ => {}
+            }
+        }
+        // At most the page being searched when the user scrolled.
+        assert!(searched < 40, "{searched}");
+        assert!(matches!(next_text(&results), Done::Found { .. }));
+    }
+
+    #[test]
+    fn links_come_for_the_pages_on_screen() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("a.pdf");
+        std::fs::write(&path, text_pdf(&["one", "two", "three"])).unwrap();
+        let (mut state, results) = State::new();
+        show(&mut state, path);
+        while state.texts().links(0).is_empty() {
+            state.drawn(drawer::next_result(&results));
+        }
+        assert_eq!(state.texts().links(0).len(), 3);
+        select(&mut state, "passport.pdf");
+        assert!(state.texts().links(0).is_empty());
     }
 
     #[test]

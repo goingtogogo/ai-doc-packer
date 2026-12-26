@@ -5,23 +5,57 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use async_channel::{Receiver, Sender};
-use doc_packer_core::preview::{PageSize, Pixels, PreviewError, PreviewFile};
-use gpui_kit::RenderImage;
+use doc_packer_core::preview::{
+    Area, Link, PageSize, PageText, Pixels, PreviewError, PreviewFile, Spot,
+};
+use gpui_kit::{RenderImage, SharedString};
 use image::{Frame, RgbaImage};
 
 use super::cache::{FileVersion, PictureKey};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// How much text to select.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Reach {
+    Word(Spot),
+    Between(Spot, Spot),
+}
+
+impl Reach {
+    pub fn start(self) -> Spot {
+        match self {
+            Reach::Word(spot) | Reach::Between(spot, _) => spot,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub enum Job {
     /// Read the size of every page.
     Open(Arc<FileVersion>),
     Draw(PictureKey),
+    Select {
+        file: Arc<FileVersion>,
+        page: usize,
+        reach: Reach,
+    },
+    Links {
+        file: Arc<FileVersion>,
+        page: usize,
+    },
+    Find {
+        file: Arc<FileVersion>,
+        page: usize,
+        words: SharedString,
+    },
 }
 
 impl Job {
     pub fn file(&self) -> &Arc<FileVersion> {
         match self {
-            Job::Open(file) => file,
+            Job::Open(file)
+            | Job::Select { file, .. }
+            | Job::Links { file, .. }
+            | Job::Find { file, .. } => file,
             Job::Draw(key) => &key.file,
         }
     }
@@ -35,6 +69,23 @@ pub enum Done {
     Drawn {
         key: PictureKey,
         result: Result<Arc<RenderImage>, PreviewError>,
+    },
+    Selected {
+        file: Arc<FileVersion>,
+        page: usize,
+        reach: Reach,
+        text: Option<PageText>,
+    },
+    Links {
+        file: Arc<FileVersion>,
+        page: usize,
+        links: Vec<Link>,
+    },
+    Found {
+        file: Arc<FileVersion>,
+        page: usize,
+        words: SharedString,
+        matches: Vec<Vec<Area>>,
     },
     /// The file on disk is not the version asked for any more, so there is no result.
     Changed(Arc<FileVersion>),
@@ -67,10 +118,10 @@ fn run(
     done: &Sender<Done>,
     mut work: impl FnMut(&Job, &mut Option<OpenFile>) -> Done,
 ) {
+    let mut open = None;
     while let Ok(jobs) = incoming.recv_blocking() {
         let mut waiting = VecDeque::from(newest(incoming).unwrap_or(jobs));
-        // Closed when the work runs out: the user may edit or delete the file.
-        let mut open = None;
+        let mut selecting = false;
         while let Some(job) = waiting.pop_front() {
             let result = work(&job, &mut open);
             if let Some(jobs) = newest(incoming) {
@@ -81,6 +132,12 @@ fn run(
             if done.try_send(result).is_err() {
                 return;
             }
+            selecting = matches!(job, Job::Select { .. });
+        }
+        // Closed when the work runs out: the user may edit or delete the file. Not between the
+        // steps of a drag, as opening it for each would be slow; a new list comes at its rest.
+        if !selecting {
+            open = None;
         }
     }
 }
@@ -110,6 +167,27 @@ fn work(job: &Job, open: &mut Option<OpenFile>) -> Done {
             result: opened
                 .and_then(|opened| opened.draw(key.page, key.width_px, key.turns))
                 .and_then(|pixels| into_image(pixels).ok_or(PreviewError::CantShow)),
+        },
+        // A file that can't be read has no text; the page itself says what is wrong.
+        Job::Select { file, page, reach } => Done::Selected {
+            file: file.clone(),
+            page: *page,
+            reach: *reach,
+            text: opened.ok().and_then(|opened| match *reach {
+                Reach::Word(spot) => opened.word_at(*page, spot),
+                Reach::Between(from, to) => opened.text_between(*page, from, to),
+            }),
+        },
+        Job::Links { file, page } => Done::Links {
+            file: file.clone(),
+            page: *page,
+            links: opened.map_or_else(|_| Vec::new(), |opened| opened.links(*page)),
+        },
+        Job::Find { file, page, words } => Done::Found {
+            file: file.clone(),
+            page: *page,
+            words: words.clone(),
+            matches: opened.map_or_else(|_| Vec::new(), |opened| opened.find(*page, words)),
         },
     };
     // Looked up last, so an edit at any moment before this is noticed.
@@ -161,7 +239,7 @@ mod tests {
         match done {
             Done::Drawn { key, .. } => Job::Draw(key),
             Done::Opened { file, .. } => Job::Open(file),
-            Done::Changed(_) => panic!("nobody touched the file"),
+            _ => panic!("nobody asked for text or touched the file"),
         }
     }
 
@@ -202,6 +280,34 @@ mod tests {
         assert_eq!(drawn(next_result(&results)), a);
         assert_eq!(drawn(next_result(&results)), c);
         assert!(results.try_recv().is_err());
+    }
+
+    #[test]
+    fn the_file_stays_open_only_between_the_steps_of_a_drag() {
+        let (requests, incoming) = async_channel::unbounded();
+        let (done, results) = async_channel::unbounded();
+        let dir = TempDir::new().unwrap();
+        let page = job(&dir, "a.pdf");
+        let spot = Spot { x: 0.0, y: 0.0 };
+        let step = Job::Select {
+            file: page.file().clone(),
+            page: 0,
+            reach: Reach::Between(spot, spot),
+        };
+        let (was_open, seen) = async_channel::unbounded();
+        std::thread::spawn(move || {
+            run(&incoming, &done, |job, open| {
+                was_open.try_send(open.is_some()).unwrap();
+                work(job, open)
+            })
+        });
+        let open = [step.clone(), step, page.clone(), page].map(|job| {
+            requests.try_send(vec![job]).unwrap();
+            // The thread has nothing left to do before the next list comes.
+            next_result(&results);
+            seen.try_recv().unwrap()
+        });
+        assert_eq!(open, [false, true, true, false]);
     }
 
     #[test]
