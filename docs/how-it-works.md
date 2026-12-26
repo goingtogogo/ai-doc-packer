@@ -157,7 +157,7 @@ flowchart TD
 - Adding a folder starts indexing and labelling in the background (see above).
 - Click a file's type tag to pick another type. Labelling never replaces a type you picked.
 - Space or a double-click shows the selected file (a PDF's first page, or an image) in a column
-  next to the list. `↑/↓` moves to the next file. It is read only: pictures are drawn on your
+  next to the list. `↑/↓` moves to the next file, ⤢ makes it fill the window. It is read only: pictures are drawn on your
   Mac, kept in memory and never sent. ⌘Y opens the file in macOS Quick Look instead.
 - Right-click a file for: Add to Chat, Open in Quick Look, Reveal in Finder, Copy, Cut, Paste, Copy
   Path and Rename.

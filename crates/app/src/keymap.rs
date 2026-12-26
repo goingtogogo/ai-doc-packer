@@ -1,6 +1,8 @@
 //! Every action the app has, and the keys bound to them (spec §6).
 
-use gpui_kit::{App, KeyBinding, Menu, MenuItem};
+use gpui_kit::{App, KeyBinding, Menu, MenuItem, NoAction};
+use objc2::MainThreadMarker;
+use objc2_app_kit::{NSApplication, NSEventType};
 
 /// Key context of the file list: ↑/↓ and `/` only fire while the list has focus, so
 /// typing `/` in a text box still types it.
@@ -9,12 +11,15 @@ pub const LIST_CONTEXT: &str = "FileList";
 /// arrows go to the text box, not to the list.
 pub const RENAMING_CONTEXT: &str = "FileListRenaming";
 
-/// Key context of the preview's pages, after a click on them. The list's own moving keys work
+/// Key context of the preview, after a click on it. The list's own moving keys work
 /// here too, so the user can go on to the next file.
 pub const PREVIEW_CONTEXT: &str = "Preview";
 
 /// gpui-kit's own key context around the whole window, so it is there whatever has focus.
 const WINDOW_CONTEXT: &str = "Root";
+
+/// Around the preview's buttons, so Space presses the one with the keyboard.
+pub const PREVIEW_BUTTONS_CONTEXT: &str = "PreviewButtons";
 
 gpui_kit::actions!(
     preview,
@@ -84,6 +89,7 @@ fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("left", CloseFolder, Some(LIST_CONTEXT)),
         KeyBinding::new("/", FocusFilter, Some(LIST_CONTEXT)),
         KeyBinding::new("space", TogglePreview, Some(LIST_CONTEXT)),
+        KeyBinding::new("space", NoAction, Some(PREVIEW_BUTTONS_CONTEXT)),
         // Finder's key for it.
         KeyBinding::new("cmd-y", OpenInQuickLook, Some(LIST_CONTEXT)),
         // Wins over the Esc below while the list has focus; with no preview open it
@@ -128,14 +134,19 @@ fn bindings() -> Vec<KeyBinding> {
         // own undo and turns ⌘↩ into an event the view turns back into `ApplyPlan`.
         KeyBinding::new("cmd-enter", ApplyPlan, None),
         KeyBinding::new("cmd-z", UndoApply, None),
-        // A text box passes Esc on when it has nothing to cancel, so this works
-        // while typing in Settings too. With Settings shut it does nothing.
-        // Last in line: with no context it would win over every other Esc.
+        // With no context, GPUI would run this before the preview's and the rename's Esc.
         KeyBinding::new("escape", CloseSettings, Some(WINDOW_CONTEXT)),
         // The standard Mac keys; they also show next to their menu items.
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("ctrl-cmd-f", ToggleFullScreen, None),
     ]
+}
+
+/// The key being handled is held down. GPUI doesn't tell an action, so this asks macOS.
+pub fn is_key_repeat() -> bool {
+    let event = MainThreadMarker::new()
+        .and_then(|main| NSApplication::sharedApplication(main).currentEvent());
+    event.is_some_and(|event| event.r#type() == NSEventType::KeyDown && event.isARepeat())
 }
 
 /// The menu bar. A Mac app needs one: Quit and leaving full screen live there, and

@@ -110,9 +110,10 @@ pub struct Library {
 impl EventEmitter<LibraryEvent> for Library {}
 
 impl Library {
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    /// `app_dir` holds the settings and the index.
+    pub fn new(app_dir: anyhow::Result<PathBuf>, cx: &mut Context<Self>) -> Self {
         let mut status = String::new();
-        let paths = match settings::app_dir() {
+        let paths = match app_dir {
             Ok(dir) => Some(Paths {
                 settings: settings::settings_path(&dir),
                 db: settings::db_path(&dir),

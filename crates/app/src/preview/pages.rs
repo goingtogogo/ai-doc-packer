@@ -14,9 +14,10 @@ const MIN_ZOOM: f32 = 50.0;
 const MAX_ZOOM: f32 = 400.0;
 const ZOOM_STEP: f32 = 25.0;
 
-/// The page's width at 100%: as wide as the scrolling area allows.
-pub fn page_fit(view_width: f32, padding: f32) -> f32 {
-    (view_width - 2.0 * (padding + EDGE)).max(1.0)
+/// The page's width at 100%: as wide as the scrolling area allows, up to `widest`.
+pub fn page_fit(view_width: f32, padding: f32, widest: Option<f32>) -> f32 {
+    let width = (view_width - 2.0 * (padding + EDGE)).max(1.0);
+    widest.map_or(width, |widest| width.min(widest))
 }
 
 /// The next step up: 110% goes to 125%.
@@ -235,7 +236,7 @@ mod tests {
             width: 100.0,
             height: 150.0,
         };
-        let width = page_fit(view_width, PADDING) * percent / 100.0;
+        let width = page_fit(view_width, PADDING, None) * percent / 100.0;
         let view = size(view_width, 420.0);
         Pages::new(&vec![page; count], 0, width, view, PADDING)
     }
@@ -246,6 +247,13 @@ mod tests {
         assert_eq!(pages.page_width, 200.0);
         assert_eq!(pages.rows[0], size(px(202.0), px(302.0)));
         assert_eq!(pages.clamp((-50.0, 50.0)), (0.0, 0.0));
+    }
+
+    #[test]
+    fn an_expanded_page_stops_growing() {
+        assert_eq!(page_fit(1172.0 + 26.0, 12.0, None), 1172.0);
+        assert_eq!(page_fit(1172.0 + 26.0, 12.0, Some(900.0)), 900.0);
+        assert_eq!(page_fit(672.0 + 26.0, 12.0, Some(900.0)), 672.0);
     }
 
     #[test]

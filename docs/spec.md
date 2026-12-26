@@ -141,12 +141,15 @@ Principles: minimal chrome, keyboard-first, instant. No branding work in MVP bey
 - **Preview column** ([`specs/preview.md`](specs/preview.md)): closed at start. `Space` opens or
   closes it, double-click opens it on that file, `Esc` or × closes it. It shows the selected
   PDF's pages or the image, with the file's name and type, the page count, zoom, rotation and
-  page thumbnails; the rest of its spec is still to build. Pictures are drawn in the background and kept in memory only.
+  page thumbnails; the rest of its spec is still to build. Its left edge can be dragged, and ⤢
+  lets the document fill the window (`Esc` goes back). The window widens while it is open; in a
+  small one it takes the list's place. Pictures are drawn in the background and kept in memory only.
 - **Chat panel:** one conversation per app session (nothing kept after quit); streaming
   markdown; each tool call shown as a step; Plan card with per-item status and Apply / Undo;
   answers link to files.
-- **Status bar:** quiet by default. Live: the session cost once a model call is made, with a
-  dot when a fallback answered; model in use, fallback and last request latency on hover.
+- **Status bar:** quiet by default. Live: the session cost once a model call is made (it
+  includes our estimates for stopped calls), with a dot when a fallback answered; model in
+  use, fallback and last request latency on hover.
   Mock or replay: a grey "Offline", with the mode on hover, as nothing is sent or spent.
   Progress (with Cancel) while indexing or classifying, and messages worth reading (an
   empty folder, an error).

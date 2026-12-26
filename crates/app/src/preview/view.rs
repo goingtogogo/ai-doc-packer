@@ -8,15 +8,14 @@ use gpui_kit::component::{
     ActiveTheme as _, ElementExt as _, IconName, Sizable as _, h_flex, v_flex,
 };
 use gpui_kit::{
-    App, ClickEvent, Context, Div, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, PinchEvent, Render, StatefulInteractiveElement as _, Styled as _, Window,
-    div, px,
+    App, Context, Div, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
+    PinchEvent, Render, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 
 use super::pages::EDGE;
 use super::state::{Content, Details};
 use super::{Preview, PreviewEvent};
-use crate::keymap::PREVIEW_CONTEXT;
+use crate::keymap::{PREVIEW_BUTTONS_CONTEXT, PREVIEW_CONTEXT};
 use crate::theme::{color, tokens};
 use crate::ui::hint;
 
@@ -58,8 +57,6 @@ impl Render for Preview {
             .flex_1()
             .min_h_0()
             .overflow_hidden()
-            .key_context(PREVIEW_CONTEXT)
-            .track_focus(&self.focus)
             .on_pinch(
                 cx.listener(|preview, event: &PinchEvent, _, cx| preview.pinched(event.delta, cx)),
             )
@@ -71,13 +68,15 @@ impl Render for Preview {
             })
             .child(inside);
         v_flex()
+            .key_context(PREVIEW_CONTEXT)
+            .track_focus(&self.focus)
             .size_full()
             .bg(color(&tokens().colors.background))
             .border_1()
             .border_color(cx.theme().border)
             .rounded(cx.theme().radius_lg)
             .overflow_hidden()
-            .child(strip(shown.map(|shown| &shown.details), cx))
+            .child(strip(shown.map(|shown| &shown.details), self.expanded, cx))
             .child(body)
             .children(bar)
     }
@@ -101,17 +100,22 @@ impl Preview {
     }
 }
 
-/// The file's name and the close button, with its type under them.
-fn strip(details: Option<&Details>, cx: &mut Context<Preview>) -> Div {
+/// The file's name and the expand and close buttons, with its type under them.
+fn strip(details: Option<&Details>, expanded: bool, cx: &mut Context<Preview>) -> Div {
+    let expand = Button::new("expand-preview")
+        .ghost()
+        .small()
+        .icon(if expanded {
+            IconName::Minimize
+        } else {
+            IconName::Maximize
+        })
+        .on_click(cx.listener(|_, _, _, cx| cx.emit(PreviewEvent::ToggleExpanded)));
     let close = Button::new("close-preview")
         .ghost()
         .small()
         .icon(IconName::Close)
-        .on_click(cx.listener(|_, event: &ClickEvent, _, cx| {
-            cx.emit(PreviewEvent::Close {
-                by_keyboard: event.is_keyboard(),
-            })
-        }));
+        .on_click(cx.listener(|_, _, _, cx| cx.emit(PreviewEvent::Close)));
     let name = details.map(|details| {
         let full = details.name.clone();
         div()
@@ -129,6 +133,7 @@ fn strip(details: Option<&Details>, cx: &mut Context<Preview>) -> Div {
             .children(details.unsure.then_some(dot))
     });
     v_flex()
+        .key_context(PREVIEW_BUTTONS_CONTEXT)
         .flex_shrink_0()
         .px(px(tokens().layout.preview_padding))
         .py_2()
@@ -138,7 +143,7 @@ fn strip(details: Option<&Details>, cx: &mut Context<Preview>) -> Div {
             h_flex()
                 .gap_2()
                 .child(div().flex_1().min_w_0().children(name))
-                .child(close),
+                .child(h_flex().flex_shrink_0().child(expand).child(close)),
         )
         .children(doc_type)
 }
@@ -166,13 +171,15 @@ fn failed(err: PreviewError, cx: &mut Context<Preview>) -> Div {
         PreviewError::Locked => LOCKED,
         PreviewError::CantShow => CANT_SHOW,
     };
-    message(text, cx).child(
-        Button::new("open-in-quick-look")
-            .label("Open in Quick Look")
-            .on_click(cx.listener(|preview, _, _, cx| {
-                if let Some(path) = preview.state.path() {
-                    cx.emit(PreviewEvent::OpenInQuickLook(path.to_path_buf()));
-                }
-            })),
-    )
+    message(text, cx)
+        .key_context(PREVIEW_BUTTONS_CONTEXT)
+        .child(
+            Button::new("open-in-quick-look")
+                .label("Open in Quick Look")
+                .on_click(cx.listener(|preview, _, _, cx| {
+                    if let Some(path) = preview.state.path() {
+                        cx.emit(PreviewEvent::OpenInQuickLook(path.to_path_buf()));
+                    }
+                })),
+        )
 }

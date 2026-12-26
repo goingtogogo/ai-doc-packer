@@ -24,7 +24,6 @@ mod meter;
 mod pipeline;
 mod plan_card;
 mod preview;
-mod quick_look;
 mod rows;
 mod selection;
 mod settings;
@@ -41,6 +40,7 @@ use std::time::Instant;
 use gpui_kit::component::TitleBar;
 use gpui_kit::{App, AppContext as _, TaskExt as _};
 
+use library::Library;
 use workspace::Workspace;
 
 /// The name the menu bar and Settings show. The data folder is `doc_packer_core::app_dir::APP_DIR_NAME`.
@@ -65,7 +65,8 @@ fn main() {
 
             // The app draws its own title bar, so search and packs share a row with the traffic lights.
             gpui_kit::open_window(window_options(cx), cx, move |window, cx| {
-                cx.new(|cx| Workspace::new(started, window, cx))
+                let library = cx.new(|cx| Library::new(settings::app_dir(), cx));
+                cx.new(|cx| Workspace::new(started, library, window, cx))
             })
             .detach_and_log_err(cx);
         });

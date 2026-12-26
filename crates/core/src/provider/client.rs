@@ -2,7 +2,9 @@
 //! runtime, so a stopped reply closes its connection; content is never recorded in spans.
 
 use std::fmt;
+use std::future::Future;
 use std::ops::ControlFlow;
+use std::pin::pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -47,8 +49,9 @@ pub type StopCheck = Arc<dyn Fn() -> bool + Send + Sync>;
 /// How often a call waiting for its reply asks the `StopCheck`.
 const STOP_POLL: Duration = Duration::from_millis(100);
 
-/// Told about every reply that arrived, for the app's status bar.
-pub type AfterReply = Arc<dyn Fn(&ChatRequest, &ChatResponse) + Send + Sync>;
+/// Told the usage and latency (ms) of every reply. Also told of every sent call the user
+/// stopped, with estimated usage and no latency. For the app's status bar.
+pub type AfterCall = Arc<dyn Fn(&ChatRequest, Usage, Option<u64>) + Send + Sync>;
 
 /// Told the HTTP status and the server's own error text when a call fails. Only for the
 /// owner's live probe: that text may quote the request, so it must never reach logs or traces.
@@ -66,7 +69,7 @@ pub struct Provider {
     transport: Transport,
     before_send: Option<BeforeSend>,
     stop_check: Option<StopCheck>,
-    after_reply: Option<AfterReply>,
+    after_call: Option<AfterCall>,
     error_probe: Option<ErrorProbe>,
 }
 
@@ -93,7 +96,7 @@ impl Provider {
             transport: Transport::Live,
             before_send: None,
             stop_check: None,
-            after_reply: None,
+            after_call: None,
             error_probe: None,
         }
     }
@@ -124,7 +127,7 @@ impl Provider {
             transport,
             before_send: None,
             stop_check: None,
-            after_reply: None,
+            after_call: None,
             error_probe: None,
         }
     }
@@ -154,15 +157,28 @@ impl Provider {
 
     /// Asked before each call; `false` means the call must not be sent.
     pub(crate) fn may_send(&self) -> bool {
-        self.before_send
+        let allowed = self
+            .before_send
             .as_ref()
-            .is_none_or(|before_send| before_send())
+            .is_none_or(|before_send| before_send());
+        // Stop is asked second: it may be pressed while `before_send` waits for the user.
+        allowed && !self.is_stopped()
     }
 
-    /// Tells the `with_after_reply` hook about a reply that arrived.
-    pub(crate) fn tell_after_reply(&self, request: &ChatRequest, response: &ChatResponse) {
-        if let Some(after_reply) = &self.after_reply {
-            after_reply(request, response);
+    /// Tells the `with_after_call` hook how a sent call ended. A failed call has no usage,
+    /// so it is not told.
+    pub(crate) fn tell_after_call(
+        &self,
+        request: &ChatRequest,
+        outcome: &Result<ChatResponse, ProviderError>,
+    ) {
+        let Some(after_call) = &self.after_call else {
+            return;
+        };
+        match outcome {
+            Ok(reply) => after_call(request, reply.usage, Some(reply.latency_ms)),
+            Err(ProviderError::Cancelled { usage, .. }) => after_call(request, *usage, None),
+            Err(_) => {}
         }
     }
 
@@ -176,19 +192,43 @@ impl Provider {
         self
     }
 
-    /// The same provider, ending `chat` calls as cancelled once `check` says Stop was pressed.
+    /// The same provider, ending its calls as cancelled once `check` says Stop was pressed.
     pub fn with_stop_check(mut self, check: StopCheck) -> Provider {
         self.stop_check = Some(check);
         self
     }
 
-    fn is_stopped(&self) -> bool {
+    pub(crate) fn is_stopped(&self) -> bool {
         self.stop_check.as_ref().is_some_and(|check| check())
     }
 
-    /// The same provider, telling `hook` about each reply.
-    pub fn with_after_reply(mut self, hook: AfterReply) -> Provider {
-        self.after_reply = Some(hook);
+    /// `work`'s result, or `None` as soon as Stop is pressed. Waits in short steps, so Stop
+    /// is noticed while the server sends nothing.
+    pub(crate) async fn unless_stopped<F: Future>(&self, work: F) -> Option<F::Output> {
+        let mut work = pin!(work);
+        while !self.is_stopped() {
+            if let Ok(done) = tokio::time::timeout(STOP_POLL, &mut work).await {
+                return Some(done);
+            }
+        }
+        None
+    }
+
+    /// Sleeps for `pause`, or until Stop is pressed.
+    pub(crate) fn sleep_unless_stopped(&self, pause: Duration) {
+        let started = Instant::now();
+        while !self.is_stopped() {
+            let left = pause.saturating_sub(started.elapsed());
+            if left.is_zero() {
+                return;
+            }
+            std::thread::sleep(left.min(STOP_POLL));
+        }
+    }
+
+    /// The same provider, telling `hook` about each reply and each stopped call.
+    pub fn with_after_call(mut self, hook: AfterCall) -> Provider {
+        self.after_call = Some(hook);
         self
     }
 
@@ -210,8 +250,7 @@ impl Provider {
         request: &ChatRequest,
         on_token: &mut dyn FnMut(&str) -> ControlFlow<()>,
     ) -> Result<ChatResponse, ProviderError> {
-        // Stop is asked second: it may be pressed while `may_send` waits for the user.
-        if !self.may_send() || self.is_stopped() {
+        if !self.may_send() {
             return Err(ProviderError::Cancelled {
                 usage: Usage::default(),
                 latency_ms: 0,
@@ -229,14 +268,14 @@ impl Provider {
             mock.log_request(request);
         }
         let rig_request = rig_request(request)?;
-        let mut response = self.send(request, rig_request, on_token)?;
-        for call in &mut response.tool_calls {
-            call.arguments = normalise_tool_arguments(&call.arguments);
+        let mut outcome = self.send(request, rig_request, on_token);
+        if let Ok(response) = &mut outcome {
+            for call in &mut response.tool_calls {
+                call.arguments = normalise_tool_arguments(&call.arguments);
+            }
         }
-        if let Some(after_reply) = &self.after_reply {
-            after_reply(request, &response);
-        }
-        Ok(response)
+        self.tell_after_call(request, &outcome);
+        outcome
     }
 
     fn send(
@@ -257,7 +296,7 @@ impl Provider {
         let timeout = Duration::from_secs(request.timeout_secs.unwrap_or(DEFAULT_TIMEOUT_SECS));
         let started = Instant::now();
 
-        runtime.block_on(async {
+        run_to_end(runtime, async {
             // The timeout covers the whole stream, not just the wait for the first byte.
             let reading = read_stream(self, &model, rig_request, request, on_token, started);
             match tokio::time::timeout(timeout, reading).await {
@@ -266,6 +305,14 @@ impl Provider {
             }
         })
     }
+}
+
+/// Runs one call and returns as soon as it ends. Dropping the runtime instead would wait for
+/// a name lookup that is still going, which can take seconds on a bad network.
+fn run_to_end<F: Future>(runtime: tokio::runtime::Runtime, call: F) -> F::Output {
+    let result = runtime.block_on(call);
+    runtime.shutdown_background();
+    result
 }
 
 /// rig's Chat Completions model, as every call of ours uses it.
@@ -297,12 +344,8 @@ async fn read_stream(
         })
     };
     loop {
-        if provider.is_stopped() {
+        let Some(next) = provider.unless_stopped(stream.next()).await else {
             return cancelled(&text);
-        }
-        // Waits in short steps, so Stop is noticed while the server sends nothing.
-        let Ok(next) = tokio::time::timeout(STOP_POLL, stream.next()).await else {
-            continue;
         };
         let Some(item) = next else { break };
         let piece = match item.map_err(map_error)? {
@@ -415,7 +458,7 @@ fn tool_call_chars(calls: &[ToolCall]) -> usize {
         .sum()
 }
 
-fn tokens_for(chars: usize) -> u32 {
+pub(crate) fn tokens_for(chars: usize) -> u32 {
     u32::try_from(chars.div_ceil(CHARS_PER_TOKEN)).unwrap_or(u32::MAX)
 }
 

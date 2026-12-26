@@ -8,8 +8,8 @@ use std::time::Duration;
 use async_channel::Receiver;
 use gpui_kit::component::VirtualListScrollHandle;
 use gpui_kit::{
-    AppContext as _, Context, Entity, EventEmitter, FocusHandle, Pixels, Size, Task, Window, point,
-    px, size,
+    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Pixels, Size, Task, Window,
+    point, px, size,
 };
 
 use crate::file_list::{FileList, Picked};
@@ -34,7 +34,9 @@ use state::{Details, Look, State, is_pdf};
 const REST: Duration = Duration::from_millis(150);
 
 pub enum PreviewEvent {
-    Close { by_keyboard: bool },
+    /// The ⤢ button: fill the window, or go back.
+    ToggleExpanded,
+    Close,
     OpenInQuickLook(PathBuf),
 }
 
@@ -53,8 +55,22 @@ pub enum Scroll {
     Bottom,
 }
 
+/// What the window's tests check.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OnScreen {
+    pub page: usize,
+    pub pages: usize,
+    pub percent: f32,
+    pub turns: u8,
+    pub thumbs: bool,
+    pub drawn_px: u32,
+}
+
 pub struct Preview {
     open: bool,
+    /// The document fills the window.
+    expanded: bool,
     state: State,
     /// The space between the strip and the bottom bar, as last laid out.
     body: Size<f32>,
@@ -89,9 +105,9 @@ impl Preview {
         let (state, results) = State::new();
         Self {
             open: false,
+            expanded: false,
             state,
-            // The height is not known before the first layout.
-            body: size(tokens().layout.preview_width - 2.0 * EDGE, 0.0),
+            body: size(0.0, 0.0),
             scale: 1.0,
             zoom: 100.0,
             turns: 0,
@@ -113,20 +129,59 @@ impl Preview {
         self.open
     }
 
-    pub fn has_focus(&self, window: &Window) -> bool {
-        self.focus.is_focused(window)
+    pub fn is_expanded(&self) -> bool {
+        self.expanded
+    }
+
+    /// The pages get their new size from the next layout.
+    pub fn set_expanded(&mut self, expanded: bool, cx: &mut Context<Self>) {
+        self.expanded = expanded;
+        cx.notify();
+    }
+
+    /// The file on screen.
+    pub fn path(&self) -> Option<&Path> {
+        self.state.path()
+    }
+
+    #[cfg(test)]
+    pub fn on_screen(&self) -> OnScreen {
+        let pages = self.pages.as_ref();
+        OnScreen {
+            page: pages.map_or(0, |p| p.in_the_middle(offset(&self.scroll).1) + 1),
+            pages: pages.map_or(0, Pages::count),
+            percent: self.zoom,
+            turns: self.turns,
+            thumbs: self.thumbs_shown(),
+            drawn_px: self.state.look().width_px,
+        }
+    }
+
+    /// The keyboard is on the pages or on one of the buttons.
+    pub fn has_keyboard(&self, window: &Window, cx: &App) -> bool {
+        self.focus.contains_focused(window, cx)
     }
 
     /// Opens the column on the list's file. `scale` is the screen's pixels per point.
-    pub fn open(&mut self, list: &Entity<FileList>, scale: f32, cx: &mut Context<Self>) {
+    pub fn open(
+        &mut self,
+        list: &Entity<FileList>,
+        column_width: f32,
+        scale: f32,
+        cx: &mut Context<Self>,
+    ) {
         self.open = true;
-        self.follow(list, scale, cx);
+        // The height is not known before the first layout.
+        self.body = size(column_width - 2.0 * EDGE, 0.0);
+        self.scale = scale;
+        self.follow(list, cx);
         cx.notify();
     }
 
     /// Closes the column and forgets every picture.
     pub fn close(&mut self, cx: &mut Context<Self>) {
         self.open = false;
+        self.expanded = false;
         self._rest = Task::ready(());
         self.state.clear();
         self.start_at_the_top();
@@ -135,11 +190,10 @@ impl Preview {
 
     /// Shows what the list has selected now. Called on every change in the list, so it does
     /// nothing when the file is the same.
-    pub fn follow(&mut self, list: &Entity<FileList>, scale: f32, cx: &mut Context<Self>) {
+    pub fn follow(&mut self, list: &Entity<FileList>, cx: &mut Context<Self>) {
         if !self.open {
             return;
         }
-        self.scale = scale;
         let list = list.read(cx);
         let row = match list.picked() {
             Picked::File(row) => Some(row),
@@ -200,9 +254,12 @@ impl Preview {
         view
     }
 
-    /// A page's width at 100%, in points.
+    /// A page's width at 100%, in points. An expanded one stops growing at a width that is
+    /// still easy to read.
     fn fit(&self, path: &Path) -> f32 {
-        page_fit(self.view_size(path).width, tokens().layout.preview_padding)
+        let layout = &tokens().layout;
+        let widest = self.expanded.then_some(layout.preview_page_max_width);
+        page_fit(self.view_size(path).width, layout.preview_padding, widest)
     }
 
     /// How wide a file's first page is drawn when the user gets there.

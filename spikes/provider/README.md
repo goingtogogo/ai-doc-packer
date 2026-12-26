@@ -18,23 +18,20 @@ or from `cargo test`, and agents never run it live.
 
 ## One-time setup (owner)
 
-Store the key in macOS Keychain from the clipboard. **Don't use the interactive `-w`
-prompt.** It silently cuts input at about 128 characters, Nebius keys are longer, and the
-truncated key fails with HTTP 401 (this happened in run 1).
+Copy the key from the Nebius console and add it in **Keychain Access**: follow the numbered
+steps under **Keys** in [`evals/README.md`](../../evals/README.md#braintrust), with the name
+`aidm-nebius` instead of `aidm-braintrust`. Then:
 
 ```sh
-# 1. Copy the key from the Nebius console, then:
-security add-generic-password -U -s aidm-nebius -a "$USER" -w "$(pbpaste)"
-# 2. Check the stored length matches the key you copied (prints a number, not the key):
-security find-generic-password -s aidm-nebius -w | tr -d '\n' | wc -c
-# 3. Clear the clipboard:
+# 1. Check the stored length matches the key you copied (prints a number, not the key):
+/usr/bin/security find-generic-password -s aidm-nebius -w | tr -d '\n' | wc -c
+# 2. Clear the clipboard:
 pbcopy < /dev/null
 ```
 
-`-U` updates the item if it already exists. The shell history records only the literal
-`$(pbpaste)`, never the key. The key is on `security`'s command line for the moment that
-command runs, which is an accepted trade-off on a single-user Mac. The probe also warns
-when the stored key is 128 characters or shorter.
+When macOS asks, click **Allow**, never **Always Allow**. The probe warns when the stored key
+is 128 characters or shorter: Nebius keys are longer, and a cut-off key fails with HTTP 401
+(this happened in run 1).
 
 To use a different Keychain item name, set `AIDM_KEYCHAIN_SERVICE`.
 

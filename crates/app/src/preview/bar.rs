@@ -3,11 +3,12 @@
 use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, IconName, Sizable as _, h_flex};
-use gpui_kit::{Context, Div, ParentElement as _, Styled as _, px};
+use gpui_kit::{Context, Div, InteractiveElement as _, ParentElement as _, Styled as _, px};
 
 use super::pages::{can_zoom_in, can_zoom_out};
 use super::state::is_pdf;
 use super::{Preview, Zoom, offset};
+use crate::keymap::PREVIEW_BUTTONS_CONTEXT;
 use crate::theme::tokens;
 use crate::ui::hint;
 
@@ -32,6 +33,7 @@ impl Preview {
             hint(format!("{page} / {}", pages.count()), cx)
         });
         h_flex()
+            .key_context(PREVIEW_BUTTONS_CONTEXT)
             .flex_shrink_0()
             .justify_between()
             .px(px(tokens().layout.preview_padding))
