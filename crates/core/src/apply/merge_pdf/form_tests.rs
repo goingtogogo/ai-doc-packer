@@ -1,6 +1,6 @@
 //! Forms filled in with the app and then exported in a pack (#113 with ADR 0010).
 
-use pdf_extract::Document;
+use pdf_extract::{Document, Object};
 
 use super::*;
 use crate::extract::pdf::tests::save;
@@ -161,6 +161,24 @@ fn a_signature_shows_on_a_turned_page_too() {
         // A page on its side is drawn smaller here.
         assert!(found > expected / 2, "{turns} turns: {found}");
     }
+}
+
+#[test]
+fn a_signature_left_of_and_below_zero_shows_too() {
+    let signed = "/Subtype /Widget /F 4 /Rect [-250 -350 -50 -290] /FT /Sig /T (s) \
+                  /V << /Type /Sig >> /AP << /N 6 0 R >>";
+    let mut doc = Document::load_mem(&form_pdf(&[signed], &[])).unwrap();
+    let page = doc.get_pages()[&1];
+    let page = doc.get_object_mut(page).unwrap().as_dict_mut().unwrap();
+    let corners = [-300, -400, 300, 400];
+    page.set("MediaBox", corners.map(Object::from).to_vec());
+    let whole = Area {
+        left: 0.0,
+        top: 0.0,
+        width: 1.0,
+        height: 1.0,
+    };
+    assert!(ink_in(&merge_all(&[&save(&mut doc)]), 0, whole) > 100);
 }
 
 /// `Print` is flag 4 and `NoView` is 32. PDFKit would go by `Print` here.

@@ -5,7 +5,8 @@
 //! PDFKit draws the frames of some notes up to a point further out on screen. The limits below
 //! were measured on Apple's own PDFs, the fixtures and generated forms.
 //!
-//! It can miss a note that shows almost nothing, such as a lone full stop in small print.
+//! It can miss a note that shows almost nothing, such as a hairline circle or a lone full stop in
+//! small print. It does not look at links, their frames or the page right under them.
 
 use objc2_core_foundation::CGSize;
 use objc2_core_graphics::CGContext;
@@ -64,7 +65,7 @@ fn compare(page: &Page, new: &Page) -> Option<bool> {
             CGContext::restore_g_state(Some(context));
         }
     })?;
-    // True for most pages, and much faster than the rest.
+    // Often true, and much faster than the rest.
     if before == after {
         return Some(true);
     }

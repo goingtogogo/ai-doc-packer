@@ -105,9 +105,12 @@ fn a_jpeg_goes_in_byte_for_byte() {
         "/../../fixtures/corpus/v1/jordan/passport-photo.jpg"
     );
     let jpeg = std::fs::read(path).unwrap();
-    let merged = merge(&[(FileKind::Jpeg, jpeg.clone())]).unwrap();
     // The picture itself, without the header at its start.
     let picture = &jpeg[jpeg.len() / 4..jpeg.len() - 2];
-    let mut places = merged.bytes.windows(picture.len());
-    assert!(places.any(|bytes| bytes == picture));
+    let has_picture = |pdf: &[u8]| pdf.windows(picture.len()).any(|bytes| bytes == picture);
+    let photo = merge(&[(FileKind::Jpeg, jpeg.clone())]).unwrap();
+    assert!(has_picture(&photo.bytes));
+    // And from a PDF that holds it, such as a scan.
+    let scan = merge(&[(FileKind::Pdf, photo.bytes)]).unwrap();
+    assert!(has_picture(&scan.bytes));
 }
