@@ -654,6 +654,10 @@ fn a_text_that_cannot_go_in_stays_and_is_never_left_out_of_a_copy(cx: &mut TestA
         });
     });
     assert_eq!(window.boxes()[0], "Jordan");
+    window.press("cmd-p");
+    let (message, _) = window.cx.pending_prompt().expect("a message");
+    assert!(message.contains("Nothing was printed"));
+    window.cx.simulate_prompt_answer("OK");
     window.press("cmd-q");
     window.answer("Save a copy");
     assert!(window.status().contains("the text in the red box"));

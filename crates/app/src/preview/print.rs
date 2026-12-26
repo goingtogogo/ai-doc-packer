@@ -28,6 +28,8 @@ pub enum PrintError {
     /// Whoever made the PDF turned printing off.
     NotAllowed,
     CantPrint,
+    /// What the user sees in a box can't go into the PDF, so the paper would lack it.
+    BoxRefused,
 }
 
 impl PrintError {
@@ -41,6 +43,10 @@ impl PrintError {
             PrintError::CantPrint => (
                 "Couldn't print this file",
                 "Check that it opens here, then try again.",
+            ),
+            PrintError::BoxRefused => (
+                "Nothing was printed, as one box can't be filled in",
+                "Change or clear what is in it, then print again.",
             ),
         }
     }
@@ -58,7 +64,7 @@ impl PrintCopy {
     fn filled(form: &ToFill) -> Result<PrintCopy, PrintError> {
         let made = form.make();
         let whole = made.filled.filter(|_| made.refused.is_empty());
-        let filled = whole.ok_or(PrintError::CantPrint)?;
+        let filled = whole.ok_or(PrintError::BoxRefused)?;
         // The notes were all drawn when it was filled in.
         PrintCopy::ready(guarded(|| from_data(&NSData::with_bytes(&filled.pdf.0))).flatten())
     }
@@ -156,11 +162,13 @@ impl Preview {
             return;
         };
         let form = self.state.to_fill();
+        let is_refused = self.has_refused_text();
         let title = self.state.shown().map(|shown| shown.details.name.clone());
         let title = title.unwrap_or_default();
         self._print = cx.spawn_in(window, async move |this, cx| {
             let reading = cx.background_spawn(async move {
                 match form {
+                    _ if is_refused => Err(PrintError::BoxRefused),
                     Some(form) => PrintCopy::filled(&form),
                     None => PrintCopy::read(&file),
                 }
