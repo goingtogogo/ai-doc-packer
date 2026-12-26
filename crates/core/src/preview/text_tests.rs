@@ -280,6 +280,21 @@ fn a_damaged_note_does_not_close_the_app() {
     assert_eq!(file.find(1, "two").len(), 1);
 }
 
+/// macOS prints the other pages.
+#[test]
+fn a_page_with_notes_and_no_size_does_not_stop_printing() {
+    let dir = TempDir::new().unwrap();
+    let (mut doc, page) = two_lines();
+    let web = action("URI", "URI", Object::string_literal("https://example.com/"));
+    let web = link(&mut doc, "A", web);
+    page_dict(&mut doc, page).set("Annots", Object::Array(vec![web]));
+    page_dict(&mut doc, page).set("MediaBox", rect([0, 0, 0, 0]));
+    let file = open(&dir, &mut doc);
+    assert!(file.draw(0, 100, 0).is_err());
+    assert!(file.links(0).is_empty());
+    assert!(file.can_draw_notes());
+}
+
 #[test]
 fn links_of_any_other_kind_do_nothing() {
     let others = ["file:///etc/hosts", "tel:123", "javascript:alert(1)", "x"];

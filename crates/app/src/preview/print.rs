@@ -81,7 +81,8 @@ impl PrintCopy {
             return Err(PrintError::CantPrint);
         }
         // SAFETY: a plain read.
-        if !unsafe { copy.allowsPrinting() } {
+        let allowed = guarded(|| unsafe { copy.allowsPrinting() });
+        if !allowed.ok_or(PrintError::CantPrint)? {
             return Err(PrintError::NotAllowed);
         }
         guarded(|| make_pages_larger(&copy)).ok_or(PrintError::CantPrint)?;

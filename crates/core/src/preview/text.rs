@@ -11,7 +11,7 @@ use objc2_pdf_kit::{
 };
 use regex::Regex;
 
-use super::macos::{PreviewFile, guarded, pdf_page};
+use super::macos::{PreviewFile, guarded, notes, pdf_page};
 use super::{Area, Link, LinkTarget, MAX_MATCHES, PageText, Spot};
 
 /// More links on one page would make every frame slow.
@@ -64,8 +64,6 @@ impl PreviewFile {
     /// script) is left out, so it does nothing. So is one with a very long address.
     pub fn links(&self, page: usize) -> Vec<Link> {
         let links = self.on_page(page, |page, frame| {
-            // SAFETY: as above.
-            let annotations = unsafe { page.annotations() };
             let link = |annotation: Retained<PDFAnnotation>| {
                 // SAFETY: as above. Not asked with `type()`, which raises an exception if the
                 // kind is damaged.
@@ -81,9 +79,9 @@ impl PreviewFile {
                 })
             };
             // One by one, so a damaged link doesn't take the others with it.
-            let links = annotations
-                .iter()
-                .filter_map(|note| guarded(|| link(note))?);
+            let notes = notes(page);
+            let notes = notes.iter().flat_map(|notes| notes.iter());
+            let links = notes.filter_map(|note| guarded(|| link(note))?);
             links.take(MAX_LINKS).collect()
         });
         links.unwrap_or_default()

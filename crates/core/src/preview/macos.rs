@@ -4,8 +4,8 @@ use std::f64::consts::FRAC_PI_2;
 use std::panic::AssertUnwindSafe;
 use std::path::Path;
 
-use objc2::AnyThread as _;
 use objc2::rc::{Retained, autoreleasepool};
+use objc2::{AnyThread as _, msg_send};
 use objc2_core_foundation::{
     CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType, CFURL, CGPoint, CGRect, CGSize,
 };
@@ -13,14 +13,14 @@ use objc2_core_graphics::{
     CGBitmapContextCreate, CGColorSpace, CGContext, CGDataProvider, CGImage, CGImageAlphaInfo,
     CGImageByteOrderInfo, CGInterpolationQuality, kCGColorSpaceSRGB,
 };
-use objc2_foundation::NSURL;
+use objc2_foundation::{NSArray, NSURL};
 use objc2_image_io::{
     CGImageSource, kCGImagePropertyOrientation, kCGImagePropertyPixelHeight,
     kCGImagePropertyPixelWidth, kCGImageSourceCreateThumbnailFromImageAlways,
     kCGImageSourceCreateThumbnailWithTransform, kCGImageSourceShouldCache,
     kCGImageSourceThumbnailMaxPixelSize,
 };
-use objc2_pdf_kit::{PDFDisplayBox, PDFDocument, PDFPage};
+use objc2_pdf_kit::{PDFAnnotation, PDFDisplayBox, PDFDocument, PDFPage};
 
 use super::{FALLBACK_SIZE, PageSize, Pixels, PreviewError, check_readable, size_in_pixels};
 use crate::extract::FileKind;
@@ -75,17 +75,17 @@ impl PreviewFile {
         drawn.unwrap_or(Err(PreviewError::CantShow))
     }
 
-    /// False if a page with notes can't be drawn. macOS prints on a thread of its own, where
-    /// nothing catches PDFKit's exception and the app would close.
+    /// False if drawing a page with notes raises an exception. macOS prints on a thread of its
+    /// own, where nothing catches it and the app would close.
     pub fn can_draw_notes(&self) -> bool {
         let Some(doc) = self.pdf() else { return true };
         let has_notes = |page: &usize| {
-            // SAFETY: a plain read.
-            let notes = guarded(|| Some(unsafe { pdf_page(doc, *page)?.annotations() }.count()));
-            notes.flatten() != Some(0)
+            let count = guarded(|| Some(notes(&*pdf_page(doc, *page)?)?.count()));
+            count.flatten() != Some(0)
         };
         let mut pages = (0..self.page_sizes().len()).filter(has_notes);
-        pages.all(|page| self.draw(page, 50, 0).is_ok())
+        // A page that just can't be read is no danger, so the others can still be printed.
+        pages.all(|page| guarded(|| draw_pdf_page(doc, page, 50, 0)).is_some())
     }
 
     pub(super) fn pdf(&self) -> Option<&PDFDocument> {
@@ -122,6 +122,13 @@ pub(super) fn pdf_page(doc: &PDFDocument, page: usize) -> Option<Retained<PDFPag
     }
     // SAFETY: the page is inside the document.
     unsafe { doc.pageAtIndex(page) }
+}
+
+/// A page's notes, form boxes and links. Asked this way as a damaged page has no list at all,
+/// and the crate's own method panics on that.
+pub(super) fn notes(page: &PDFPage) -> Option<Retained<NSArray<PDFAnnotation>>> {
+    // SAFETY: a plain read, and the type is PDFKit's own.
+    unsafe { msg_send![page, annotations] }
 }
 
 fn pdf_page_size(page: &PDFPage) -> PageSize {
