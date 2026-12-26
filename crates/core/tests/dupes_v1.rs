@@ -200,11 +200,11 @@ fn v1_duplicate_pairs_are_found_and_nothing_else() {
         .filter(|(a, b, _)| !failed.contains(a) && !failed.contains(b))
         .collect();
     // Pinned, so a pair silently dropped from the check fails here: all 10 of the dataset
-    // when every file is read, at least 6 when the macOS-only files are not.
+    // when every file is read, at least 7 when the macOS-only files are not.
     if failed.is_empty() {
         assert_eq!(expected.len(), 10);
     }
-    assert!(expected.len() >= 6, "{expected:?}");
+    assert!(expected.len() >= 7, "{expected:?}");
     assert_eq!(found, expected);
 }
 
