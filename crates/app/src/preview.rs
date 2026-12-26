@@ -65,8 +65,9 @@ pub struct Preview {
     /// Quarter turns clockwise.
     turns: u8,
     last_turn: Option<LastTurn>,
-    /// During a pinch the picture is only stretched; drawing each step would be slow.
-    pinching: bool,
+    /// During a pinch, or while the column's edge is dragged, the picture is only stretched;
+    /// drawing each step would be slow.
+    resizing: bool,
     thumbs_open: bool,
     /// Where the pages and the thumbnails sit; `None` until the number of pages is known.
     pages: Option<Pages>,
@@ -95,7 +96,7 @@ impl Preview {
             zoom: 100.0,
             turns: 0,
             last_turn: None,
-            pinching: false,
+            resizing: false,
             thumbs_open: false,
             pages: None,
             thumbs: None,
@@ -179,7 +180,7 @@ impl Preview {
         self.zoom = 100.0;
         self.turns = 0;
         self.last_turn = None;
-        self.pinching = false;
+        self.resizing = false;
         self.pages = None;
         self.thumbs = None;
         self.scroll.set_offset(point(px(0.0), px(0.0)));
@@ -237,11 +238,16 @@ impl Preview {
     /// The layout gave the pages this much space.
     fn measured(&mut self, body: Size<Pixels>, cx: &mut Context<Self>) {
         let body = body.map(f32::from);
-        if self.body != body {
-            self.body = body;
-            self.lay_out(Hold::Top);
-            cx.notify();
+        if self.body == body {
+            return;
         }
+        if self.body.width != body.width && self.pages.is_some() {
+            self.resizing = true;
+            self.wait_for_rest(cx);
+        }
+        self.body = body;
+        self.lay_out(Hold::Top);
+        cx.notify();
     }
 
     /// Asks for the pictures of the pages on screen, if those changed since the last frame.
@@ -262,7 +268,7 @@ impl Preview {
         let look = Look {
             on_screen,
             around,
-            width_px: if self.pinching {
+            width_px: if self.resizing {
                 self.state.look().width_px
             } else {
                 self.to_px(pages.page_width)
@@ -282,7 +288,7 @@ impl Preview {
             cx.background_executor().timer(REST).await;
             let beside = this.update(cx, |preview, cx| {
                 preview.rested = true;
-                preview.pinching = false;
+                preview.resizing = false;
                 cx.notify();
                 let paths = preview.state.beside().iter();
                 paths
@@ -332,7 +338,7 @@ impl Preview {
 
     fn pinched(&mut self, delta: f32, cx: &mut Context<Self>) {
         if self.pages.is_some() {
-            self.pinching = true;
+            self.resizing = true;
             self.zoom_to(pinch(self.zoom, delta), cx);
             self.wait_for_rest(cx);
         }
