@@ -245,8 +245,8 @@ pub fn keep_reason_text(reason: KeepReason) -> &'static str {
         }
         KeepReason::SourceUnreadable => {
             "kept, its original can't be read right now; connect its disk, or allow the app to \
-             read it in Finder (⌘I), then Undo again; earlier steps wait for this one; to skip it, move this copy to the Trash, \
-             then Undo again"
+             read it in Finder (⌘I), then Undo again; earlier steps wait for this one; to \
+             skip it, move this copy to the Trash, then Undo again"
         }
         KeepReason::DriveMissing => {
             "kept, its disk is not connected; connect it, then Undo again; earlier steps wait for \
