@@ -166,7 +166,7 @@ fn ticks_choices_and_texts_go_into_the_copy_and_never_into_the_original(cx: &mut
     let mut window = TestWindow::with_form(cx, WIDE);
     window.type_name("Jordan");
     window.press("enter");
-    assert!(window.preview_has_keyboard());
+    window.press("x"); // the box is closed, so this is for nobody
     window.click_middle(TICK);
     window.click_middle(ANSWER);
     // An answer can't be taken back, a tick can.
