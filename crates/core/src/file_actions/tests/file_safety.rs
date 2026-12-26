@@ -175,6 +175,32 @@ fn a_folder_that_moves_during_the_copy_is_named_as_the_problem() {
     assert_eq!(failed, SkipReason::FolderMoved);
 }
 
+/// macOS can let a user add files to a shared folder but not delete or rename them there.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_folder_that_allows_no_renames_is_named_as_the_problem() {
+    let s = Setup::new();
+    let letter = outside_letter(&s);
+    let visa = s.path("visa");
+    let chmod = |change: &str| {
+        let mut command = std::process::Command::new("/bin/chmod");
+        let command = command
+            .args([change, "everyone deny delete_child"])
+            .arg(&visa);
+        assert!(command.status().unwrap().success());
+    };
+    chmod("+a");
+    let report = drop_into(&s, &[letter], &visa);
+    chmod("-a");
+    assert_eq!(report.skipped[0].reason, SkipReason::FolderRefused);
+    assert!(!visa.join("letter.pdf").exists());
+
+    // The hidden copy could not be deleted either; the next start can.
+    assert_eq!(names(&visa).len(), 1);
+    remove_unfinished_copies(&s.db, &s.roots()).unwrap();
+    assert!(names(&visa).is_empty());
+}
+
 #[test]
 fn undo_keeps_the_only_file_when_the_original_is_now_a_link_to_the_copy() {
     let s = Setup::new();
