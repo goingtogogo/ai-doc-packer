@@ -254,6 +254,7 @@ impl State {
             file,
             failed_pages: Vec::new(),
         });
+        self.forget_text_if_failed();
         self.look = std::mem::take(&mut self.look).at_the_first_page();
         self.ahead.clear();
         self.ask();
@@ -302,6 +303,14 @@ impl State {
     /// Sends both threads what is missing, most important first. It replaces what they were
     /// told before, so what was asked for the last file no longer matters.
     fn ask(&mut self) {
+        let jobs = self.missing_jobs().into_iter();
+        let (pdfs, photos) = jobs.partition(|job| is_pdf(&job.file().path));
+        self.pdfs.only(pdfs);
+        self.photos.only(photos);
+    }
+
+    /// Everything still to do, the most important first.
+    fn missing_jobs(&mut self) -> Vec<Job> {
         let mut jobs = Vec::new();
         if let Some(shown) = &self.shown
             && let Some(file) = &shown.file
@@ -373,9 +382,7 @@ impl State {
             Job::Draw(key) => !self.cache.contains(key),
             _ => true,
         });
-        let (pdfs, photos) = jobs.into_iter().partition(|job| is_pdf(&job.file().path));
-        self.pdfs.only(pdfs);
-        self.photos.only(photos);
+        jobs
     }
 
     /// Takes a finished job; true if it is about the shown file. One about a file the user
@@ -400,6 +407,7 @@ impl State {
                 match &mut self.shown {
                     Some(shown) if on_screen && matches!(shown.content, Content::Opening) => {
                         shown.content = content;
+                        self.forget_text_if_failed();
                         // The pages to search are known now.
                         if self.texts.is_searching() {
                             self.ask();
@@ -454,10 +462,19 @@ impl State {
                                 _ => shown.content = content,
                             }
                         }
+                        self.forget_text_if_failed();
                     }
                 }
                 on_screen
             }
+        }
+    }
+
+    /// A file that can't be shown has no text, so its search box closes too.
+    fn forget_text_if_failed(&mut self) {
+        let content = self.shown.as_ref().map(|shown| &shown.content);
+        if matches!(content, Some(Content::Failed(_))) {
+            self.texts = Texts::default();
         }
     }
 
@@ -711,7 +728,10 @@ mod tests {
             std::fs::write(&path, "not a document").unwrap();
             let (mut state, results) = State::new();
             show(&mut state, path);
+            // Asked for while the file was still opening.
+            search(&mut state, "tax");
             assert!(draw(&mut state, &results, 1));
+            assert!(!state.texts().is_searching());
             assert!(matches!(
                 state.shown().unwrap().content,
                 Content::Failed(PreviewError::CantShow)
@@ -1071,29 +1091,25 @@ mod tests {
     fn pages_are_drawn_before_a_file_is_searched() {
         let dir = tempfile::TempDir::new().unwrap();
         let path = dir.path().join("a.pdf");
-        std::fs::write(&path, text_pdf(&["tax"; 40])).unwrap();
+        std::fs::write(&path, text_pdf(&["tax"; 4])).unwrap();
         let (mut state, results) = State::new();
         show(&mut state, path);
         draw(&mut state, &results, 1);
         search(&mut state, "tax");
-        // The user scrolls while the search is on.
         state.look_at(Look {
-            on_screen: 5..7,
-            around: 4..8,
+            on_screen: 1..2,
+            around: 1..3,
             ..state.look().clone()
         });
-        let mut searched = 0;
-        let mut drawn = 0;
-        while drawn < 4 {
-            match drawer::next_result(&results) {
-                Done::Found { .. } => searched += 1,
-                Done::Drawn { .. } => drawn += 1,
-                _ => {}
-            }
-        }
-        // At most the page being searched when the user scrolled.
-        assert!(searched < 40, "{searched}");
-        next_found(&results);
+        let jobs = state.missing_jobs();
+        let kinds = jobs.iter().filter_map(|job| match job {
+            Job::Draw(key) => Some(("draw", key.page)),
+            Job::Find { page, .. } => Some(("find", *page)),
+            _ => None,
+        });
+        let draws = [("draw", 1), ("draw", 2)];
+        let finds = [0, 1, 2, 3].map(|page| ("find", page));
+        assert!(kinds.eq(draws.into_iter().chain(finds)));
     }
 
     #[test]

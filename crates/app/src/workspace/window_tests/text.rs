@@ -279,11 +279,19 @@ fn the_next_file_has_no_selection_and_no_search(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn when_the_search_box_goes_away_the_list_gets_the_keyboard(cx: &mut TestAppContext) {
+fn when_the_file_breaks_the_search_box_closes(cx: &mut TestAppContext) {
     let mut window = TestWindow::with_text(cx, WIDE);
     window.press("cmd-f");
-    window.click("close-preview");
-    assert!(!window.is_open() && window.list_has_keyboard());
+    window.type_text("tax");
+    window.wait_for_count(Some(Count::Matches(1, 2)));
+    fs::write(window.path_of("a.pdf"), "not a document").unwrap();
+    window.press("cmd-=");
+    window.wait_until(|shown| shown.failed);
+    assert_eq!(window.texts().1, None);
+    assert!(window.list_has_keyboard());
+    // There is nothing to search.
+    window.press("cmd-f");
+    assert_eq!(window.texts().1, None);
 }
 
 #[gpui_kit::test]

@@ -229,6 +229,38 @@ fn links_inside_the_file_know_their_page() {
     assert!(damaged.is_empty(), "{damaged:?}");
 }
 
+/// LaTeX and browsers name the place instead of giving the page. The names are in a tree, or
+/// in older files in a plain table.
+#[test]
+fn links_to_a_named_place_know_their_page() {
+    for in_a_tree in [true, false] {
+        let found = targets(|doc, third| {
+            let fit = Object::Name(b"Fit".to_vec());
+            let place = Object::Array(vec![Object::Reference(third), fit]);
+            let mut table = Dictionary::new();
+            if in_a_tree {
+                let names = vec![Object::string_literal("here"), place];
+                let mut tree = Dictionary::new();
+                tree.set("Names", Object::Array(names));
+                table.set("Dests", Object::Dictionary(tree));
+            } else {
+                table.set("here", place);
+            }
+            let key = if in_a_tree { "Names" } else { "Dests" };
+            let catalog = doc.catalog_mut().unwrap();
+            catalog.set(key, Object::Dictionary(table));
+            let name = if in_a_tree {
+                Object::string_literal("here")
+            } else {
+                Object::Name(b"here".to_vec())
+            };
+            let go_to = action("GoTo", "D", name.clone());
+            vec![link(doc, "Dest", name), link(doc, "A", go_to)]
+        });
+        assert_eq!(found, ["page 2", "page 2"], "{in_a_tree}");
+    }
+}
+
 #[test]
 fn a_link_is_where_the_reader_sees_it() {
     let dir = TempDir::new().unwrap();
