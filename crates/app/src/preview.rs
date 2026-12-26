@@ -222,7 +222,7 @@ impl Preview {
     #[cfg(test)]
     pub fn is_drawn_filled(&self) -> bool {
         let form = self.state.form();
-        form.on_screen().is_some() && form.fill_job_is_done()
+        form.on_screen().is_some() && form.is_shown()
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut App) {

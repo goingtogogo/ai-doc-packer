@@ -707,7 +707,7 @@ pub fn is_pdf(path: &Path) -> bool {
 mod tests {
     use super::*;
     use crate::preview::drawer;
-    use crate::preview::test_pdf::{blank_pdf, text_pdf};
+    use crate::preview::test_pdf::{blank_pdf, form_pdf, text_pdf};
     use crate::preview::texts::Count;
     use doc_packer_core::preview::{MAX_MATCHES, Spot};
 
@@ -1390,5 +1390,103 @@ mod tests {
         assert_eq!(details.name, "scan.pdf");
         assert_eq!(details.doc_type, "Not classified yet");
         assert!(!details.unsure);
+    }
+
+    /// A form with both its pages and their thumbnails on screen, all drawn.
+    fn show_form(dir: &tempfile::TempDir) -> (State, Receiver<Done>) {
+        let path = dir.path().join("a.pdf");
+        std::fs::write(&path, form_pdf()).unwrap();
+        let (mut state, results) = State::new();
+        show(&mut state, path);
+        draw(&mut state, &results, 1);
+        state.look_at(Look {
+            on_screen: 0..2,
+            around: 0..2,
+            thumbs: 0..2,
+            thumb_width_px: 50,
+            ..state.look().clone()
+        });
+        take_until(&mut state, &results, |state| {
+            state.missing_and_bytes().0 == 0 && state.form().boxes(0).count() == 6
+        });
+        (state, results)
+    }
+
+    fn take_until(state: &mut State, results: &Receiver<Done>, ready: impl Fn(&State) -> bool) {
+        while !ready(state) {
+            state.drawn(drawer::next_result(results));
+        }
+    }
+
+    fn picture_of(state: &mut State, page: usize, width_px: u32) -> Arc<RenderImage> {
+        match state.picture(page, width_px) {
+            Picture::Ready(picture) => picture,
+            _ => panic!("page {page} is not drawn"),
+        }
+    }
+
+    const TICK: BoxId = BoxId { page: 0, index: 1 };
+
+    #[test]
+    fn the_pages_change_together_once_the_new_values_are_drawn() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let (mut state, results) = show_form(&dir);
+        let all = [(0, WIDTH), (1, WIDTH), (0, 50), (1, 50)];
+        let pictures = |state: &mut State| all.map(|(page, px)| picture_of(state, page, px).id);
+        let before = pictures(&mut state);
+        let bytes = state.missing_and_bytes().1;
+        for on in [true, false, true] {
+            state.fill_in(TICK, Value::Tick(on));
+            let old = pictures(&mut state);
+            while !state.form().is_shown() {
+                assert_eq!(pictures(&mut state), old);
+                state.drawn(drawer::next_result(&results));
+            }
+            let new = pictures(&mut state);
+            assert!(new.iter().all(|picture| !old.contains(picture)));
+            // The ones with older values don't pile up in memory.
+            assert_eq!(state.missing_and_bytes(), (0, 2 * bytes));
+        }
+        state.discard_form();
+        assert_eq!(pictures(&mut state), before);
+        assert!(!state.form().is_unsaved());
+    }
+
+    #[test]
+    fn what_was_discarded_never_comes_back() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let (mut state, results) = show_form(&dir);
+        state.fill_in(TICK, Value::Tick(true));
+        let mut late = Vec::new();
+        while !matches!(late.last(), Some(Done::Filled { .. })) {
+            let done = drawer::next_result(&results);
+            if matches!(done, Done::ReadOriginal { .. }) {
+                state.drawn(done);
+            } else {
+                late.push(done);
+            }
+        }
+        state.discard_form();
+        for done in late {
+            state.drawn(done);
+        }
+        assert!(state.form().filled().is_none());
+        assert!(!state.form().is_unsaved());
+    }
+
+    #[test]
+    fn a_box_that_cannot_be_filled_in_says_so_until_the_next_one() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let (mut state, _results) = show_form(&dir);
+        state.fill_in(TICK, Value::Tick(true));
+        let to_fill = state.to_fill().unwrap();
+        state.drawn(Done::Filled {
+            file: to_fill.file,
+            values: to_fill.values,
+            result: Err(doc_packer_core::preview::CantFill),
+        });
+        assert!(state.fill_failed() && !state.form().is_unsaved());
+        state.fill_in(TICK, Value::Tick(true));
+        assert!(!state.fill_failed());
     }
 }

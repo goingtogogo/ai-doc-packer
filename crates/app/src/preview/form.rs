@@ -270,8 +270,9 @@ impl Form {
         })
     }
 
+    /// The pages on screen have everything the user filled in.
     #[cfg(test)]
-    pub fn fill_job_is_done(&self) -> bool {
+    pub fn is_shown(&self) -> bool {
         self.is_ready() && self.on_screen == self.filled
     }
 
