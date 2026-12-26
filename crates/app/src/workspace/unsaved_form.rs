@@ -51,7 +51,8 @@ impl Workspace {
         App::on_action(cx, move |_: &Quit, cx| {
             let unsaved = workspace.read_with(cx, |workspace, cx| workspace.has_unsaved_form(cx));
             if !unsaved.unwrap_or(false) {
-                return;
+                // Without this the listener in `main` never runs, and the app can't quit.
+                return cx.propagate();
             }
             cx.stop_propagation();
             let workspace = workspace.clone();

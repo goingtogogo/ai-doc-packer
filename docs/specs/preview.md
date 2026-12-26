@@ -217,7 +217,7 @@ Text, search, links, forms and thumbnails are for PDFs. Printing and rotating al
     forbids that, or if macOS can't draw one of its notes, as a changed note is drawn later on
     macOS's own thread, where an error would close the app.
   - Every change makes a new PDF in memory from the original's bytes, and reads it back. If a
-    value is missing, that box goes back and the column says so. A PDF with changed values that
+    value is missing, the newest change goes back and the column says so. A PDF with changed values that
     are still "live" is never kept.
   - If the file is edited, moved or deleted while something is not saved, the column stays on the
     version the user filled in.

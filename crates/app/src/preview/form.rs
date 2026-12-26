@@ -177,7 +177,7 @@ impl Form {
         self.original.get_or_insert(original);
     }
 
-    /// Takes a filled PDF, or puts back what was there before a box that can't be filled in.
+    /// Takes a filled PDF, or puts the newest change back if it can't be filled in.
     /// `None` if the user has filled in more since.
     pub fn take_filled(
         &mut self,
@@ -193,10 +193,29 @@ impl Form {
                 Some(Ok(()))
             }
             Err(err) => {
-                self.values = self.filled.as_ref().map(|filled| filled.values.clone());
+                self.values = self.without_newest_change();
                 Some(Err(err))
             }
         }
+    }
+
+    /// The user may have filled in more than one box since the last filled PDF, and the others
+    /// must not go with the newest.
+    fn without_newest_change(&self) -> Option<Arc<Values>> {
+        let before = self.filled.as_ref().map(|filled| &filled.values);
+        let is_changed =
+            |(id, value): &&(BoxId, Value)| before.and_then(|before| before.of(*id)) != Some(value);
+        let mut changed: Vec<_> = self.values.as_ref()?.list().iter().collect();
+        changed.retain(is_changed);
+        changed.pop();
+        if changed.is_empty() {
+            return before.cloned();
+        }
+        let mut values = before.map(|before| (**before).clone()).unwrap_or_default();
+        for (id, value) in changed {
+            values = values.with(*id, value.clone());
+        }
+        Some(Arc::new(values))
     }
 
     pub fn take_boxes(
@@ -374,6 +393,28 @@ mod tests {
         );
         assert_eq!((newer(&form, 0), newer(&form, 1)), (Some(true), None));
         assert!(form.is_ready());
+    }
+
+    #[test]
+    fn only_the_newest_of_two_changes_goes_back() {
+        let mut form = form();
+        let fail = |form: &mut Form| {
+            let values = form.values.clone().unwrap();
+            assert!(matches!(
+                form.take_filled(&values, Err(CantFill)),
+                Some(Err(_))
+            ));
+        };
+        form.fill_in(id(0), Value::Tick(true));
+        form.fill_in(id(1), Value::Tick(true));
+        fail(&mut form);
+        assert_eq!((newer(&form, 0), newer(&form, 1)), (Some(true), None));
+        assert!(form.is_unsaved() && !form.is_ready());
+
+        // The other one can't be filled in either.
+        form.fill_in(id(0), Value::Tick(false));
+        fail(&mut form);
+        assert!(!form.is_unsaved() && form.is_ready());
     }
 
     #[test]

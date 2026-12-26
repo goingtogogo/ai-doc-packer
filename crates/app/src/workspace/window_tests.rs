@@ -14,6 +14,7 @@ use tempfile::TempDir;
 
 use super::*;
 use crate::indexer::{IndexJob, run_index};
+use crate::keymap::Quit;
 use crate::preview::OnScreen;
 use crate::preview::test_pdf::{A4, blank_pdf};
 use crate::settings::{Settings, db_path, settings_path};
@@ -25,6 +26,11 @@ mod text;
 /// Wide enough for all three columns, and too narrow for them.
 const WIDE: f32 = 1340.0;
 const SMALL: f32 = 900.0;
+
+/// How many times the app would have quit.
+struct Quits(usize);
+
+impl gpui_kit::Global for Quits {}
 
 struct TestWindow {
     workspace: Entity<Workspace>,
@@ -73,6 +79,9 @@ impl TestWindow {
             gpui_kit::init(cx);
             crate::theme::apply(cx);
             crate::keymap::bind_keys(cx);
+            // As in `main`, but only counted.
+            cx.set_global(Quits(0));
+            cx.on_action(|_: &Quit, cx| cx.global_mut::<Quits>().0 += 1);
         });
         let mut workspace = None;
         let handle = cx.open_window(size(px(width), px(800.0)), |window, cx| {

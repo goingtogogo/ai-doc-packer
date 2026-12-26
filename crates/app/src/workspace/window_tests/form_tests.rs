@@ -261,6 +261,29 @@ fn closing_the_column_the_window_or_the_app_asks_first(cx: &mut TestAppContext) 
 }
 
 #[gpui_kit::test]
+fn the_app_quits_at_once_unless_a_form_is_unsaved(cx: &mut TestAppContext) {
+    let mut window = TestWindow::with_form(cx, WIDE);
+    let quits = |window: &mut TestWindow| window.cx.update(|_, cx| cx.global::<Quits>().0);
+    // As the Dock and logging out do it.
+    let dock_quit = |window: &mut TestWindow| {
+        window.cx.cx.update(|cx| cx.dispatch_action(&Quit));
+        window.cx.run_until_parked();
+    };
+    window.press("cmd-q");
+    assert_eq!(quits(&mut window), 1);
+    dock_quit(&mut window);
+    assert_eq!(quits(&mut window), 2);
+    assert!(!window.cx.has_pending_prompt());
+
+    window.click_middle(TICK);
+    window.press("cmd-q");
+    window.answer("Cancel");
+    dock_quit(&mut window);
+    window.answer("Cancel");
+    assert_eq!(quits(&mut window), 2);
+}
+
+#[gpui_kit::test]
 fn print_has_what_was_typed_so_far(cx: &mut TestAppContext) {
     let mut window = TestWindow::with_form(cx, WIDE);
     window.type_name("Jordan");

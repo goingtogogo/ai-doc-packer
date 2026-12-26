@@ -530,12 +530,13 @@ impl State {
                 if !self.is_shown(&file) {
                     return false;
                 }
-                match self.form.take_filled(&values, result) {
-                    None => return false,
-                    Some(result) => self.fill_failed = result.is_err(),
-                }
+                let Some(result) = self.form.take_filled(&values, result) else {
+                    return false;
+                };
+                // Stays until the next box, as the rest of the form is filled in right after.
+                self.fill_failed |= result.is_err();
                 self.ask();
-                if self.fill_failed {
+                if result.is_err() {
                     self.look_again();
                 }
                 true
@@ -1477,14 +1478,30 @@ mod tests {
     fn a_box_that_cannot_be_filled_in_says_so_until_the_next_one() {
         let dir = tempfile::TempDir::new().unwrap();
         let (mut state, _results) = show_form(&dir);
+        let fail = |state: &mut State| {
+            let to_fill = state.to_fill().unwrap();
+            state.drawn(Done::Filled {
+                file: to_fill.file,
+                values: to_fill.values,
+                result: Err(doc_packer_core::preview::CantFill),
+            });
+        };
         state.fill_in(TICK, Value::Tick(true));
-        let to_fill = state.to_fill().unwrap();
-        state.drawn(Done::Filled {
-            file: to_fill.file,
-            values: to_fill.values,
-            result: Err(doc_packer_core::preview::CantFill),
-        });
+        fail(&mut state);
         assert!(state.fill_failed() && !state.form().is_unsaved());
+
+        // The box before it is filled in after all, and the message stays.
+        state.fill_in(TICK, Value::Tick(true));
+        state.fill_in(BoxId { page: 0, index: 99 }, Value::Tick(true));
+        fail(&mut state);
+        let to_fill = state.to_fill().unwrap();
+        assert!(to_fill.values.list() == [(TICK, Value::Tick(true))]);
+        state.drawn(Done::Filled {
+            file: to_fill.file.clone(),
+            values: to_fill.values.clone(),
+            result: to_fill.make(),
+        });
+        assert!(state.fill_failed() && state.form().is_unsaved());
         state.fill_in(TICK, Value::Tick(true));
         assert!(!state.fill_failed());
     }

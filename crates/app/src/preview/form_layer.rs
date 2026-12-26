@@ -318,8 +318,8 @@ impl Preview {
     pub(super) fn render_form_bar(&self, cx: &mut Context<Self>) -> Option<Div> {
         let failed = self.state.fill_failed().then(|| {
             hint(
-                "The app can't fill in that box, so it is as it was before. The rest of the form \
-                 is kept.",
+                "The app can't fill in that box, so it is as it was before. Check the rest of the \
+                 form before you save a copy.",
                 cx,
             )
             .flex_1()

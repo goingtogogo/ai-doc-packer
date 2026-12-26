@@ -156,7 +156,7 @@ Principles: minimal chrome, keyboard-first, instant. No branding work in MVP bey
   Progress (with Cancel) while indexing or classifying, and messages worth reading (an
   empty folder, an error).
 - **Keyboard:** `⌘K` focus agent input, `⌘O` add folder, `⌘↩` apply plan, `⌘Z` undo the last
-  apply, move, rename, paste or filled copy (in a text box: the typing), `↑/↓` list nav, `/` filter,
+  apply, move, rename, paste or filled copy (in a text box, typing first), `↑/↓` list nav, `/` filter,
   `Space` preview, `⌘Y` Quick Look. In the preview: `Page Up`/`Page Down`, `Home`/`End` scroll,
   `⌘+`/`⌘−`/`⌘0` zoom, `⌘L`/`⌘R` rotate the view, `⌘F` search the file, `⌘C` copy selected
   text, `⌘P` print.
