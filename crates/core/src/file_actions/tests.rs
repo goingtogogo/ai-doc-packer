@@ -15,6 +15,11 @@ thread_local! {
     pub(super) static NO_SAFE_RENAME: Cell<bool> = const { Cell::new(false) };
 }
 
+/// Where the files were until the undo.
+fn undone_paths(report: &ActionUndoReport) -> Vec<PathBuf> {
+    report.undone.iter().map(|file| file.to.clone()).collect()
+}
+
 /// An added folder `docs/` holding `passport.pdf` and an empty `visa/`, indexed.
 struct Setup {
     _dir: TempDir,
@@ -216,7 +221,7 @@ fn undo_puts_a_moved_file_back_with_its_index_row() {
     .unwrap();
     let undone = undo_action(&s.db, &s.roots(), report.operation_id).unwrap();
 
-    assert_eq!(undone.undone, vec![s.path("visa/passport.pdf")]);
+    assert_eq!(undone_paths(&undone), [s.path("visa/passport.pdf")]);
     assert_eq!(fs::read(s.path("passport.pdf")).unwrap(), b"passport bytes");
     assert!(!s.path("visa/passport.pdf").exists());
     assert_eq!(s.indexed_paths(), vec![s.path("passport.pdf")]);
@@ -271,7 +276,7 @@ fn a_copy_is_indexed_and_undo_removes_it() {
     );
 
     let undone = undo_action(&s.db, &s.roots(), report.operation_id).unwrap();
-    assert_eq!(undone.undone, vec![s.path("passport-2.pdf")]);
+    assert_eq!(undone_paths(&undone), [s.path("passport-2.pdf")]);
     assert!(!s.path("passport-2.pdf").exists());
     assert!(s.path("passport.pdf").exists());
     assert_eq!(s.indexed_paths(), vec![s.path("passport.pdf")]);
@@ -317,7 +322,7 @@ fn undo_of_a_copy_follows_its_source_when_the_user_moves_it() {
     .unwrap();
     let undone = undo_action(&s.db, &s.roots(), copied.operation_id).unwrap();
 
-    assert_eq!(undone.undone, vec![s.path("visa/passport.pdf")]);
+    assert_eq!(undone_paths(&undone), [s.path("visa/passport.pdf")]);
     assert_eq!(
         fs::read(s.path("visa/passport-2.pdf")).unwrap(),
         b"passport bytes"
@@ -530,7 +535,7 @@ fn a_dropped_file_is_copied_in_from_anywhere_and_undo_removes_only_the_copy() {
     assert_eq!(fs::read(&letter).unwrap(), b"letter bytes");
 
     let undone = undo_action(&s.db, &s.roots(), report.operation_id).unwrap();
-    assert_eq!(undone.undone, vec![copy.clone()]);
+    assert_eq!(undone_paths(&undone), std::slice::from_ref(&copy));
     assert!(!copy.exists());
     assert!(letter.exists());
 }
@@ -766,7 +771,7 @@ fn undo_keeps_the_copy_while_the_originals_drive_is_ejected() {
     // The drive is back.
     original_is_now_at(on_a_stick, letter.to_str().unwrap());
     let undone = undo_action(&s.db, &s.roots(), report.operation_id).unwrap();
-    assert_eq!(undone.undone, vec![copy.clone()]);
+    assert_eq!(undone_paths(&undone), std::slice::from_ref(&copy));
     assert!(!copy.exists());
 }
 
@@ -815,4 +820,23 @@ fn a_drop_onto_a_linked_folder_that_leads_outside_is_refused() {
     let err = copy_dropped_files(&s.db, &s.roots(), &[letter], &s.path("visa")).unwrap_err();
     assert!(matches!(err, ActionError::TargetOutside { .. }), "{err}");
     assert!(names(&moved_out).is_empty());
+}
+
+#[test]
+fn an_undo_names_the_path_a_later_rename_gave_the_file() {
+    let s = Setup::new();
+    let rename = |from: &str, to| rename_file(&s.db, &s.roots(), &s.path(from), to).unwrap();
+    let first = rename("passport.pdf", "x.pdf");
+    let second = rename("x.pdf", "y.pdf");
+    fs::write(s.path("x.pdf"), b"another file").unwrap();
+    let undo = |id| undo_action(&s.db, &s.roots(), id).unwrap();
+    assert_eq!(
+        undo(second.operation_id).kept[0].reason,
+        UndoKeep::OldPlaceTaken
+    );
+    let back = DoneFile {
+        from: s.path("passport.pdf"),
+        to: s.path("y.pdf"),
+    };
+    assert_eq!(undo(first.operation_id).undone, [back]);
 }

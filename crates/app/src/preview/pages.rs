@@ -215,17 +215,30 @@ impl Pages {
         first..end.max(first + 1).min(self.count())
     }
 
-    /// The page in the middle of the view: the "3" of "3 / 12".
-    pub fn in_the_middle(&self, offset_y: f32) -> usize {
-        self.page_at(self.middle(offset_y))
+    /// The "3" of "3 / 12": the first page that is at least half in view. Zoomed in there may be
+    /// none, and then it is the one in the middle. At the very bottom it is the last page.
+    pub fn current(&self, offset_y: f32) -> usize {
+        let (_, offset_y) = self.clamp((0.0, offset_y));
+        let furthest = self.inner_height() - self.content_height();
+        if furthest < 0.0 && offset_y < furthest + 0.5 {
+            return self.count() - 1;
+        }
+        let top = -offset_y - self.padding;
+        let bottom = top + self.view.height;
+        let is_half_in_view = |&page: &usize| {
+            let (start, height) = (self.tops[page], self.heights[page]);
+            (start + height).min(bottom) - start.max(top) >= height / 2.0
+        };
+        let first = self.on_screen(offset_y).find(is_half_in_view);
+        first.unwrap_or_else(|| self.page_at(self.middle(offset_y)))
     }
 
-    /// The page a turn keeps: the one in the middle. Turned pages can be shorter and bring the
-    /// next one there, so while the view stays put it is the page of the last turn.
+    /// The page a turn keeps: the one the count names. Turned pages can be shorter and change
+    /// that, so while the view stays put it is the page of the last turn.
     pub fn page_to_turn(&self, offset_y: f32, last: Option<LastTurn>) -> usize {
         match last {
             Some(last) if (last.offset_y - offset_y).abs() < 1.0 => last.page,
-            _ => self.in_the_middle(offset_y),
+            _ => self.current(offset_y),
         }
     }
 
@@ -361,12 +374,28 @@ mod tests {
     }
 
     #[test]
-    fn the_count_names_the_page_in_the_middle() {
+    fn the_count_names_the_first_page_that_is_half_in_view() {
         let pages = portrait(12, 100.0);
-        assert_eq!(pages.in_the_middle(0.0), 0);
-        assert_eq!(pages.in_the_middle(-111.0), 0);
-        assert_eq!(pages.in_the_middle(-112.0), 1);
-        assert_eq!(pages.in_the_middle(-1e9), 11);
+        assert_eq!(pages.current(0.0), 0);
+        // 10 points of padding, then half of the page's 302.
+        assert_eq!(pages.current(-161.0), 0);
+        assert_eq!(pages.current(-162.0), 1);
+        assert_eq!(pages.current(-1e9), 11);
+        // Small pages: several fit, and a click on a thumbnail names the page clicked.
+        let small = portrait(12, 50.0);
+        assert_eq!(small.current(0.0), 0);
+        assert_eq!(small.current(small.offset_of(3)), 3);
+        assert_eq!(small.current(-1e9), 11);
+        // Zoomed in no page is ever half in view, so it is the one in the middle.
+        let large = portrait(12, 400.0);
+        assert_eq!(large.current(0.0), 0);
+        assert_eq!(large.current(-(large.tops[1] - 201.0)), 0);
+        assert_eq!(large.current(-(large.tops[1] - 199.0)), 1);
+        assert_eq!(large.current(-1e9), 11);
+        // A turn keeps the page the count names, not the one in the middle.
+        assert_eq!(small.page_to_turn(0.0, None), 0);
+        // All pages fit, so the top is also the bottom.
+        assert_eq!(portrait(2, 50.0).current(0.0), 0);
     }
 
     #[test]
@@ -384,7 +413,7 @@ mod tests {
         for percent in [50.0, 200.0, 400.0] {
             let after = portrait(12, percent);
             let (x, y) = after.follow(&before, (0.0, start), Hold::Middle);
-            assert_eq!(after.in_the_middle(y), 5, "{percent}%");
+            assert_eq!(after.page_at(after.middle(y)), 5, "{percent}%");
             let middle = after.tops[5] + after.heights[5] / 2.0;
             assert!((after.middle(y) - middle).abs() < 0.5, "{percent}%");
             let (x, y) = before.follow(&after, (x, y), Hold::Middle);

@@ -29,7 +29,7 @@ impl Preview {
                 .on_click(cx.listener(|preview, _, _, cx| preview.toggle_thumbs(cx)))
         });
         let count = self.pages.as_ref().filter(|_| is_pdf).map(|pages| {
-            let page = pages.in_the_middle(offset(&self.scroll).1) + 1;
+            let page = pages.current(offset(&self.scroll).1) + 1;
             hint(format!("{page} / {}", pages.count()), cx)
         });
         h_flex()

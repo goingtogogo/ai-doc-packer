@@ -8,6 +8,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use async_channel::Receiver;
+use doc_packer_core::index::file_name;
 use doc_packer_core::preview::{Area, BoxId, PageSize, PreviewError, Value};
 use gpui_kit::{RenderImage, SharedString};
 
@@ -299,6 +300,23 @@ impl State {
         }
     }
 
+    /// The user moved or renamed the shown file. What they see and filled in stays.
+    pub fn file_moved(&mut self, to: &Path) {
+        let Some(shown) = &mut self.shown else { return };
+        // With another ending it opens as another kind of file.
+        if is_pdf(&shown.details.path) != is_pdf(to) {
+            return;
+        }
+        shown.details.path = to.to_path_buf();
+        shown.details.name = file_name(to).into();
+        if let Some(old) = shown.file.take() {
+            let new = old.moved_to(to);
+            self.cache.file_moved(&old, &new);
+            shown.file = Some(new);
+        }
+        self.ask();
+    }
+
     /// Looks at the shown file on disk again; true if it was edited, deleted or downloaded.
     pub fn look_again(&mut self) -> bool {
         // The unsaved values belong to the version in memory, whatever happens to the file.
@@ -385,8 +403,10 @@ impl State {
     fn ask(&mut self) {
         let jobs = self.missing_jobs().into_iter();
         let (pdfs, photos) = jobs.partition(|job| is_pdf(&job.file().path));
-        self.pdfs.only(pdfs);
-        self.photos.only(photos);
+        let file = self.shown.as_ref().and_then(|shown| shown.file.as_ref());
+        let in_memory = file.and_then(|file| self.form.in_memory(file));
+        self.pdfs.only(pdfs, in_memory);
+        self.photos.only(photos, None);
     }
 
     /// Everything still to do, the most important first.
@@ -1531,5 +1551,67 @@ mod tests {
             pdf: Err(doc_packer_core::preview::CantFill),
         });
         assert!(state.form().boxes(0).is_empty());
+    }
+
+    #[test]
+    fn a_file_the_user_renames_keeps_its_picture_and_goes_on_from_the_new_path() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let [old, new] = ["a.pdf", "z.pdf"].map(|name| dir.path().join(name));
+        std::fs::write(&old, blank_pdf(2, (300, 600))).unwrap();
+        let (mut state, results) = State::new();
+        show(&mut state, old.clone());
+        draw(&mut state, &results, 1);
+
+        std::fs::rename(&old, &new).unwrap();
+        state.file_moved(&new);
+        assert_eq!(state.path(), Some(new.as_path()));
+        assert_eq!(state.shown().unwrap().details.name, "z.pdf");
+        assert!(is_ready(&mut state));
+        assert!(!state.look_again(), "the file itself did not change");
+        state.look_at(Look {
+            on_screen: 0..2,
+            around: 0..2,
+            ..state.look().clone()
+        });
+        assert!(draw(&mut state, &results, 1));
+        assert_eq!(width_of(&mut state, 1, WIDTH), Some(WIDTH));
+
+        // As a photo it opens in another way, so it is not the same file to the preview.
+        state.file_moved(&dir.path().join("z.jpg"));
+        assert_eq!(state.path(), Some(new.as_path()));
+    }
+
+    #[test]
+    fn a_file_renamed_while_it_is_being_drawn_is_still_drawn() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let [old, new] = ["a.pdf", "z.pdf"].map(|name| dir.path().join(name));
+        std::fs::write(&old, blank_pdf(2, (300, 600))).unwrap();
+        let (mut state, results) = State::new();
+        show(&mut state, old.clone());
+        std::fs::rename(&old, &new).unwrap();
+        state.file_moved(&new);
+        while !is_ready(&mut state) {
+            state.drawn(next_result(&results));
+        }
+    }
+
+    /// The new name is on disk before the list says so.
+    #[test]
+    fn a_file_found_gone_comes_back_when_the_list_has_its_new_path() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let [old, new] = ["a.pdf", "z.pdf"].map(|name| dir.path().join(name));
+        std::fs::write(&old, blank_pdf(2, (300, 600))).unwrap();
+        let (mut state, results) = State::new();
+        show(&mut state, old.clone());
+        let before = FileVersion::look_up(&old).unwrap();
+        std::fs::rename(&old, &new).unwrap();
+        state.drawn(Done::Changed(before));
+        assert!(matches!(state.shown().unwrap().content, Content::Failed(_)));
+
+        state.file_moved(&new);
+        assert!(state.look_again());
+        while !is_ready(&mut state) {
+            state.drawn(next_result(&results));
+        }
     }
 }

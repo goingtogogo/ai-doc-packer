@@ -3,9 +3,11 @@
 use doc_packer_core::preview::{BoxId, BoxKind, PreviewFile};
 
 use super::*;
+use crate::preview::TEXT_REFUSED;
 use crate::preview::form::{BoxNow, Made};
 use crate::preview::print::fake_panel;
 use crate::preview::test_pdf::{form_pdf, long_form_pdf};
+use crate::preview::texts::Count;
 
 const NAME: &str = "box-0-0";
 const TICK: &str = "box-0-1";
@@ -22,16 +24,6 @@ impl TestWindow {
         let mut window = TestWindow::with_first_file(cx, width, A4, form_pdf());
         window.wait_for("the boxes", |window| window.boxes().len() == 6);
         window
-    }
-
-    fn wait_for(&mut self, what: &str, ready: impl Fn(&mut TestWindow) -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while !ready(self) {
-            assert!(Instant::now() < deadline, "waited for {what}");
-            std::thread::sleep(Duration::from_millis(2));
-            self.cx.run_until_parked();
-            self.cx.update(|window, cx| window.render_frame(cx));
-        }
     }
 
     fn boxes(&mut self) -> Vec<String> {
@@ -70,18 +62,6 @@ impl TestWindow {
         self.type_text(name);
     }
 
-    fn status(&mut self) -> String {
-        self.cx.update(|_, cx| {
-            let library = self.workspace.read(cx).library.read(cx);
-            library.status().to_string()
-        })
-    }
-
-    fn is_acting(&mut self) -> bool {
-        self.cx
-            .update(|_, cx| self.workspace.read(cx).library.read(cx).is_acting())
-    }
-
     fn answer(&mut self, answer: &str) {
         let (question, _) = self.cx.pending_prompt().expect("a question");
         assert_eq!(question, QUESTION);
@@ -96,7 +76,7 @@ impl TestWindow {
         place.is_some_and(|place| pages.contains(&place.center()))
     }
 
-    fn scroll_down(&mut self, far: f32) {
+    pub(super) fn scroll_down(&mut self, far: f32) {
         let position = self.page_middle();
         self.cx.simulate_event(gpui_kit::ScrollEvent {
             position,
@@ -118,15 +98,7 @@ impl TestWindow {
     }
 
     fn rename_b(&mut self) {
-        let action = FileAction::Rename {
-            file: self.path_of("b.pdf"),
-            new_name: "c.pdf".into(),
-        };
-        self.cx.update(|_, cx| {
-            let library = self.workspace.read(cx).library.clone();
-            library.update(cx, |library, cx| library.run_file_action(action, cx));
-        });
-        self.wait_for("the rename", |window| !window.is_acting());
+        self.rename("b.pdf", "c.pdf");
         assert!(self.files().contains(&"c.pdf".to_string()));
     }
 
@@ -571,20 +543,15 @@ fn cmd_enter_in_a_box_does_not_apply(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn letters_no_pdf_can_hold_do_not_empty_the_box(cx: &mut TestAppContext) {
     let mut window = TestWindow::with_form(cx, WIDE);
-    let paste = |window: &mut TestWindow, text: &str| {
-        let item = gpui_kit::ClipboardItem::new_string(text.to_string());
-        window.cx.update(|_, cx| cx.write_to_clipboard(item));
-        window.press("cmd-v");
-    };
     window.click_middle(NAME);
-    paste(&mut window, "\u{feff}Jor\u{c}dan");
+    window.paste("\u{feff}Jor\u{c}dan");
     assert_eq!(window.boxes()[0], "Jor dan");
     // Cleaning the text drops the box's undo steps, as they no longer fit it.
     window.press("cmd-z");
     assert_eq!(window.boxes()[0], "Jor dan");
     window.click_middle(LONG);
     window.type_text("é");
-    paste(&mut window, "a\u{1}b\r\nc");
+    window.paste("a\u{1}b\r\nc");
     assert_eq!(window.boxes()[4], "éa b\nc");
     window.press("cmd-z");
     assert_eq!(window.boxes()[4], "éa b\nc");
@@ -661,12 +628,12 @@ fn a_text_that_cannot_go_in_stays_and_is_never_left_out_of_a_copy(cx: &mut TestA
     });
     assert_eq!(window.boxes()[0], "Jordan");
     window.press("cmd-p");
-    let (message, _) = window.cx.pending_prompt().expect("a message");
-    assert!(message.contains("Nothing was printed"));
+    let message = window.cx.pending_prompt().expect("a message");
+    assert_eq!(message, ("Nothing was printed".into(), TEXT_REFUSED.into()));
     window.cx.simulate_prompt_answer("OK");
     window.press("cmd-q");
     window.answer("Save a copy");
-    assert!(window.status().contains("the text in the red box"));
+    assert!(window.status().ends_with(TEXT_REFUSED));
     assert_eq!(window.files(), ONLY_THE_FILES);
     assert_eq!(window.quits(), 0);
     window.type_name(" B");
@@ -790,4 +757,55 @@ fn what_is_typed_during_a_save_is_still_unsaved(cx: &mut TestAppContext) {
     window.answer("Save a copy");
     window.wait_for("the quit", |window| window.quits() == 1);
     assert_eq!(window.files().len(), 5);
+}
+
+#[gpui_kit::test]
+fn a_form_the_user_renames_stays_and_its_copy_gets_the_new_name(cx: &mut TestAppContext) {
+    let mut window = TestWindow::with_form(cx, WIDE);
+    window.type_name("Jordan");
+    window.rename("a.pdf", "z.pdf");
+    window.check_file("z.pdf");
+    assert!(!window.cx.has_pending_prompt());
+    assert!(window.is_unsaved());
+    assert_eq!(window.boxes()[0], "Jordan");
+
+    window.save();
+    assert_eq!(window.saved_name("z (filled).pdf"), "Jordan");
+    let files = ["b.pdf", "visa", "z (filled).pdf", "z.pdf"];
+    assert_eq!(window.files(), files);
+    window.index_again();
+    window.check_file("z.pdf");
+}
+
+/// The user filled in the version in memory, so that is the one to read and search.
+#[gpui_kit::test]
+fn an_unsaved_form_can_be_read_and_searched_after_its_file_is_gone(cx: &mut TestAppContext) {
+    let mut window = TestWindow::with_first_file(cx, WIDE, A4, long_form_pdf(6));
+    window.wait_for("the boxes", |window| window.boxes().len() == 6);
+    window.type_name("Jordan");
+    fs::remove_file(window.path_of("a.pdf")).unwrap();
+    window.scroll_down(4000.0);
+    assert!(window.on_screen().page > 3);
+    window.all_drawn();
+
+    window.press("cmd-f");
+    window.paste("tax");
+    window.wait_for_count(Some(Count::NoMatches));
+    assert_eq!(window.boxes()[0], "Jordan");
+}
+
+/// Each run does the save and the rename in another order.
+#[gpui_kit::test(iterations = 12)]
+fn a_rename_during_a_save_gives_the_copy_the_new_name(cx: &mut TestAppContext) {
+    let mut window = TestWindow::with_form(cx, WIDE);
+    window.click_middle(TICK);
+    window.start_saving();
+    window.rename("a.pdf", "z.pdf");
+    window.wait_for("the save", |window| !window.is_acting());
+    if window.is_unsaved() {
+        // The app was busy with the rename.
+        window.save();
+    }
+    let files = ["b.pdf", "visa", "z (filled).pdf", "z.pdf"];
+    assert_eq!(window.files(), files);
 }

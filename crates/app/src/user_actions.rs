@@ -101,6 +101,15 @@ impl WaitingDrops {
     }
 }
 
+/// The path a file had, and the one it has now.
+pub type Moved = (PathBuf, PathBuf);
+
+/// Where the file is after these moves, which are in the order they were made.
+pub fn new_path(path: PathBuf, moved: &[Moved]) -> PathBuf {
+    let follow = |path, (from, to): &Moved| if path == *from { to.clone() } else { path };
+    moved.iter().fold(path, follow)
+}
+
 /// What an action did, for the status line and ⌘Z.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActionOutcome {
@@ -108,6 +117,8 @@ pub struct ActionOutcome {
     pub operation_id: Option<i64>,
     /// The action's paths inside the added folders, so ⌘Z can forget it when one is removed.
     pub paths: Vec<PathBuf>,
+    /// The files the user moved or renamed.
+    pub moved: Vec<Moved>,
     pub message: String,
 }
 
@@ -136,6 +147,7 @@ pub fn run_action(
             return Ok(saved.unwrap_or_else(|err| ActionOutcome {
                 operation_id: None,
                 paths: Vec::new(),
+                moved: Vec::new(),
                 message: format!("The filled copy was not saved: {}", save_error_text(&err)),
             }));
         }
@@ -143,7 +155,12 @@ pub fn run_action(
             ("Renamed", rename_file(&open()?, roots, file, new_name)?)
         }
     };
-    Ok(outcome(verb, &report))
+    let mut outcome = outcome(verb, &report);
+    if matches!(action, FileAction::Move { .. } | FileAction::Rename { .. }) {
+        let done = report.done.into_iter();
+        outcome.moved = done.map(|file| (file.from, file.to)).collect();
+    }
+    Ok(outcome)
 }
 
 fn save_filled(
@@ -231,6 +248,7 @@ fn run_drop(db_path: &Path, roots: &[PathBuf], files: &[PathBuf], target: &Path)
         Err(err) => ActionOutcome {
             operation_id: None,
             paths: Vec::new(),
+            moved: Vec::new(),
             message: drop_error_text(&err, target),
         },
     }
@@ -304,6 +322,7 @@ fn set_type(db: &IndexDb, file: &Path, doc_type: DocType) -> anyhow::Result<Acti
     Ok(ActionOutcome {
         operation_id: None,
         paths: Vec::new(),
+        moved: Vec::new(),
         message,
     })
 }
@@ -312,6 +331,8 @@ fn set_type(db: &IndexDb, file: &Path, doc_type: DocType) -> anyhow::Result<Acti
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UndoOutcome {
     pub message: String,
+    /// The files it moved back.
+    pub moved: Vec<Moved>,
     /// A file was kept only because the OS refused or its original can't be read right now,
     /// so ⌘Z may try again.
     pub retry_possible: bool,
@@ -321,8 +342,16 @@ pub struct UndoOutcome {
 pub fn undo(db_path: &Path, roots: &[PathBuf], operation_id: i64) -> anyhow::Result<UndoOutcome> {
     let db = IndexDb::open(db_path)?;
     let report = undo_action(&db, roots, operation_id)?;
+    let moved = match report.kind {
+        ActionKind::Move | ActionKind::Rename => {
+            let undone = report.undone.iter().cloned();
+            undone.map(|file| (file.to, file.from)).collect()
+        }
+        ActionKind::Copy | ActionKind::Fill => Vec::new(),
+    };
     Ok(UndoOutcome {
         message: undo_message(&report),
+        moved,
         retry_possible: report.kept.iter().any(|kept| {
             matches!(
                 kept.reason,
@@ -370,6 +399,7 @@ fn outcome(verb: &str, report: &ActionReport) -> ActionOutcome {
             .iter()
             .flat_map(|done| [done.from.clone(), done.to.clone()])
             .collect(),
+        moved: Vec::new(),
         message: parts.join(" · "),
     }
 }
@@ -1008,5 +1038,13 @@ mod tests {
             "{err:#}"
         );
         assert!(root.join("passport.pdf").exists());
+    }
+
+    #[test]
+    fn a_file_is_followed_through_all_its_moves() {
+        let moved = [("/a", "/b"), ("/x", "/y"), ("/b", "/c")];
+        let moved = moved.map(|(from, to)| (PathBuf::from(from), PathBuf::from(to)));
+        assert_eq!(new_path("/a".into(), &moved), Path::new("/c"));
+        assert_eq!(new_path("/other".into(), &moved), Path::new("/other"));
     }
 }

@@ -19,7 +19,7 @@ use crate::indexer::{
 };
 use crate::rows::{ListGeneration, Row};
 use crate::settings::{self, Settings};
-use crate::user_actions::{FileAction, clean_up, error_text, run_action, undo};
+use crate::user_actions::{FileAction, Moved, clean_up, error_text, new_path, run_action, undo};
 
 /// Why a chat message can't start: something to wait for or do first, or a real fault.
 #[derive(Debug, Clone, PartialEq)]
@@ -68,6 +68,8 @@ pub enum LibraryEvent {
     RowsChanged {
         /// The user did not ask for this change, so the list must not scroll away.
         keep_scroll: bool,
+        /// The files the user moved or renamed since the last one.
+        moved: Vec<Moved>,
     },
     /// An index run finished: the root starts classifying what is new (spec §7, steps 1–3).
     /// `agreed` are the hashes of the files in the folders the user just added.
@@ -98,6 +100,8 @@ pub struct Library {
     generation: ListGeneration,
     /// The user's moves, renames and copies this session, newest last, for ⌘Z.
     actions: Vec<UndoStep>,
+    /// The user's moves and renames since the last `RowsChanged`.
+    moved: Vec<Moved>,
     /// A move, rename, copy or its undo is running; only one at a time.
     acting: bool,
     /// The add-folder dialog is open; its answer starts an index run.
@@ -145,6 +149,7 @@ impl Library {
             copying: None,
             generation: ListGeneration::default(),
             actions: Vec::new(),
+            moved: Vec::new(),
             acting: false,
             choosing: false,
             _load: Task::ready(()),
@@ -273,6 +278,7 @@ impl Library {
                                 paths: outcome.paths,
                             });
                         }
+                        library.moved.extend(outcome.moved);
                         library.show_result(outcome.message, is_drop);
                     }
                     Err(err) => library.replace_status(error_text(&err)),
@@ -308,6 +314,7 @@ impl Library {
                 library.acting = false;
                 let message = match result {
                     Ok(outcome) => {
+                        library.moved.extend(outcome.moved);
                         // Like Apply: a file the OS refused can be tried again with ⌘Z.
                         if outcome.retry_possible {
                             library.actions.push(step);
@@ -325,6 +332,11 @@ impl Library {
             });
         });
         cx.notify();
+    }
+
+    /// Where a file from the list is, also right after a move, before the list shows it.
+    pub fn path_now(&self, path: PathBuf) -> PathBuf {
+        new_path(path, &self.moved)
     }
 
     pub fn db_path(&self) -> Option<PathBuf> {
@@ -384,7 +396,8 @@ impl Library {
 
     fn set_rows(&mut self, rows: Vec<Row>, keep_scroll: bool, cx: &mut Context<Self>) {
         self.rows = rows.into();
-        cx.emit(LibraryEvent::RowsChanged { keep_scroll });
+        let moved = std::mem::take(&mut self.moved);
+        cx.emit(LibraryEvent::RowsChanged { keep_scroll, moved });
         cx.notify();
     }
 
@@ -807,6 +820,7 @@ mod tests {
             copying: None,
             generation: ListGeneration::default(),
             actions: Vec::new(),
+            moved: Vec::new(),
             acting: false,
             choosing: false,
             _load: Task::ready(()),
