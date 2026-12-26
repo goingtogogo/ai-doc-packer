@@ -167,7 +167,7 @@ fn sample_classification(level: u8) -> Classification {
             evidence: Some("Title 'P60 End of Year Certificate'".into()),
         },
         fallback_level: level,
-        model: "MiniMaxAI/MiniMax-M3".into(),
+        model: "deepseek-ai/DeepSeek-V4.1-Flash-1017".into(),
         prompt_version: Some("classify-v1".into()),
         by_hand: false,
     }
@@ -182,7 +182,7 @@ fn a_classification_round_trips_and_a_new_one_replaces_it() {
     assert_eq!(db.classification("other").unwrap(), None);
 
     let mut second = sample_classification(2);
-    second.model = "Qwen/Qwen3.8-27B".into();
+    second.model = "nvidia/Nemotron-3.5-Super-VL".into();
     db.store_classification("h1", &second).unwrap();
     assert_eq!(db.classification("h1").unwrap(), Some(second));
 }
@@ -200,7 +200,7 @@ fn a_type_set_by_hand_is_read_over_the_model_answer_and_outlives_a_new_one() {
     assert_eq!(read.fields.confidence, 1.0);
     // Only the type is the user's: dates and names stay the model's, for the rules.
     assert_eq!(read.fields.period_end, NaiveDate::from_ymd_opt(2025, 4, 5));
-    assert_eq!(read.model, "MiniMaxAI/MiniMax-M3");
+    assert_eq!(read.model, "deepseek-ai/DeepSeek-V4.1-Flash-1017");
 
     db.store_classification("h1", &sample_classification(1))
         .unwrap();

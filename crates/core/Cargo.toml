@@ -67,8 +67,8 @@ security-framework = "3"
 objc2-core-foundation = "0.3"
 objc2-core-graphics = { version = "0.3", features = ["CGPDFDocument", "CGPDFPage", "CGContext", "CGBitmapContext", "CGColorSpace", "CGImage", "CGGeometry", "CGAffineTransform", "CGDataProvider", "CGDataConsumer", "CGPDFContext"] }
 objc2-image-io = "0.3"
-# Joins a pack into one PDF. PDFKit keeps signatures and filled form fields, which drawing
-# the pages with CoreGraphics would drop. No AppKit features: core stays free of UI.
+# PDFKit draws the preview column (docs/specs/preview.md) and joins a pack into one PDF: it
+# keeps signatures and form fields, which CoreGraphics would drop. No AppKit features here.
 objc2 = "0.6.5"
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSData"] }
-objc2-pdf-kit = { version = "0.3.2", default-features = false, features = ["PDFDocument", "PDFPage"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSData", "NSURL", "NSString"] }
+objc2-pdf-kit = { version = "0.3.2", default-features = false, features = ["PDFDocument", "PDFPage", "objc2-core-foundation", "objc2-core-graphics"] }

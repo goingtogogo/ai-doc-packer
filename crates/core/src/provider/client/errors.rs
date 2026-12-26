@@ -76,8 +76,9 @@ pub(super) fn find_source<'e, T: std::error::Error + 'static>(
     None
 }
 
-/// The failure as the server put it, for `ErrorProbe` only: status and raw body.
-pub(super) fn error_detail(error: &rig_core::ProviderError) -> String {
+/// The failure as the server put it, for `ErrorProbe` only: status and raw body, with the
+/// API key hidden in case the server quotes it.
+pub(super) fn error_detail(error: &rig_core::ProviderError, key: &str) -> String {
     use rig_core::ProviderError as Rig;
     let detail = match error {
         Rig::ProviderResponse(response)
@@ -91,6 +92,12 @@ pub(super) fn error_detail(error: &rig_core::ProviderError) -> String {
             (None, _) => format!("{error}"),
         },
         other => format!("{other}"),
+    };
+    // Before the cut, which could leave half a key that no longer matches.
+    let detail = if key.is_empty() {
+        detail
+    } else {
+        detail.replace(key, "<key hidden>")
     };
     detail.chars().take(MAX_PROBE_CHARS).collect()
 }

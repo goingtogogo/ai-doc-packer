@@ -65,6 +65,7 @@ pub fn run(args: AskArgs) -> anyhow::Result<()> {
     let backend = make_backend(
         args.provider.provider,
         args.provider.mock_script.as_deref(),
+        args.provider.key_from_stdin,
         args.provider.record,
         args.provider.replay,
         &config,

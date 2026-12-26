@@ -108,6 +108,26 @@ fn an_exported_pdf_in_an_added_folder_is_never_indexed() {
             .map(|found| found.path)
             .collect();
     assert_eq!(indexed, [s.docs.join("passport.pdf")]);
+    // Or the folder watcher would index again and again.
+    assert!(s.db.matches_disk(&[&s.docs]).unwrap());
+    fs::write(s.docs.join("new.pdf"), b"new").unwrap();
+    assert!(!s.db.matches_disk(&[&s.docs]).unwrap());
+}
+
+#[test]
+fn an_export_that_takes_the_place_of_an_indexed_file_settles_after_one_index_run() {
+    let mut s = setup();
+    fs::write(s.docs.join("pack.pdf"), b"older file").unwrap();
+    s.db.reindex(&[&s.docs]).unwrap();
+    fs::remove_file(s.docs.join("pack.pdf")).unwrap();
+    let (_, file) = save(&s.db, "Pack", &s.docs, b"merged").unwrap();
+    assert_eq!(file.path.file_name().unwrap(), "pack.pdf");
+
+    assert!(!s.db.matches_disk(&[&s.docs]).unwrap());
+    s.db.reindex(&[&s.docs]).unwrap();
+
+    assert!(s.db.files().unwrap().is_empty());
+    assert!(s.db.matches_disk(&[&s.docs]).unwrap());
 }
 
 #[test]

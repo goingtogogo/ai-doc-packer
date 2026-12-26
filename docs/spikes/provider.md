@@ -3,8 +3,9 @@
 Issue #2 · ADR [0003](../decisions/0003-hosted-models.md) · spec §7, §9, §15 Q9
 
 **Status: done. Verdict: GO with one model, `MiniMaxAI/MiniMax-M3.1-Flash`, for
-`classify`, `plan` and `vision`** (section 4). **Superseded on 2026-12-10:** that model was
-removed, and all three roles now use `MiniMaxAI/MiniMax-M3` (see the addendum at the end).
+`classify`, `plan` and `vision`** (section 4). **Superseded:** Nebius removed
+that model, and then its replacement `MiniMaxAI/MiniMax-M3` on 2026-12-21. For the models
+in use now, see [the model choice](../model-choice-2026-12.md).
 
 The docs findings were read on 2026-12-09. The live results come from the owner's two runs
 of `spikes/provider/probe.sh` that day: 26 calls, about $0.02 in total. The agent made no
@@ -358,3 +359,9 @@ stops working, check the catalogue first.
 
 Owner decision: `classify`, `plan` and `vision` all use `MiniMaxAI/MiniMax-M3`. The
 secondary stays `Qwen/Qwen3.8-27B` with thinking off. `pricing.toml` holds the new price.
+
+## Addendum, 2026-12-25: MiniMax-M3 removed too
+
+Nebius removed `MiniMaxAI/MiniMax-M3` on 21 December. The defaults are now
+`deepseek-ai/DeepSeek-V4.1-Flash-1017`, with `nvidia/Nemotron-3.5-Super-VL` as the secondary:
+see [the model choice](../model-choice-2026-12.md).

@@ -57,6 +57,34 @@ export function indexCorpus(ws: Workspace): void {
   }
 }
 
+/** The JSON a live `docpack` printed, or why it failed (never what it printed: that may quote
+ * the provider). The key goes through stdin: other programs can see arguments and env vars. */
+export function runDocpack(args: string[], apiKey: string): unknown {
+  const run = spawnSync(docpackBinary(), [...args, "--key-from-stdin"], {
+    input: apiKey,
+    env: process.env,
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  if (run.error) throw new Error(`cannot run ${docpackBinary()}: build it with \`cargo build -p doc-packer-cli\``);
+  if (run.status !== 0 || run.stdout.trim() === "") return `docpack ${args[0]} exited ${run.status}`;
+  const notJson = `docpack ${args[0]} did not print a JSON object`;
+  let out: unknown;
+  try {
+    out = JSON.parse(run.stdout);
+  } catch {
+    // The parse error quotes what docpack printed, and its message would reach the console.
+    return notJson;
+  }
+  // A string here would be taken for a failure reason, and saved.
+  if (typeof out !== "object" || out === null || Array.isArray(out)) return notJson;
+  // Compared as JSON text after parsing, so an escaped key is found too.
+  if (JSON.stringify(out).includes(JSON.stringify(apiKey).slice(1, -1))) {
+    return `docpack ${args[0]} printed the API key, so its output was dropped`;
+  }
+  return out;
+}
+
 /**
  * The CLI prints absolute paths; the dataset and the results file use paths relative to
  * the corpus. Results are committed, so an absolute path (with the user's home folder)

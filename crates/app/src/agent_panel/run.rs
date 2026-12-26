@@ -15,7 +15,7 @@ use crate::backend::{
 };
 use crate::chat::history_turn;
 use crate::classify_step::ClassifySetup;
-use crate::indexer::ClassifyRun;
+use crate::indexer::{ClassifyRun, FilesToLabel};
 use crate::pipeline::{Event, Message, RunEnd, RunInput, run_message};
 
 impl AgentPanel {
@@ -25,6 +25,7 @@ impl AgentPanel {
         &mut self,
         message: Message,
         settings: RunSettings,
+        files: FilesToLabel,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -79,6 +80,7 @@ impl AgentPanel {
             owner: settings.owner,
             as_of,
             classify,
+            files,
         };
         self.prepare_consent(settings.notice_acknowledged);
         self.stop = Arc::new(AtomicBool::new(false));
@@ -126,6 +128,7 @@ impl AgentPanel {
         &mut self,
         app_dir: &Path,
         notice_acknowledged: bool,
+        files: FilesToLabel,
     ) -> Result<ClassifyRun, String> {
         if let Some(err) = &self.setup_error {
             return Err(err.clone());
@@ -137,6 +140,7 @@ impl AgentPanel {
             consent: self.consent.clone(),
             setup,
             keychain_service: std::env::var(KEYCHAIN_SERVICE_ENV).ok(),
+            files,
         })
     }
 

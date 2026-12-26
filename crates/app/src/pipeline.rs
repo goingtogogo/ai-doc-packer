@@ -26,6 +26,7 @@ use doc_packer_core::verify::verify;
 
 use crate::classify_step::{ClassifySetup, Prepared, index_and_classify};
 use crate::consent::{Consent, notice_gate};
+use crate::indexer::FilesToLabel;
 use crate::meter::metered;
 use crate::plan_card::{PlanCard, saved_card};
 
@@ -103,6 +104,8 @@ pub struct RunInput {
     pub owner: OwnerProfile,
     pub as_of: NaiveDate,
     pub classify: ClassifySetup,
+    /// Which unlabelled files this message may send.
+    pub files: FilesToLabel,
 }
 
 /// How a message ended when it did not fail.
@@ -209,6 +212,10 @@ pub fn run_message(
         Request::Pack(pack) => {
             let result =
                 agent.build_pack_from(&db, &context, pack, documents, &trace, &mut on_event);
+            // Stop may come after the agent's time limit, while its last tool finishes.
+            if stop.load(Ordering::Relaxed) {
+                return Ok(RunEnd::Stopped);
+            }
             match pack_or_fallback(result)? {
                 PackOutcome::Stopped => return Ok(RunEnd::Stopped),
                 PackOutcome::Planned(run) => {
@@ -240,6 +247,9 @@ pub fn run_message(
                 &trace,
                 &mut on_event,
             );
+            if stop.load(Ordering::Relaxed) {
+                return Ok(RunEnd::Stopped);
+            }
             let answer = match result {
                 Ok(answer) => answer,
                 Err(AgentError::Cancelled) => return Ok(RunEnd::Stopped),

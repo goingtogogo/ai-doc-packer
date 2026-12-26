@@ -34,6 +34,9 @@ recorded replies, so they never spend money. The eval code has its own tests (`n
 
 - **Reads your folders, labels each file:** passport, payslip, bank statement, bill and more,
   with the name and dates on it. Scans and photos are read too (HEIC included).
+- **Follows your folders:** while the app is open, a file added, changed or deleted in Finder
+  shows in the list. Up to 20 new files are labelled on their own; for more, the app asks.
+  Drag a file from Finder onto a folder in the list to copy it in.
 - **Chat to find documents** (⌘K): ask a question ("When does my passport expire?") or ask
   for a set ("photo ID and proof of address for a bank account").
 - **Ready packs:** UK visa and rental application, defined in YAML in [`packs/`](packs). You
@@ -42,13 +45,13 @@ recorded replies, so they never spend money. The eval code has its own tests (`n
   covered. The model can't overrule them.
 - **A plan before anything happens:** each slot is shown as ok, problem or missing. Apply
   (⌘↩) copies the files into a new folder with a checklist. Undo (⌘Z) removes only those copies.
-- **A file list like Finder's:** filter, Quick Look (Space), Reveal in Finder, rename, cut,
+- **A file list like Finder's:** filter, preview (Space), Quick Look (⌘Y), Reveal in Finder, rename, cut,
   copy and paste, drag to move. You can fix a wrong label with one click.
 - **Clear on cost:** the footer shows what the session has spent and the model in use.
 
 ## Your files and privacy
 
-- The app reads only the folders you add.
+- The app reads only the folders you add and the files you drag in.
 - The AI can search and suggest, but only you change files. Apply copies a pack into a new
   folder and Undo takes those copies back. Moving or renaming in the app's file list is
   always your own action.

@@ -1,0 +1,1005 @@
+{
+  "kind": "images",
+  "created_at": "2026-12-25T16:54:24.356Z",
+  "config": "[plan]\nmodel = \"deepseek-ai/DeepSeek-V4.1-Flash-1017\"\n\n[classify]\nmodel = \"deepseek-ai/DeepSeek-V4.1-Flash-1017\"\n\n[vision]\nmodel = \"deepseek-ai/DeepSeek-V4.1-Flash-1017\"\ntimeout_secs = 60\n\n[vision.extra]\nreasoning_effort = \"none\"\n\n[secondary]\nmodel = \"nvidia/Nemotron-3.5-Super-VL\"\n",
+  "stop_usd": 0.15,
+  "spent_usd": 0.038845,
+  "stopped": null,
+  "calls": [
+    {
+      "step": "classify",
+      "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+      "fallback_level": 0,
+      "error_kind": "ok",
+      "calls": 36,
+      "median_ms": 2001,
+      "max_ms": 4183
+    },
+    {
+      "step": "extract",
+      "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+      "fallback_level": 0,
+      "error_kind": "ok",
+      "calls": 36,
+      "median_ms": 2304,
+      "max_ms": 6340
+    }
+  ],
+  "passes": [
+    {
+      "pass": 1,
+      "images_sent": 12,
+      "images_finished": 12,
+      "files_right": 11,
+      "cost_usd": 0.01288,
+      "files": [
+        {
+          "file": "jordan/IMG_0412.HEIC",
+          "right": true,
+          "wrong": [],
+          "fallback_level": 0
+        },
+        {
+          "file": "jordan/meme-tests-green.png",
+          "right": true,
+          "wrong": [],
+          "fallback_level": 0
+        },
+        {
+          "file": "jordan/passport-photo.jpg",
+          "right": true,
+          "wrong": [],
+          "fallback_level": 0
+        },
+        {
+          "file": "jordan/payslip-2026-10-scan.png",
+          "right": true,
+          "wrong": [],
+          "fallback_level": 0
+        },
+        {
+          "file": "jordan/scan-2026-12-02.pdf",
+          "right": true,
+          "wrong": [],
+          "fallback_level": 0
+        },
+        {
+          "file": "priya/Scan 14.pdf",
+          "right": true,
+          "wrong": [],
+          "fallback_level": 0
+        },
+        {
+          "file": "priya/WhatsApp Image 2026-12-01.jpg",
+          "right": false,
+          "wrong": [
+            "issue_date: got null, want 2026-11-30"
+          ],
+          "fallback_level": 0
+        },
+        {
+          "file": "priya/brp-scan.png",
+          "right": true,
+          "wrong": [],
+          "fallback_level": 0
+        },
+        {
+          "file": "priya/meme-monday.jpg",
+          "right": true,
+          "wrong": [],
+          "fallback_level": 0
+        },
+        {
+          "file": "priya/passport-old.jpg",
+          "right": true,
+          "wrong": [],
+          "fallback_level": 0
+        },
+        {
+          "file": "priya/receipt-photo.jpg",
+          "right": true,
+          "wrong": [],
+          "fallback_level": 0
+        },
+        {
+          "file": "priya/utility-bill-photo.jpg",
+          "right": true,
+          "wrong": [],
+          "fallback_level": 0
+        }
+      ],
+      "calls": [
+        {
+          "step": "extract",
+          "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+          "fallback_level": 0,
+          "error_kind": "ok",
+          "latency_ms": 3403,
+          "input_tokens": 1108,
+          "output_tokens": 175,
+          "cost_usd": 0.0005424
+        },
+        {
+          "step": "classify",
+          "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+          "fallback_level": 0,
+          "error_kind": "ok",
+          "latency_ms": 3037,
+          "input_tokens": 1061,
+          "output_tokens": 404,
+          "cost_usd": 0.0008031
+        },
+        {
+          "step": "extract",
+          "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+          "fallback_level": 0,
+          "error_kind": "ok",
+          "latency_ms": 1074,
+          "input_tokens": 715,
+          "output_tokens": 42,
+          "cost_usd": 0.0002649
+        },
+        {
+          "step": "classify",
+          "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+          "fallback_level": 0,
+          "error_kind": "ok",
+          "latency_ms": 2026,
+          "input_tokens": 928,
+          "output_tokens": 245,
+          "cost_usd": 0.0005724
+        },
+        {
+          "step": "extract",
+          "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+          "fallback_level": 0,
+          "error_kind": "ok",
+          "latency_ms": 2090,
+          "input_tokens": 1108,
+          "output_tokens": 167,
+          "cost_usd": 0.0005327999999999999
+        },
+        {
+          "step": "classify",
+          "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+          "fallback_level": 0,
+          "error_kind": "ok",
+          "latency_ms": 1024,
+          "input_tokens": 1053,
+          "output_tokens": 89,
+          "cost_usd": 0.0004227
+        },
+        {
+          "step": "extract",
+          "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+          "fallback_level": 0,
+          "error_kind": "ok",
+          "latency_ms": 5406,
+          "input_tokens": 1162,
+          "output_tokens": 200,
+          "cost_usd": 0.0005885999999999999
+        },
+        {
+          "step": "classify",
+          "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+          "fallback_level": 0,
+          "error_kind": "ok",
+          "latency_ms": 3306,
+          "input_tokens": 1086,
+          "output_tokens": 216,
+          "cost_usd": 0.000585
+        },
+        {
+          "step": "extract",
+          "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+          "fallback_level": 0,
+          "error_kind": "ok",
+          "latency_ms": 3075,
+          "input_tokens": 1162,
+          "output_tokens": 200,
+          "cost_usd": 0.0005885999999999999
+        },
+        {
+          "step": "classify",
+          "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+          "fallback_level": 0,
+          "error_kind": "ok",
+          "latency_ms": 1533,
+          "input_tokens": 1086,
+          "output_tokens": 215,
+          "cost_usd": 0.0005838
+        },
+        {
+          "step": "extract",
+          "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+          "fallback_level": 0,
+          "error_kind": "ok",
+          "latency_ms": 3234,
+          "input_tokens": 1162,
+          "output_tokens": 206,
+          "cost_usd": 0.0005958
+        },
+        {
+          "step": "classify",
+          "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+          "fallback_level": 0,
+          "error_kind": "ok",
+          "latency_ms": 1902,
+          "input_tokens": 1092,
+          "output_tokens": 192,
+          "cost_usd": 0.000558
+        },
+        {
+          "step": "extract",
+          "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+          "fallback_level": 0,
+          "error_kind": "ok",
+          "latency_ms": 3415,
+          "input_tokens": 1108,
+          "output_tokens": 337,
+          "cost_usd": 0.0007367999999999999
+        },
+        {
+          "step": "classify",
+          "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+          "fallback_level": 0,
+          "error_kind": "ok",
+          "latency_ms": 2747,
+          "input_tokens": 1223,
+          "output_tokens": 207,
+          "cost_usd": 0.0006152999999999999
+        },
+        {
+          "step": "extract",
+          "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+          "fallback_level": 0,
+          "error_kind": "ok",
+          "latency_ms": 2617,
+          "input_tokens": 1162,
+          "output_tokens": 165,
+          "cost_usd": 0.0005466
+        },
+        {
+          "step": "classify",
+          "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+          "fallback_level": 0,
+          "error_kind": "ok",
+          "latency_ms": 1116,
+          "input_tokens": 1051,
+          "output_tokens": 75,
+          "cost_usd": 0.00040529999999999993
+        },
+        {
+          "step": "extract",
+          "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+          "fallback_level": 0,
+          "error_kind": "ok",
+          "latency_ms": 3520,
+          "input_tokens": 715,
+          "output_tokens": 42,
+          "cost_usd": 0.0002649
+        },
+        {
+          "step": "classify",
+          "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+          "fallback_level": 0,
+          "error_kind": "ok",
+          "latency_ms": 2260,
+          "input_tokens": 928,
+          "output_tokens": 289,
+          "cost_usd": 0.0006252
+        },
+        {
+          "step": "extract",
+          "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+          "fallback_level": 0,
+          "error_kind": "ok",
+          "latency_ms": 1644,
+          "input_tokens": 1108,
+          "output_tokens": 164,
+          "cost_usd": 0.0005292
+        },
+        {
+          "step": "classify",
+          "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+          "fallback_level": 0,
+          "error_kind": "ok",
+          "latency_ms": 1940,
+          "input_tokens": 1050,
+          "output_tokens": 247,
+          "cost_usd": 0.0006114
+        },
+        {
+          "step": "extract",
+          "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+          "fallback_level": 0,
+          "error_kind": "ok",
+          "latency_ms": 1172,
+          "input_tokens": 649,
+          "output_tokens": 116,
+          "cost_usd": 0.0003339
+        },
+        {
+          "step": "classify",
+          "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+          "fallback_level": 0,
+          "error_kind": "ok",
+          "latency_ms": 1363,
+          "input_tokens": 1002,
+          "output_tokens": 164,
+          "cost_usd": 0.0004974
+        },
+        {
+          "step": "extract",
+          "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+          "fallback_level": 0,
+          "error_kind": "ok",
+          "latency_ms": 1781,
+          "input_tokens": 1108,
+          "output_tokens": 173,
+          "cost_usd": 0.00054
+        },
+        {
+          "step": "classify",
+          "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+          "fallback_level": 0,
+          "error_kind": "ok",
+          "latency_ms": 1281,
+          "input_tokens": 1059,
+          "output_tokens": 182,
+          "cost_usd": 0.0005361
+        }
+      ]
+    },
+    {
+      "pass": 2,
+      "images_sent": 12,
+      "images_finished": 12,
+      "files_right": 11,
+      "cost_usd": 0.012992,
+      "files": [
+        {
+          "file": "jordan/IMG_0412.HEIC",
+          "right": true,
+          "wrong": [],
+          "fallback_level": 0
+        },
+        {
+          "file": "jordan/meme-tests-green.png",
+          "right": true,
+          "wrong": [],
+          "fallback_level": 0
+        },
+        {
+          "file": "jordan/passport-photo.jpg",
+          "right": true,
+          "wrong": [],
+          "fallback_level": 0
+        },
+        {
+          "file": "jordan/payslip-2026-10-scan.png",
+          "right": true,
+          "wrong": [],
+          "fallback_level": 0
+        },
+        {
+          "file": "jordan/scan-2026-12-02.pdf",
+          "right": true,
+          "wrong": [],
+          "fallback_level": 0
+        },
+        {
+          "file": "priya/Scan 14.pdf",
+          "right": true,
+          "wrong": [],
+          "fallback_level": 0
+        },
+        {
+          "file": "priya/WhatsApp Image 2026-12-01.jpg",
+          "right": false,
+          "wrong": [
+            "issue_date: got null, want 2026-11-30"
+          ],
+          "fallback_level": 0
+        },
+        {
+          "file": "priya/brp-scan.png",
+          "right": true,
+          "wrong": [],
+          "fallback_level": 0
+        },
+        {
+          "file": "priya/meme-monday.jpg",
+          "right": true,
+          "wrong": [],
+          "fallback_level": 0
+        },
+        {
+          "file": "priya/passport-old.jpg",
+          "right": true,
+          "wrong": [],
+          "fallback_level": 0
+        },
+        {
+          "file": "priya/receipt-photo.jpg",
+          "right": true,
+          "wrong": [],
+          "fallback_level": 0
+        },
+        {
+          "file": "priya/utility-bill-photo.jpg",
+          "right": true,
+          "wrong": [],
+          "fallback_level": 0
+        }
+      ],
+      "calls": [
+        {
+          "step": "extract",
+          "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+          "fallback_level": 0,
+          "error_kind": "ok",
+          "latency_ms": 2052,
+          "input_tokens": 1108,
+          "output_tokens": 175,
+          "cost_usd": 0.0005424
+        },
+        {
+          "step": "classify",
+          "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+          "fallback_level": 0,
+          "error_kind": "ok",
+          "latency_ms": 2685,
+          "input_tokens": 1061,
+          "output_tokens": 316,
+          "cost_usd": 0.0006975
+        },
+        {
+          "step": "extract",
+          "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+          "fallback_level": 0,
+          "error_kind": "ok",
+          "latency_ms": 1120,
+          "input_tokens": 715,
+          "output_tokens": 42,
+          "cost_usd": 0.0002649
+        },
+        {
+          "step": "classify",
+          "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+          "fallback_level": 0,
+          "error_kind": "ok",
+          "latency_ms": 1273,
+          "input_tokens": 928,
+          "output_tokens": 122,
+          "cost_usd": 0.00042479999999999997
+        },
+        {
+          "step": "extract",
+          "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+          "fallback_level": 0,
+          "error_kind": "ok",
+          "latency_ms": 1997,
+          "input_tokens": 1108,
+          "output_tokens": 167,
+          "cost_usd": 0.0005327999999999999
+        },
+        {
+          "step": "classify",
+          "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+          "fallback_level": 0,
+          "error_kind": "ok",
+          "latency_ms": 2661,
+          "input_tokens": 1053,
+          "output_tokens": 297,
+          "cost_usd": 0.0006723
+        },
+        {
+          "step": "extract",
+          "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+          "fallback_level": 0,
+          "error_kind": "ok",
+          "latency_ms": 2197,
+          "input_tokens": 1162,
+          "output_tokens": 200,
+          "cost_usd": 0.0005885999999999999
+        },
+        {
+          "step": "classify",
+          "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+          "fallback_level": 0,
+          "error_kind": "ok",
+          "latency_ms": 1515,
+          "input_tokens": 1086,
+          "output_tokens": 162,
+          "cost_usd": 0.0005202
+        },
+        {
+          "step": "extract",
+          "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+          "fallback_level": 0,
+          "error_kind": "ok",
+          "latency_ms": 3427,
+          "input_tokens": 1162,
+          "output_tokens": 200,
+          "cost_usd": 0.0005885999999999999
+        },
+        {
+          "step": "classify",
+          "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+          "fallback_level": 0,
+          "error_kind": "ok",
+          "latency_ms": 2461,
+          "input_tokens": 1086,
+          "output_tokens": 250,
+          "cost_usd": 0.0006257999999999999
+        },
+        {
+          "step": "extract",
+          "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+          "fallback_level": 0,
+          "error_kind": "ok",
+          "latency_ms": 3490,
+          "input_tokens": 1162,
+          "output_tokens": 206,
+          "cost_usd": 0.0005958
+        },
+        {
+          "step": "classify",
+          "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+          "fallback_level": 0,
+          "error_kind": "ok",
+          "latency_ms": 1217,
+          "input_tokens": 1092,
+          "output_tokens": 184,
+          "cost_usd": 0.0005484
+        },
+        {
+          "step": "extract",
+          "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+          "fallback_level": 0,
+          "error_kind": "ok",
+          "latency_ms": 2993,
+          "input_tokens": 1108,
+          "output_tokens": 337,
+          "cost_usd": 0.0007367999999999999
+        },
+        {
+          "step": "classify",
+          "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+          "fallback_level": 0,
+          "error_kind": "ok",
+          "latency_ms": 3291,
+          "input_tokens": 1223,
+          "output_tokens": 236,
+          "cost_usd": 0.0006501
+        },
+        {
+          "step": "extract",
+          "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+          "fallback_level": 0,
+          "error_kind": "ok",
+          "latency_ms": 3194,
+          "input_tokens": 1162,
+          "output_tokens": 165,
+          "cost_usd": 0.0005466
+        },
+        {
+          "step": "classify",
+          "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+          "fallback_level": 0,
+          "error_kind": "ok",
+          "latency_ms": 1672,
+          "input_tokens": 1051,
+          "output_tokens": 205,
+          "cost_usd": 0.0005612999999999999
+        },
+        {
+          "step": "extract",
+          "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+          "fallback_level": 0,
+          "error_kind": "ok",
+          "latency_ms": 1220,
+          "input_tokens": 715,
+          "output_tokens": 42,
+          "cost_usd": 0.0002649
+        },
+        {
+          "step": "classify",
+          "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+          "fallback_level": 0,
+          "error_kind": "ok",
+          "latency_ms": 1706,
+          "input_tokens": 928,
+          "output_tokens": 183,
+          "cost_usd": 0.000498
+        },
+        {
+          "step": "extract",
+          "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+          "fallback_level": 0,
+          "error_kind": "ok",
+          "latency_ms": 2185,
+          "input_tokens": 1108,
+          "output_tokens": 166,
+          "cost_usd": 0.0005316
+        },
+        {
+          "step": "classify",
+          "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+          "fallback_level": 0,
+          "error_kind": "ok",
+          "latency_ms": 3737,
+          "input_tokens": 1052,
+          "output_tokens": 293,
+          "cost_usd": 0.0006672
+        },
+        {
+          "step": "extract",
+          "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+          "fallback_level": 0,
+          "error_kind": "ok",
+          "latency_ms": 1479,
+          "input_tokens": 649,
+          "output_tokens": 116,
+          "cost_usd": 0.0003339
+        },
+        {
+          "step": "classify",
+          "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+          "fallback_level": 0,
+          "error_kind": "ok",
+          "latency_ms": 1976,
+          "input_tokens": 1002,
+          "output_tokens": 170,
+          "cost_usd": 0.0005046
+        },
+        {
+          "step": "extract",
+          "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+          "fallback_level": 0,
+          "error_kind": "ok",
+          "latency_ms": 2477,
+          "input_tokens": 1108,
+          "output_tokens": 173,
+          "cost_usd": 0.00054
+        },
+        {
+          "step": "classify",
+          "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+          "fallback_level": 0,
+          "error_kind": "ok",
+          "latency_ms": 2095,
+          "input_tokens": 1059,
+          "output_tokens": 198,
+          "cost_usd": 0.0005553
+        }
+      ]
+    },
+    {
+      "pass": 3,
+      "images_sent": 12,
+      "images_finished": 12,
+      "files_right": 11,
+      "cost_usd": 0.012973,
+      "files": [
+        {
+          "file": "jordan/IMG_0412.HEIC",
+          "right": true,
+          "wrong": [],
+          "fallback_level": 0
+        },
+        {
+          "file": "jordan/meme-tests-green.png",
+          "right": true,
+          "wrong": [],
+          "fallback_level": 0
+        },
+        {
+          "file": "jordan/passport-photo.jpg",
+          "right": true,
+          "wrong": [],
+          "fallback_level": 0
+        },
+        {
+          "file": "jordan/payslip-2026-10-scan.png",
+          "right": true,
+          "wrong": [],
+          "fallback_level": 0
+        },
+        {
+          "file": "jordan/scan-2026-12-02.pdf",
+          "right": true,
+          "wrong": [],
+          "fallback_level": 0
+        },
+        {
+          "file": "priya/Scan 14.pdf",
+          "right": true,
+          "wrong": [],
+          "fallback_level": 0
+        },
+        {
+          "file": "priya/WhatsApp Image 2026-12-01.jpg",
+          "right": false,
+          "wrong": [
+            "issue_date: got null, want 2026-11-30"
+          ],
+          "fallback_level": 0
+        },
+        {
+          "file": "priya/brp-scan.png",
+          "right": true,
+          "wrong": [],
+          "fallback_level": 0
+        },
+        {
+          "file": "priya/meme-monday.jpg",
+          "right": true,
+          "wrong": [],
+          "fallback_level": 0
+        },
+        {
+          "file": "priya/passport-old.jpg",
+          "right": true,
+          "wrong": [],
+          "fallback_level": 0
+        },
+        {
+          "file": "priya/receipt-photo.jpg",
+          "right": true,
+          "wrong": [],
+          "fallback_level": 0
+        },
+        {
+          "file": "priya/utility-bill-photo.jpg",
+          "right": true,
+          "wrong": [],
+          "fallback_level": 0
+        }
+      ],
+      "calls": [
+        {
+          "step": "extract",
+          "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+          "fallback_level": 0,
+          "error_kind": "ok",
+          "latency_ms": 1752,
+          "input_tokens": 1108,
+          "output_tokens": 175,
+          "cost_usd": 0.0005424
+        },
+        {
+          "step": "classify",
+          "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+          "fallback_level": 0,
+          "error_kind": "ok",
+          "latency_ms": 4183,
+          "input_tokens": 1061,
+          "output_tokens": 407,
+          "cost_usd": 0.0008066999999999999
+        },
+        {
+          "step": "extract",
+          "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+          "fallback_level": 0,
+          "error_kind": "ok",
+          "latency_ms": 1163,
+          "input_tokens": 715,
+          "output_tokens": 42,
+          "cost_usd": 0.0002649
+        },
+        {
+          "step": "classify",
+          "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+          "fallback_level": 0,
+          "error_kind": "ok",
+          "latency_ms": 1147,
+          "input_tokens": 928,
+          "output_tokens": 172,
+          "cost_usd": 0.00048479999999999997
+        },
+        {
+          "step": "extract",
+          "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+          "fallback_level": 0,
+          "error_kind": "ok",
+          "latency_ms": 2748,
+          "input_tokens": 1108,
+          "output_tokens": 167,
+          "cost_usd": 0.0005327999999999999
+        },
+        {
+          "step": "classify",
+          "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+          "fallback_level": 0,
+          "error_kind": "ok",
+          "latency_ms": 3096,
+          "input_tokens": 1053,
+          "output_tokens": 305,
+          "cost_usd": 0.0006819
+        },
+        {
+          "step": "extract",
+          "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+          "fallback_level": 0,
+          "error_kind": "ok",
+          "latency_ms": 2810,
+          "input_tokens": 1162,
+          "output_tokens": 200,
+          "cost_usd": 0.0005885999999999999
+        },
+        {
+          "step": "classify",
+          "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+          "fallback_level": 0,
+          "error_kind": "ok",
+          "latency_ms": 1856,
+          "input_tokens": 1086,
+          "output_tokens": 192,
+          "cost_usd": 0.0005562
+        },
+        {
+          "step": "extract",
+          "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+          "fallback_level": 0,
+          "error_kind": "ok",
+          "latency_ms": 6340,
+          "input_tokens": 1162,
+          "output_tokens": 200,
+          "cost_usd": 0.0005885999999999999
+        },
+        {
+          "step": "classify",
+          "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+          "fallback_level": 0,
+          "error_kind": "ok",
+          "latency_ms": 2108,
+          "input_tokens": 1086,
+          "output_tokens": 92,
+          "cost_usd": 0.0004362
+        },
+        {
+          "step": "extract",
+          "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+          "fallback_level": 0,
+          "error_kind": "ok",
+          "latency_ms": 2467,
+          "input_tokens": 1162,
+          "output_tokens": 206,
+          "cost_usd": 0.0005958
+        },
+        {
+          "step": "classify",
+          "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+          "fallback_level": 0,
+          "error_kind": "ok",
+          "latency_ms": 2782,
+          "input_tokens": 1092,
+          "output_tokens": 215,
+          "cost_usd": 0.0005855999999999999
+        },
+        {
+          "step": "extract",
+          "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+          "fallback_level": 0,
+          "error_kind": "ok",
+          "latency_ms": 3472,
+          "input_tokens": 1108,
+          "output_tokens": 337,
+          "cost_usd": 0.0007367999999999999
+        },
+        {
+          "step": "classify",
+          "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+          "fallback_level": 0,
+          "error_kind": "ok",
+          "latency_ms": 2103,
+          "input_tokens": 1223,
+          "output_tokens": 199,
+          "cost_usd": 0.0006056999999999999
+        },
+        {
+          "step": "extract",
+          "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+          "fallback_level": 0,
+          "error_kind": "ok",
+          "latency_ms": 2071,
+          "input_tokens": 1162,
+          "output_tokens": 165,
+          "cost_usd": 0.0005466
+        },
+        {
+          "step": "classify",
+          "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+          "fallback_level": 0,
+          "error_kind": "ok",
+          "latency_ms": 3497,
+          "input_tokens": 1051,
+          "output_tokens": 345,
+          "cost_usd": 0.0007293
+        },
+        {
+          "step": "extract",
+          "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+          "fallback_level": 0,
+          "error_kind": "ok",
+          "latency_ms": 2410,
+          "input_tokens": 715,
+          "output_tokens": 42,
+          "cost_usd": 0.0002649
+        },
+        {
+          "step": "classify",
+          "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+          "fallback_level": 0,
+          "error_kind": "ok",
+          "latency_ms": 1294,
+          "input_tokens": 928,
+          "output_tokens": 158,
+          "cost_usd": 0.000468
+        },
+        {
+          "step": "extract",
+          "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+          "fallback_level": 0,
+          "error_kind": "ok",
+          "latency_ms": 2162,
+          "input_tokens": 1108,
+          "output_tokens": 168,
+          "cost_usd": 0.000534
+        },
+        {
+          "step": "classify",
+          "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+          "fallback_level": 0,
+          "error_kind": "ok",
+          "latency_ms": 2951,
+          "input_tokens": 1054,
+          "output_tokens": 255,
+          "cost_usd": 0.0006222
+        },
+        {
+          "step": "extract",
+          "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+          "fallback_level": 0,
+          "error_kind": "ok",
+          "latency_ms": 1556,
+          "input_tokens": 649,
+          "output_tokens": 121,
+          "cost_usd": 0.00033989999999999997
+        },
+        {
+          "step": "classify",
+          "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+          "fallback_level": 0,
+          "error_kind": "ok",
+          "latency_ms": 905,
+          "input_tokens": 1007,
+          "output_tokens": 73,
+          "cost_usd": 0.0003897
+        },
+        {
+          "step": "extract",
+          "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+          "fallback_level": 0,
+          "error_kind": "ok",
+          "latency_ms": 1801,
+          "input_tokens": 1108,
+          "output_tokens": 173,
+          "cost_usd": 0.00054
+        },
+        {
+          "step": "classify",
+          "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+          "fallback_level": 0,
+          "error_kind": "ok",
+          "latency_ms": 1115,
+          "input_tokens": 1059,
+          "output_tokens": 178,
+          "cost_usd": 0.0005313
+        }
+      ]
+    }
+  ]
+}

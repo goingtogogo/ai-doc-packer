@@ -29,19 +29,15 @@ Real recordings are run by the owner only.
 
 ## v1
 
-`v1/` is the first real recording: 62 cassettes (50 `classify-v1`, 12 `transcribe-v1`) from
-one model, recorded with `docpack classify --provider live --record` over `fixtures/corpus/v1`.
+`v1/` is a real recording: 62 cassettes (50 `classify-v2`, 12 `transcribe-v1`) from
+`deepseek-ai/DeepSeek-V4.1-Flash-1017`, the default model, recorded on 2026-12-25 with
+`docpack classify --provider live --record` over `fixtures/corpus/v1`.
 The old planner's `plan-v1` cassettes were removed when the chat agent replaced it (#115).
 `crates/cli/tests/replay_v1.rs` replays the classify cassettes over that corpus. The test fails on any miss,
 and on any doc type that differs from `evals/datasets/v1/documents.json`.
 
-Replay does not give back the live run's output word for word. There are two reasons:
+Replay can differ from the live run's output for one reason:
 
-- **Two recording runs went into one folder at the same time.** Where both runs sent the
-  same request, the reply written first was kept and the other was skipped. The output that
-  was saved comes from whichever run finished last, so for some files it holds the reply
-  that was skipped. Every cassette is still a real reply. Where the two replies differ, it is
-  in confidence, issuer or evidence, not in doc type.
 - **Exact duplicates share one cassette.** Files with the same bytes send the same request,
   so the first copy's reply is saved and the second copy gets it on replay.
 
@@ -51,18 +47,17 @@ on replay. Off macOS, those files fail before any model call: the test allows fo
 
 ### Re-record (owner only, live)
 
-`classify-v2` (#136) made the classify cassettes miss, so the v1 replay tests are ignored
-with a reason naming #136 until this is run. From the repo root, in one fresh run so the
-transcribe and classify cassettes match:
+A new default model, prompt version or request setting makes these cassettes miss. From the
+repo root, in one fresh run so the transcribe and classify cassettes match:
 
 ```sh
 cargo build -p doc-packer-cli
 rm -f /tmp/r.sqlite
 find evals/cassettes/v1 -name '*.json' -delete
 target/debug/docpack index fixtures/corpus/v1 --db /tmp/r.sqlite
-target/debug/docpack classify --db /tmp/r.sqlite --provider live --record evals/cassettes/v1
-grep -rl '(#136)"\]' crates | xargs sed -i '' '/(#136)"\]$/d'
+# The config file does not exist on purpose, so your own provider.toml is not used.
+target/debug/docpack classify --db /tmp/r.sqlite --config /tmp/no-such-provider.toml --provider live --record evals/cassettes/v1
 cargo test && cargo test -p doc-packer
 ```
 
-Then update the cassette counts in the first paragraph under `## v1`.
+Then update the model, the date and the cassette counts in the first paragraph under `## v1`.

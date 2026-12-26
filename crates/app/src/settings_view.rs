@@ -15,7 +15,7 @@ use gpui_kit::{
 use doc_packer_core::provider::{ApiKey, KeyError, KeychainKeySource};
 
 use crate::assets::APP_ICON;
-use crate::backend::{KEYCHAIN_SERVICE_ENV, key_source};
+use crate::backend::key_source;
 use crate::library::Library;
 use crate::rows::short_folder;
 use crate::theme::{Appearance, color, to_percent, tokens};
@@ -144,7 +144,7 @@ impl SettingsView {
             return;
         }
         self.key_busy = true;
-        let source = key_source(std::env::var(KEYCHAIN_SERVICE_ENV).ok().as_deref());
+        let source = key_source(keychain_service().as_deref());
         let task = cx.background_spawn(async move { work(&source) });
         self._key_task = cx.spawn(async move |this, cx| {
             let result = task.await;
@@ -337,6 +337,17 @@ fn paste_problem(err: &KeyError) -> &'static str {
         KeyError::Empty => "Paste a key first.",
         _ => "That isn't a key: it has spaces or characters a key can't contain.",
     }
+}
+
+#[cfg(not(test))]
+fn keychain_service() -> Option<String> {
+    std::env::var(crate::backend::KEYCHAIN_SERVICE_ENV).ok()
+}
+
+/// Tests never ask about the user's own key.
+#[cfg(test)]
+fn keychain_service() -> Option<String> {
+    Some("aidm-test-no-such-key".to_string())
 }
 
 fn keychain_problem(err: &KeyError) -> String {

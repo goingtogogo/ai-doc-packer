@@ -15,11 +15,15 @@ CLI indexed from other folders are dropped on the app's next run.
   progress line with Cancel, the settings pane (⌘,) and the ⌘K binding.
 - `src/workspace/view.rs`: the top bar (breadcrumbs, search, pack buttons, New chat),
   lined up with the list and chat columns, and the footer (progress, messages, cost).
+- `src/workspace/columns.rs`: how wide the list, the preview and the chat are.
+  `src/workspace/window_size.rs`: the window widening for the preview and going back.
 - `src/theme.rs` and `themes/`: the look. Two gpui-kit themes (Apache-2.0, credited in
   [`themes/README.md`](themes/README.md)), a 13 px base text size and a few colour overrides.
 - `src/indexer.rs`: runs core's re-index on a background thread with progress and stop.
 - `src/rows.rs`: what each row shows (type, date, size, and a dot for a low-confidence
   type), filtering and selection.
+- `src/preview.rs` and `src/preview/`: the preview column, its drawing threads and the cache of
+  drawn pages. Core's `preview` module does the drawing.
 - `src/settings.rs`: `app.toml` (folders, owner name and aliases).
 - `src/agent_panel.rs`: step indicators, streamed text, the image notice and the Plan
   card. Its pack buttons are drawn in the top bar.

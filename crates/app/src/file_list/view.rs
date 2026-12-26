@@ -11,8 +11,8 @@ use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMen
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity, FontWeight, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, RenderOnce,
+    AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity, ExternalPaths, FontWeight,
+    Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, RenderOnce,
     SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px, uniform_list,
 };
 
@@ -22,12 +22,10 @@ use crate::file_list::FileListEvent;
 use crate::file_list::edit::DraggedFiles;
 use crate::file_list::type_menu::{TagPick, TagTrigger, type_menu};
 use crate::keymap::{
-    AddFolder, AddToChat, CancelRename, CloseFolder, ClosePreview, CloseSettings, CopyFiles,
-    CopyPath, CutFiles, FocusFilter, GrowDown, GrowUp, LIST_CONTEXT, OpenFolder, PasteFiles,
-    Preview, RENAMING_CONTEXT, RenameFile, RevealInFinder, SelectAll, SelectNext, SelectPrev,
-    ShowPreview,
+    AddFolder, AddToChat, CancelRename, CloseFolder, CloseSettings, CopyFiles, CopyPath, CutFiles,
+    FocusFilter, GrowDown, GrowUp, LIST_CONTEXT, OpenFolder, OpenInQuickLook, PasteFiles,
+    RENAMING_CONTEXT, RenameFile, RevealInFinder, SelectAll, SelectNext, SelectPrev,
 };
-use crate::quick_look::{RowClick, on_row_click};
 use crate::rows::{Confidence, TagGroup, UNCLASSIFIED};
 use crate::theme::color;
 use crate::theme::tokens;
@@ -38,16 +36,18 @@ use gpui_kit::assets::IconName as AssetIcon;
 
 /// What a line does when files are dropped on it.
 type DropHandler = Box<dyn Fn(&DraggedFiles, &mut Window, &mut App)>;
+/// What a line does when files from Finder are dropped on it.
+type FinderDropHandler = Box<dyn Fn(&ExternalPaths, &mut Window, &mut App)>;
 /// Builds the right-click menu of a line.
 type MenuBuilder = Box<dyn Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu>;
 
 impl Render for FileList {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let empty = self.rows.is_empty() && !self.library.read(cx).is_indexing();
+        let empty = self.rows.is_empty() && !self.library.read(cx).shows_progress();
         let body = if empty {
             let folders = self.library.read(cx).settings().folders.len();
             if folders == 0 {
-                first_run(cx).into_any_element()
+                first_run(self.fitting, cx).into_any_element()
             } else {
                 empty_card(&NOTHING_FOUND, cx).into_any_element()
             }
@@ -77,9 +77,11 @@ impl Render for FileList {
                 this.collapse_selection(cx);
                 cx.propagate();
             }))
-            .on_action(cx.listener(|this, _: &Preview, _, _| this.toggle_preview()))
-            .on_action(cx.listener(|this, _: &ShowPreview, _, _| this.show_preview()))
-            .on_action(cx.listener(|this, _: &ClosePreview, _, cx| this.close_preview(cx)))
+            .on_action(
+                cx.listener(|this, _: &OpenInQuickLook, window, _| {
+                    this.quick_look_selected(window)
+                }),
+            )
             .on_action(cx.listener(|this, _: &CopyFiles, _, cx| this.copy_selection(false, cx)))
             .on_action(cx.listener(|this, _: &CutFiles, _, cx| this.copy_selection(true, cx)))
             .on_action(cx.listener(|this, _: &PasteFiles, _, cx| this.paste(cx)))
@@ -95,7 +97,7 @@ impl Render for FileList {
             .on_action(cx.listener(|this, _: &FocusFilter, window, cx| {
                 this.filter.update(cx, |input, cx| input.focus(window, cx));
             }))
-            .child(header(cx))
+            .child(header(self.fitting, cx))
             .child(body)
     }
 }
@@ -184,6 +186,9 @@ impl FileList {
         });
         let on_drop =
             cx.listener(move |this, dragged: &DraggedFiles, _, cx| this.drop_on(ix, dragged, cx));
+        let on_finder_drop = cx.listener(move |this, dropped: &ExternalPaths, _, cx| {
+            this.drop_from_finder(ix, dropped.paths(), cx)
+        });
         // The menu is built after the press, so it sees the selection the press made.
         let list = cx.weak_entity();
         let menu: MenuBuilder = Box::new(move |menu, _, cx| match list.upgrade() {
@@ -195,12 +200,33 @@ impl FileList {
             depth: line.depth,
             guides: self.guides[ix].clone(),
             selected: self.selection.contains(ix),
+            fitting: self.fitting,
             content,
             on_click: Box::new(on_click),
             drag: if editing { None } else { self.drag_payload(ix) },
             on_drop: Box::new(on_drop),
+            on_finder_drop: Box::new(on_finder_drop),
             menu,
         }
+    }
+}
+
+/// What a click on a list line does. GPUI calls the handler once per click, so a
+/// double-click arrives as a click with count 1, then one with count 2.
+#[derive(Debug, PartialEq, Eq)]
+enum RowClick {
+    ToggleFolder,
+    Select,
+    Preview,
+}
+
+fn on_row_click(is_folder: bool, click_count: usize) -> RowClick {
+    if is_folder {
+        RowClick::ToggleFolder
+    } else if click_count >= 2 {
+        RowClick::Preview
+    } else {
+        RowClick::Select
     }
 }
 
@@ -292,7 +318,7 @@ fn empty_message(words: &EmptyText, cx: &App) -> Div {
 
 /// No folder yet: a faded preview of what the list will look like, with a white card on
 /// top that says what the app does and holds the Add folder button.
-fn first_run(cx: &App) -> impl IntoElement {
+fn first_run(fitting: Fitting, cx: &App) -> impl IntoElement {
     let layout = &tokens().layout;
     let mut ghost = v_flex()
         .absolute()
@@ -304,7 +330,11 @@ fn first_run(cx: &App) -> impl IntoElement {
         .child(div().px_3().child(ghost_folder()));
     let last = GHOST_FILES.len() - 1;
     for (ix, file) in GHOST_FILES.iter().enumerate() {
-        ghost = ghost.child(div().px_3().child(ghost_file(file, ix == last, cx)));
+        ghost = ghost.child(
+            div()
+                .px_3()
+                .child(ghost_file(file, ix == last, fitting, cx)),
+        );
     }
     let card = empty_message(&FIRST_RUN, cx)
         .max_w(px(480.0))
@@ -434,10 +464,9 @@ fn ghost_folder() -> Div {
     )
 }
 
-fn ghost_file(file: &GhostFile, last: bool, cx: &App) -> Div {
+fn ghost_file(file: &GhostFile, last: bool, fitting: Fitting, cx: &App) -> Div {
     let (name, doc_type, group, modified, size) = *file;
     let layout = &tokens().layout;
-    let muted = cx.theme().muted_foreground;
     let guides = Guides {
         through: Vec::new(),
         last,
@@ -454,30 +483,68 @@ fn ghost_file(file: &GhostFile, last: bool, cx: &App) -> Div {
                 )
                 .child(div().ml_2().min_w_0().truncate().child(name)),
         )
-        .child(
-            h_flex()
-                .w(px(layout.type_width))
-                .flex_shrink_0()
-                .child(type_tag(doc_type.into(), group, None, None, cx)),
-        )
-        .child(
-            column(px(layout.date_width))
-                .text_sm()
-                .text_color(muted)
-                .child(modified),
-        )
-        .child(
-            column(px(layout.size_width))
-                .text_right()
-                .text_sm()
-                .text_color(muted)
-                .child(size),
-        )
+        .children(details(
+            fitting,
+            type_tag(doc_type.into(), group, None, None, cx),
+            modified.into(),
+            size.into(),
+            cx,
+        ))
+}
+
+/// Which columns there is room for beside the names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Fitting {
+    doc_type: bool,
+    date: bool,
+    size: bool,
+}
+
+impl Fitting {
+    pub fn in_list(width: f32) -> Fitting {
+        let layout = &tokens().layout;
+        Fitting {
+            doc_type: width >= layout.hide_type_below,
+            date: width >= layout.hide_date_below,
+            size: width >= layout.hide_size_below,
+        }
+    }
+}
+
+/// A file's cells after its name: type, date and size, as far as they fit.
+fn details(
+    fitting: Fitting,
+    tag: AnyElement,
+    modified: SharedString,
+    size: SharedString,
+    cx: &App,
+) -> Vec<Div> {
+    let layout = &tokens().layout;
+    let muted = cx.theme().muted_foreground;
+    let mut cells = Vec::new();
+    if fitting.doc_type {
+        // A row, so the tag takes its text's width, not the column's.
+        let cell = h_flex().w(px(layout.type_width)).flex_shrink_0();
+        cells.push(cell.child(tag));
+    }
+    if fitting.date {
+        let cell = column(px(layout.date_width)).text_sm().text_color(muted);
+        cells.push(cell.child(modified));
+    }
+    if fitting.size {
+        let cell = column(px(layout.size_width)).text_sm().text_color(muted);
+        cells.push(cell.text_right().child(size));
+    }
+    cells
 }
 
 /// Column headers over the list. The side padding is `ListItem`'s (12 px) plus the card's,
 /// so the columns line up with each [`FileLine`].
-fn header(cx: &App) -> impl IntoElement {
+fn header(fitting: Fitting, cx: &App) -> impl IntoElement {
+    let layout = &tokens().layout;
+    let doc_type = column(px(layout.type_width)).child("Type");
+    let date = column(px(layout.date_width)).child("Last modified");
+    let size = column(px(layout.size_width)).text_right().child("Size");
     div()
         .px(px(12.0 + tokens().layout.card_padding_x))
         .py_2()
@@ -489,13 +556,9 @@ fn header(cx: &App) -> impl IntoElement {
         .child(
             columns_line()
                 .child(name_cell(px(0.0)).child(div().truncate().child("Name")))
-                .child(column(px(tokens().layout.type_width)).child("Type"))
-                .child(column(px(tokens().layout.date_width)).child("Last modified"))
-                .child(
-                    column(px(tokens().layout.size_width))
-                        .text_right()
-                        .child("Size"),
-                ),
+                .children(fitting.doc_type.then_some(doc_type))
+                .children(fitting.date.then_some(date))
+                .children(fitting.size.then_some(size)),
         )
 }
 
@@ -526,17 +589,18 @@ struct FileLine {
     depth: usize,
     guides: Guides,
     selected: bool,
+    fitting: Fitting,
     content: LineContent,
     on_click: ClickHandler,
     /// What dragging this line carries; `None` for a folder.
     drag: Option<DraggedFiles>,
     on_drop: DropHandler,
+    on_finder_drop: FinderDropHandler,
     menu: MenuBuilder,
 }
 
 impl RenderOnce for FileLine {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let muted = cx.theme().muted_foreground;
         let icon_grey = color(&tokens().colors.icon);
         let name_cell = name_cell(px(tokens().layout.indent) * self.depth as f32)
             .children(guide_lines(&self.guides, self.depth));
@@ -597,29 +661,17 @@ impl RenderOnce for FileLine {
                             None => line_name(self.ix, name).into_any_element(),
                         }),
                 )
-                // A row, so the tag takes its text's width, not the column's.
-                .child(
-                    h_flex()
-                        .w(px(tokens().layout.type_width))
-                        .flex_shrink_0()
-                        .child(type_tag(doc_type, tag_group, dot, pick, cx)),
-                )
-                .child(
-                    column(px(tokens().layout.date_width))
-                        .text_sm()
-                        .text_color(muted)
-                        .child(modified),
-                )
-                .child(
-                    column(px(tokens().layout.size_width))
-                        .text_right()
-                        .text_sm()
-                        .text_color(muted)
-                        .child(size),
-                ),
+                .children(details(
+                    self.fitting,
+                    type_tag(doc_type, tag_group, dot, pick, cx),
+                    modified,
+                    size,
+                    cx,
+                )),
         };
         // A ListItem only takes its content's width unless told otherwise; rows must span the header.
         let on_drop = self.on_drop;
+        let on_finder_drop = self.on_finder_drop;
         // The row's padding is in `row_line`, so guide lines can run its full height.
         let mut item = ListItem::new(self.ix)
             .w_full()
@@ -628,7 +680,11 @@ impl RenderOnce for FileLine {
             .selected(self.selected)
             .on_click(self.on_click)
             .drag_over::<DraggedFiles>(|style, _, _, cx| style.bg(cx.theme().drop_target))
-            .on_drop(move |dragged: &DraggedFiles, window, cx| on_drop(dragged, window, cx));
+            .on_drop(move |dragged: &DraggedFiles, window, cx| on_drop(dragged, window, cx))
+            .drag_over::<ExternalPaths>(|style, _, _, cx| style.bg(cx.theme().drop_target))
+            .on_drop(move |dropped: &ExternalPaths, window, cx| {
+                on_finder_drop(dropped, window, cx)
+            });
         if let Some(drag) = self.drag {
             item = item.on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.label()));
         }
@@ -783,6 +839,36 @@ fn column(width: Pixels) -> Div {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_double_click_on_a_file_previews_it() {
+        assert_eq!(on_row_click(false, 2), RowClick::Preview);
+    }
+
+    #[test]
+    fn a_single_click_on_a_file_only_selects_it() {
+        assert_eq!(on_row_click(false, 1), RowClick::Select);
+    }
+
+    #[test]
+    fn clicks_on_a_folder_still_toggle_it() {
+        assert_eq!(on_row_click(true, 1), RowClick::ToggleFolder);
+        assert_eq!(on_row_click(true, 2), RowClick::ToggleFolder);
+    }
+
+    #[test]
+    fn a_narrow_list_gives_up_size_then_date_then_type() {
+        let shown = |width| {
+            let fitting = Fitting::in_list(width);
+            (fitting.doc_type, fitting.date, fitting.size)
+        };
+        assert_eq!(shown(588.0), (true, true, true));
+        assert_eq!(shown(587.0), (true, true, false));
+        assert_eq!(shown(484.0), (true, true, false));
+        assert_eq!(shown(483.0), (true, false, false));
+        assert_eq!(shown(348.0), (true, false, false));
+        assert_eq!(shown(347.0), (false, false, false));
+    }
 
     #[test]
     fn every_preview_file_gets_a_real_file_icon() {

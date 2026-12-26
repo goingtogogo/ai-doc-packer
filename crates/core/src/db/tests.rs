@@ -11,6 +11,7 @@ use std::fs::{self, File};
 use tempfile::TempDir;
 
 mod duplicates_and_stale;
+mod matches_disk;
 mod migrations;
 mod records;
 

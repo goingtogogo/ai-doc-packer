@@ -18,18 +18,19 @@ doc-packer-core = { path = "../core" }
 anyhow.workspace = true
 # The as-of date for the rules: read once per run, at the UI edge (spec §7.5).
 chrono = { workspace = true, features = ["clock"] }
+# Watches the added folders (FSEvents) and wakes the UI. Both already come in through GPUI.
+async-channel = "2.5.0"
+notify = "9.0.0"
 # Same data folder lookup as the CLI, so app and CLI share one index database.
 dirs = "7.0.0"
-# Asks macOS whether the Quick Look window is still on screen. Both already come in
-# through GPUI at these versions.
-objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["CFArray", "CFDictionary", "CFNumber", "CFString"] }
-objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["CGWindow"] }
 # Puts copied files on the macOS pasteboard and shows several files in one Finder window;
 # GPUI's own clipboard drops file entries and reveals one path at a time. Also sets the
-# Dock icon, which GPUI has no call for.
+# Dock icon and moves the window as it widens, which GPUI has no call for.
 objc2 = "0.6.5"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSApplication", "NSImage", "NSPasteboard", "NSResponder", "NSWorkspace"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSArray", "NSData", "NSString", "NSURL"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSApplication", "NSEvent", "NSImage", "NSPasteboard", "NSResponder", "NSScreen", "NSWindow", "NSWorkspace", "objc2-core-foundation"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSArray", "NSData", "NSGeometry", "NSString", "NSURL"] }
+# Wraps the preview's pixels for GPUI, which takes this crate's frames. The version GPUI uses.
+image = { version = "0.25", default-features = false }
 serde.workspace = true
 # Reads design-tokens.json, the one place for the app's sizes and colours.
 serde_json.workspace = true
@@ -37,4 +38,6 @@ serde_json.workspace = true
 toml = "0.8"
 
 [dev-dependencies]
+# Windows without a screen, for the tests that press keys (same commit as above).
+gpui-kit = { git = "https://github.com/longbridge/gpui-kit", rev = "cde390f7750656299c07141b7120027febd8b79d", features = ["test-support"] }
 tempfile = "3.27.0"

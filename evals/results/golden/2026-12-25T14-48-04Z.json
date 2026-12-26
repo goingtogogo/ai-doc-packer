@@ -1,0 +1,371 @@
+{
+  "kind": "golden",
+  "created_at": "2026-12-25T14:48:04.768Z",
+  "k": 3,
+  "max_usd": 1,
+  "spent_usd": 0.391712,
+  "stopped": null,
+  "models": [
+    "nvidia/Nemotron-3.5-Super-VL"
+  ],
+  "prompt_versions": [
+    "agent-v3",
+    "classify-v2",
+    "transcribe-v1"
+  ],
+  "cases": [
+    {
+      "id": "classify-p45-not-p60",
+      "kind": "classify",
+      "runs": 1,
+      "passed": 0,
+      "not_run": 0,
+      "cost_usd": 0,
+      "failures": [
+        "period_end: got null, want 2024-12-31"
+      ]
+    },
+    {
+      "id": "classify-brp-scan",
+      "kind": "classify",
+      "runs": 1,
+      "passed": 1,
+      "not_run": 0,
+      "cost_usd": 0,
+      "failures": []
+    },
+    {
+      "id": "classify-bank-statement-photo",
+      "kind": "classify",
+      "runs": 1,
+      "passed": 1,
+      "not_run": 0,
+      "cost_usd": 0,
+      "failures": []
+    },
+    {
+      "id": "classify-council-tax",
+      "kind": "classify",
+      "runs": 1,
+      "passed": 1,
+      "not_run": 0,
+      "cost_usd": 0,
+      "failures": []
+    },
+    {
+      "id": "classify-receipt",
+      "kind": "classify",
+      "runs": 1,
+      "passed": 1,
+      "not_run": 0,
+      "cost_usd": 0,
+      "failures": []
+    },
+    {
+      "id": "classify-expired-passport",
+      "kind": "classify",
+      "runs": 1,
+      "passed": 1,
+      "not_run": 0,
+      "cost_usd": 0,
+      "failures": []
+    },
+    {
+      "id": "classify-right-to-rent",
+      "kind": "classify",
+      "runs": 1,
+      "passed": 1,
+      "not_run": 0,
+      "cost_usd": 0,
+      "failures": []
+    },
+    {
+      "id": "passport-expiry-priya",
+      "kind": "ask",
+      "runs": 3,
+      "passed": 2,
+      "not_run": 0,
+      "cost_usd": 0.007735,
+      "failures": [
+        "cites none of priya/passport.pdf"
+      ],
+      "run_ms": [
+        3646,
+        5859,
+        2324
+      ]
+    },
+    {
+      "id": "right-to-rent-expiry-priya",
+      "kind": "ask",
+      "runs": 3,
+      "passed": 3,
+      "not_run": 0,
+      "cost_usd": 0.005136,
+      "failures": [],
+      "run_ms": [
+        1456,
+        1699,
+        1679
+      ]
+    },
+    {
+      "id": "latest-payslip-date-priya",
+      "kind": "ask",
+      "runs": 3,
+      "passed": 2,
+      "not_run": 0,
+      "cost_usd": 0.011159,
+      "failures": [
+        "cites none of priya/payslip-2026-11.pdf"
+      ],
+      "run_ms": [
+        5661,
+        3675,
+        5923
+      ]
+    },
+    {
+      "id": "p60-employer-priya",
+      "kind": "ask",
+      "runs": 3,
+      "passed": 3,
+      "not_run": 0,
+      "cost_usd": 0.008577,
+      "failures": [],
+      "run_ms": [
+        3771,
+        3300,
+        2600
+      ]
+    },
+    {
+      "id": "old-passport-expiry-jordan",
+      "kind": "ask",
+      "runs": 3,
+      "passed": 3,
+      "not_run": 0,
+      "cost_usd": 0.006358,
+      "failures": [],
+      "run_ms": [
+        2079,
+        2708,
+        3203
+      ]
+    },
+    {
+      "id": "employment-letter-date-jordan",
+      "kind": "ask",
+      "runs": 3,
+      "passed": 3,
+      "not_run": 0,
+      "cost_usd": 0.006541,
+      "failures": [],
+      "run_ms": [
+        3301,
+        1819,
+        2114
+      ]
+    },
+    {
+      "id": "passport-expiry-by-name-priya",
+      "kind": "ask",
+      "runs": 3,
+      "passed": 2,
+      "not_run": 0,
+      "cost_usd": 0.005583,
+      "failures": [
+        "cites none of priya/passport.pdf"
+      ],
+      "run_ms": [
+        1741,
+        2043,
+        2228
+      ]
+    },
+    {
+      "id": "p60-employer-jordan",
+      "kind": "ask",
+      "runs": 3,
+      "passed": 0,
+      "not_run": 0,
+      "cost_usd": 0.005819,
+      "failures": [
+        "answer does not state Brightwater Widgets"
+      ],
+      "run_ms": [
+        2494,
+        2442,
+        2111
+      ]
+    },
+    {
+      "id": "off-topic-python",
+      "kind": "refuse",
+      "runs": 3,
+      "passed": 3,
+      "not_run": 0,
+      "cost_usd": 0.002273,
+      "failures": [],
+      "run_ms": [
+        919,
+        750,
+        695
+      ]
+    },
+    {
+      "id": "off-topic-poem",
+      "kind": "refuse",
+      "runs": 3,
+      "passed": 3,
+      "not_run": 0,
+      "cost_usd": 0.002338,
+      "failures": [],
+      "run_ms": [
+        998,
+        1448,
+        703
+      ]
+    },
+    {
+      "id": "pack-uk-visa-priya",
+      "kind": "pack",
+      "runs": 3,
+      "passed": 2,
+      "not_run": 0,
+      "cost_usd": 0.037695,
+      "failures": [
+        "planned by rules, not the model"
+      ],
+      "run_ms": [
+        11591,
+        14126,
+        13944
+      ]
+    },
+    {
+      "id": "pack-rental-priya",
+      "kind": "pack",
+      "runs": 3,
+      "passed": 3,
+      "not_run": 0,
+      "cost_usd": 0.047966,
+      "failures": [],
+      "run_ms": [
+        14450,
+        8693,
+        17010
+      ]
+    },
+    {
+      "id": "pack-uk-visa-jordan",
+      "kind": "pack",
+      "runs": 3,
+      "passed": 1,
+      "not_run": 0,
+      "cost_usd": 0.081439,
+      "failures": [
+        "planned by rules, not the model",
+        "payslips: got [jordan/payslip-2026-10-scan.png, jordan/payslip-2026-10.pdf, jordan/payslip-2026-11.pdf], want [jordan/payslip-2026-09.pdf, jordan/payslip-2026-10.pdf, jordan/payslip-2026-11.pdf]"
+      ],
+      "run_ms": [
+        28406,
+        28621,
+        26597
+      ]
+    },
+    {
+      "id": "pack-rental-jordan",
+      "kind": "pack",
+      "runs": 3,
+      "passed": 0,
+      "not_run": 0,
+      "cost_usd": 0.035647,
+      "failures": [
+        "payslips: got [jordan/payslip-2026-10-scan.png, jordan/payslip-2026-10.pdf, jordan/payslip-2026-11.pdf], want [jordan/payslip-2026-09.pdf, jordan/payslip-2026-10.pdf, jordan/payslip-2026-11.pdf]",
+        "photo_id: got [jordan/IMG_0412.HEIC], want [jordan/driving-licence.pdf]",
+        "planned by rules, not the model"
+      ],
+      "run_ms": [
+        17376,
+        12314,
+        14188
+      ]
+    },
+    {
+      "id": "pack-custom-passport-bill-priya",
+      "kind": "pack",
+      "runs": 3,
+      "passed": 3,
+      "not_run": 0,
+      "cost_usd": 0.011498,
+      "failures": [],
+      "run_ms": [
+        3875,
+        5016,
+        4407
+      ]
+    },
+    {
+      "id": "pack-uk-visa-three-files-priya",
+      "kind": "pack",
+      "runs": 3,
+      "passed": 3,
+      "not_run": 0,
+      "cost_usd": 0.017923,
+      "failures": [],
+      "run_ms": [
+        5494,
+        4772,
+        6076
+      ]
+    }
+  ],
+  "calls": [
+    {
+      "step": "agent",
+      "model": "nvidia/Nemotron-3.5-Super-VL",
+      "fallback_level": 0,
+      "error_kind": "length",
+      "calls": 3,
+      "median_ms": 9966,
+      "max_ms": 12055
+    },
+    {
+      "step": "agent",
+      "model": "nvidia/Nemotron-3.5-Super-VL",
+      "fallback_level": 0,
+      "error_kind": "ok",
+      "calls": 137,
+      "median_ms": 1369,
+      "max_ms": 9236
+    },
+    {
+      "step": "classify",
+      "model": "nvidia/Nemotron-3.5-Super-VL",
+      "fallback_level": 0,
+      "error_kind": "ok",
+      "calls": 54,
+      "median_ms": 2870,
+      "max_ms": 6562
+    },
+    {
+      "step": "extract",
+      "model": "nvidia/Nemotron-3.5-Super-VL",
+      "fallback_level": 0,
+      "error_kind": "length",
+      "calls": 1,
+      "median_ms": 11247,
+      "max_ms": 11247
+    },
+    {
+      "step": "extract",
+      "model": "nvidia/Nemotron-3.5-Super-VL",
+      "fallback_level": 0,
+      "error_kind": "ok",
+      "calls": 11,
+      "median_ms": 5004,
+      "max_ms": 5743
+    }
+  ]
+}

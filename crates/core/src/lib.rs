@@ -13,6 +13,7 @@ pub mod index;
 pub mod packs;
 pub mod picker;
 pub mod planner;
+pub mod preview;
 pub mod pricing;
 pub mod provider;
 pub mod rules;

@@ -18,7 +18,7 @@ expression: "stdout.replace(tmp.to_str().unwrap(), \"[TMP]\")"
       "evidence": "synthetic",
       "source": "model",
       "fallback_level": 0,
-      "model": "MiniMaxAI/MiniMax-M3",
+      "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       "prompt_version": "classify-v2"
     },
     {
@@ -35,7 +35,7 @@ expression: "stdout.replace(tmp.to_str().unwrap(), \"[TMP]\")"
       "evidence": "synthetic",
       "source": "model",
       "fallback_level": 0,
-      "model": "MiniMaxAI/MiniMax-M3",
+      "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       "prompt_version": "classify-v2"
     }
   ],

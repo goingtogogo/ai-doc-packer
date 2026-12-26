@@ -1,20 +1,34 @@
-//! The window's root view: the file list on the left, the chat (or Settings) on the right.
+//! The window's root view: the file list, the preview column when open, the chat (or Settings).
 //! The index and the agent write one database, so the checks spanning both live here.
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use gpui_kit::{AppContext as _, Context, Entity, Subscription, Window};
+use async_channel::Sender;
+use gpui_kit::{AppContext as _, Context, Entity, Subscription, Task, Window};
+use notify::RecommendedWatcher;
 
 use crate::agent_panel::file_ops::PlanOutput;
 use crate::agent_panel::{AgentPanel, PanelEvent};
 use crate::file_list::{FileList, FileListEvent};
+use crate::follow::Follower;
+use crate::indexer::FilesToLabel;
+use crate::keymap::{OpenInQuickLook, is_key_repeat};
 use crate::library::{Library, LibraryEvent, NotReady};
 use crate::pipeline::Message;
+use crate::preview::{Preview, PreviewEvent};
 use crate::settings_view::{SettingsEvent, SettingsView};
-use crate::theme::Appearance;
+use crate::theme::{Appearance, tokens};
+use crate::user_actions::{FileAction, WaitingDrops};
+use crate::watch;
 
+mod columns;
+mod disk;
 mod view;
+mod window_size;
+
+use columns::{Columns, Mode};
+use window_size::Widened;
 
 /// Which of the Plan card's file actions was asked for.
 enum FileOp {
@@ -26,23 +40,44 @@ enum FileOp {
 pub struct Workspace {
     library: Entity<Library>,
     file_list: Entity<FileList>,
+    preview: Entity<Preview>,
+    /// The width the user gave the preview column; kept while it is closed, until they quit.
+    preview_width: f32,
+    /// Set while the preview keeps the window wider than it was.
+    widened: Option<Widened>,
     panel: Entity<AgentPanel>,
     settings: Entity<SettingsView>,
     settings_open: bool,
     /// When `main` started; taken once to report the time to the first frame.
     started: Option<Instant>,
+    follower: Follower,
+    waiting_drops: WaitingDrops,
+    /// Wakes the follower; the watcher holds a copy.
+    changed: Sender<()>,
+    /// `None` until the first one is up, and with no folders added.
+    watcher: Option<RecommendedWatcher>,
+    // GPUI cancels a task when it is dropped, so running tasks are kept here.
+    _follow: Task<()>,
+    _watch: Task<()>,
+    _check: Task<()>,
+    _window_settles: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl Workspace {
-    pub fn new(started: Instant, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let library = cx.new(Library::new);
+    pub fn new(
+        started: Instant,
+        library: Entity<Library>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let saved = library.read(cx).settings();
         let appearance = cx
             .global::<Appearance>()
             .with_saved(saved.background_colour, saved.background_grain);
         cx.set_global(appearance);
         let file_list = cx.new(|cx| FileList::new(library.clone(), window, cx));
+        let preview = cx.new(Preview::new);
         let panel = cx.new(|cx| AgentPanel::new(window, cx));
         let settings = cx.new(|cx| SettingsView::new(library.clone(), window, cx));
         let subscriptions = vec![
@@ -50,32 +85,60 @@ impl Workspace {
             cx.subscribe(&library, Self::on_library_event),
             cx.subscribe_in(&file_list, window, Self::on_file_list_event),
             cx.subscribe_in(&settings, window, Self::on_settings_event),
+            cx.subscribe_in(&preview, window, Self::on_preview_event),
             // The status lines show the library, the list's counts and the panel's meter.
             cx.observe_in(&library, window, |workspace, _, window, cx| {
-                // A folder's classify run may be waiting for the panel's first-run notice,
-                // which Settings would hide.
+                // A folder's classify run may be waiting for the panel's first-run notice.
                 workspace
                     .panel
                     .update(cx, |panel, cx| panel.redraw_notice(cx));
-                if workspace.panel.read(cx).notice_waiting() {
-                    workspace.close_settings(window, cx);
-                }
+                workspace.uncover_notice(window, cx);
+                workspace.check_waiting_drops(window, cx);
                 cx.notify()
             }),
-            cx.observe(&file_list, |_, _, cx| cx.notify()),
-            cx.observe(&panel, |_, _, cx| cx.notify()),
+            cx.observe(&file_list, |workspace, list, cx| {
+                workspace
+                    .preview
+                    .update(cx, |preview, cx| preview.follow(&list, cx));
+                cx.notify()
+            }),
+            cx.observe_in(&panel, window, |workspace, _, window, cx| {
+                workspace.uncover_notice(window, cx);
+                workspace.check_waiting_drops(window, cx);
+                cx.notify()
+            }),
+            cx.observe_window_bounds(window, |workspace, _, cx| workspace.window_changed(cx)),
+            cx.observe_window_activation(window, |workspace, window, cx| {
+                if window.is_window_active() {
+                    workspace.watch_folders(cx);
+                }
+            }),
         ];
         // With nothing focused the menu bar finds no handler and greys every item out.
         file_list.update(cx, |list, cx| list.focus(window, cx));
-        Self {
+        let (changed, on_change) = watch::signal();
+        let mut workspace = Self {
             library,
             file_list,
+            preview,
+            preview_width: tokens().layout.preview_width,
+            widened: None,
             panel,
             settings,
             settings_open: false,
             started: Some(started),
+            follower: Follower::default(),
+            waiting_drops: WaitingDrops::default(),
+            changed,
+            watcher: None,
+            _follow: Self::follow_disk(on_change, cx),
+            _watch: Task::ready(()),
+            _check: Task::ready(()),
+            _window_settles: Task::ready(()),
             _subscriptions: subscriptions,
-        }
+        };
+        workspace.watch_folders(cx);
+        workspace
     }
 
     fn on_panel_event(
@@ -95,7 +158,11 @@ impl Workspace {
                     .update(cx, |library, cx| library.save_owner(name, cx));
             }
             // The run classified files: show their types in the list.
-            PanelEvent::RunFinished => self.library.update(cx, |library, cx| library.load_rows(cx)),
+            PanelEvent::RunFinished => {
+                self.library.update(cx, |library, cx| library.load_rows(cx));
+                // It may have indexed new files that need a yes first: let the footer ask.
+                let _ = self.changed.try_send(());
+            }
             PanelEvent::NoticeAcknowledged => self
                 .library
                 .update(cx, |library, cx| library.acknowledge_notice(cx)),
@@ -125,7 +192,11 @@ impl Workspace {
     ) {
         match self.library.read(cx).run_settings() {
             Ok(settings) => {
-                panel.update(cx, |panel, cx| panel.start(message, settings, window, cx))
+                let files = self.follower.within_limit();
+                self.follower.ask_declined_again();
+                panel.update(cx, |panel, cx| {
+                    panel.start(message, settings, files, window, cx)
+                })
             }
             Err(NotReady::Wait(text)) => panel.update(cx, |panel, cx| panel.show_notice(&text, cx)),
             Err(NotReady::Broken(text)) => {
@@ -143,18 +214,42 @@ impl Workspace {
         event: &LibraryEvent,
         cx: &mut Context<Self>,
     ) {
-        let LibraryEvent::Indexed = event else { return };
-        self.classify_unlabelled(&library, cx);
+        match event {
+            LibraryEvent::Indexed { agreed } => {
+                self.follower.agree(agreed.clone());
+                self.classify_within_limit(&library, cx);
+                self.watch_folders(cx);
+            }
+            LibraryEvent::Synced { new_files } => self
+                .follower
+                .add_new_files(new_files.clone(), Instant::now()),
+            LibraryEvent::RowsChanged { .. } => {
+                let rows = library.read(cx).rows();
+                self.preview
+                    .update(cx, |preview, _| preview.keep_only(&rows));
+            }
+        }
     }
 
-    /// After indexing and after a key is saved in Settings: labels what has no label yet.
-    fn classify_unlabelled(&mut self, library: &Entity<Library>, cx: &mut Context<Self>) {
+    /// After a folder is added or removed and after a key is saved in Settings: labels what
+    /// has no label yet, but not the new files the user has not said yes to.
+    fn classify_within_limit(&mut self, library: &Entity<Library>, cx: &mut Context<Self>) {
+        let files = self.follower.within_limit();
+        self.classify_unlabelled(library, files, cx);
+    }
+
+    fn classify_unlabelled(
+        &mut self,
+        library: &Entity<Library>,
+        files: FilesToLabel,
+        cx: &mut Context<Self>,
+    ) {
         let Some((app_dir, acknowledged)) = library.read(cx).classify_settings() else {
             return;
         };
-        let run = self
-            .panel
-            .update(cx, |panel, _| panel.classify_run(&app_dir, acknowledged));
+        let run = self.panel.update(cx, |panel, _| {
+            panel.classify_run(&app_dir, acknowledged, files)
+        });
         library.update(cx, |library, cx| library.start_classify(run, cx));
     }
 
@@ -170,13 +265,166 @@ impl Workspace {
         let action = match event {
             FileListEvent::Act(action) => action,
             FileListEvent::AddToChat(files) => return self.add_to_chat(files, window, cx),
+            FileListEvent::OpenPreview => return self.open_preview(window, cx),
         };
+        if matches!(action, FileAction::CopyDropped { .. }) {
+            if !self.index_in_use(cx) {
+                self.set_status("", cx);
+            }
+            self.waiting_drops.add(action.clone());
+            return self.run_next_drop(cx);
+        }
         if self.index_busy(cx) {
             return;
         }
         let action = action.clone();
         self.library
             .update(cx, |library, cx| library.run_file_action(action, cx));
+    }
+
+    /// The columns' widths in the window as it is now.
+    fn columns(&self, window: &Window, cx: &Context<Self>) -> Columns {
+        let preview = self.preview.read(cx);
+        let mode = if preview.is_expanded() {
+            Mode::Expanded
+        } else if preview.is_open() {
+            Mode::Open
+        } else {
+            Mode::Closed
+        };
+        self.columns_as(mode, window)
+    }
+
+    fn columns_as(&self, mode: Mode, window: &Window) -> Columns {
+        let width = f32::from(window.viewport_size().width);
+        Columns::fit(width, mode, self.preview_width, &tokens().layout)
+    }
+
+    /// The library or the chat changed, so the index may be free for a waiting drop. Deferred:
+    /// a finished index run starts labelling first, and both write the index.
+    fn check_waiting_drops(&self, window: &Window, cx: &mut Context<Self>) {
+        if !self.waiting_drops.is_empty() {
+            cx.defer_in(window, |workspace, _, cx| workspace.run_next_drop(cx));
+        }
+    }
+
+    fn run_next_drop(&mut self, cx: &mut Context<Self>) {
+        let busy = self.index_in_use(cx);
+        if let Some(action) = self.waiting_drops.next(busy) {
+            self.library
+                .update(cx, |library, cx| library.run_file_action(action, cx));
+        }
+        cx.notify();
+    }
+
+    fn open_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A double-click while the column is open: it already follows the list.
+        if self.preview.read(cx).is_open() {
+            return;
+        }
+        let list = self.file_list.clone();
+        let width = self.columns_as(Mode::Open, window).preview;
+        self.preview.update(cx, |preview, cx| {
+            preview.open(&list, width.unwrap_or_default(), window.scale_factor(), cx)
+        });
+        self.fit_window_to_preview(cx);
+        cx.notify();
+    }
+
+    /// ⤢: the document fills the window, or goes back to its column.
+    fn toggle_expanded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.leave_expanded(window, cx) {
+            self.preview
+                .update(cx, |preview, cx| preview.set_expanded(true, cx));
+            // The chat may have had the keyboard, and it is hidden now.
+            self.file_list.update(cx, |list, cx| list.focus(window, cx));
+            cx.notify();
+        }
+    }
+
+    /// ↑/↓ while the list is hidden: the preview follows the list's selection.
+    fn select_file(&mut self, down: bool, cx: &mut Context<Self>) {
+        self.file_list
+            .update(cx, |list, cx| list.select_file_beside(down, cx));
+    }
+
+    /// True if the document filled the window until now. The list gets the keyboard, as a
+    /// button in the preview may have had it.
+    fn leave_expanded(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let expanded = self.preview.read(cx).is_expanded();
+        if expanded {
+            self.preview
+                .update(cx, |preview, cx| preview.set_expanded(false, cx));
+            self.file_list.update(cx, |list, cx| list.focus(window, cx));
+            cx.notify();
+        }
+        expanded
+    }
+
+    /// The first-run notice waits for an answer in the chat, which Settings or an expanded
+    /// preview would hide.
+    fn uncover_notice(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.panel.read(cx).notice_waiting() {
+            self.leave_expanded(window, cx);
+            self.close_settings(window, cx);
+        }
+    }
+
+    /// The keyboard stays where it is: the user may be typing in the chat.
+    fn close_preview(&mut self, cx: &mut Context<Self>) {
+        self.preview.update(cx, |preview, cx| preview.close(cx));
+        self.fit_window_to_preview(cx);
+        cx.notify();
+    }
+
+    /// Space. Holding it down counts once, or the window would jump between two widths.
+    fn toggle_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if is_key_repeat() {
+            return;
+        }
+        if self.preview.read(cx).is_open() {
+            self.close_preview(cx);
+        } else {
+            self.open_preview(window, cx);
+        }
+    }
+
+    /// Esc in the list: back from the whole window, then closes the column. With the column
+    /// closed the key goes on, so it still shuts Settings.
+    fn escape_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.leave_expanded(window, cx) {
+            return;
+        }
+        if self.preview.read(cx).is_open() {
+            self.close_preview(cx);
+            // One of the preview's buttons may have had the keyboard.
+            self.file_list.update(cx, |list, cx| list.focus(window, cx));
+        } else {
+            cx.propagate();
+        }
+    }
+
+    fn on_preview_event(
+        &mut self,
+        _: &Entity<Preview>,
+        event: &PreviewEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            PreviewEvent::ToggleExpanded => self.toggle_expanded(window, cx),
+            PreviewEvent::Close { by_keyboard } => {
+                // While the list is hidden its focus is around the preview, buttons included.
+                let list = self.file_list.read(cx).focus_handle();
+                let had_keyboard = *by_keyboard || list.contains_focused(window, cx);
+                self.close_preview(cx);
+                // The × or another button had the keyboard, and it is gone now.
+                if had_keyboard {
+                    self.file_list.update(cx, |list, cx| list.focus(window, cx));
+                }
+            }
+            PreviewEvent::OpenInQuickLook(path) => window.preview_file(path, &OpenInQuickLook),
+        }
     }
 
     /// ⌘Z: undoes the newest of this session's last Apply and last move, rename or copy.
@@ -229,7 +477,7 @@ impl Workspace {
                 // Drops the stale "No API key" line; the run's own result replaces this.
                 self.library.update(cx, |library, cx| library.key_saved(cx));
                 let library = self.library.clone();
-                self.classify_unlabelled(&library, cx);
+                self.classify_within_limit(&library, cx);
             }
         }
     }
@@ -279,7 +527,9 @@ impl Workspace {
     }
 
     fn toggle_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.settings_open {
+        // Settings needs the chat's place. If it was open behind the document, it shows again.
+        let was_expanded = self.leave_expanded(window, cx);
+        if self.settings_open && !was_expanded {
             self.close_settings(window, cx);
         } else {
             self.settings_open = true;
@@ -313,6 +563,7 @@ impl Workspace {
     }
 
     fn focus_agent_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_expanded(window, cx);
         self.settings_open = false;
         self.panel
             .update(cx, |panel, cx| panel.focus_input(window, cx));
@@ -341,6 +592,9 @@ fn newest_is_action(action: Option<i64>, apply: Option<i64>) -> bool {
         (None, _) => false,
     }
 }
+
+#[cfg(test)]
+mod window_tests;
 
 #[cfg(test)]
 mod tests {

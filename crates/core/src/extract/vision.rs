@@ -33,7 +33,8 @@ pub fn transcribe(
     let mut request = vision.request(vec![message]);
     request.prompt_version = Some(TRANSCRIBE_PROMPT_VERSION.to_string());
 
-    // Nobody watches a transcription stream, so no token callback is needed.
+    // Nobody watches a transcription stream; Stop reaches it through the provider's
+    // `with_stop_check`.
     let (outcome, record) = traced_chat(
         provider,
         &request,

@@ -4,6 +4,7 @@ use crate::provider::{
 };
 use crate::telemetry::{Step, TraceRecord};
 use rig_agent::tool::{Tool, ToolContext};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Answers every call with its arguments.
 #[derive(Clone)]
@@ -91,6 +92,16 @@ impl Setup {
         history: Vec<Message>,
         on_event: &mut dyn FnMut(AgentEvent) -> ControlFlow<()>,
     ) -> Result<Finished, AgentError> {
+        self.run_tool(provider, Echo, history, on_event)
+    }
+
+    fn run_tool(
+        &self,
+        provider: &Provider,
+        tool: impl Tool + 'static,
+        history: Vec<Message>,
+        on_event: &mut dyn FnMut(AgentEvent) -> ControlFlow<()>,
+    ) -> Result<Finished, AgentError> {
         let engine = Engine {
             provider,
             role: &self.role,
@@ -104,7 +115,7 @@ impl Setup {
         engine.run(
             "hello".into(),
             history,
-            |builder| builder.tool(Echo),
+            |builder| builder.tool(tool),
             on_event,
         )
     }
@@ -273,6 +284,156 @@ fn a_cancel_stops_the_run_and_traces_the_stopped_turn() {
     assert!(matches!(result, Err(AgentError::Cancelled)), "{result:?}");
     assert_eq!(mock.remaining(), 1);
     assert_eq!(setup.kinds(), [ErrorKind::Ok, ErrorKind::Cancelled]);
+}
+
+#[test]
+fn stop_ends_a_silent_turn_and_estimates_its_usage() {
+    let mut setup = Setup::new();
+    // A stall nobody stops fails the test in seconds, not after the real 20 s.
+    setup.role.timeout_secs = 5;
+    let mock = MockProvider::new(vec![MockStep::Stall, turn("never", Vec::new())]);
+    let sent = mock.clone();
+    let provider =
+        Provider::mock(&mock).with_stop_check(Arc::new(move || !sent.bodies().is_empty()));
+
+    let result = setup.run_with(&provider, &mut |_| ControlFlow::Continue(()));
+
+    assert!(matches!(result, Err(AgentError::Cancelled)), "{result:?}");
+    assert_eq!(mock.bodies().len(), 1);
+    let traces = setup.traces();
+    assert_eq!(setup.kinds(), [ErrorKind::Cancelled]);
+    assert!(traces[0].usage_estimated);
+    assert!(traces[0].input_tokens > Some(0), "{:?}", traces[0]);
+    assert_eq!(traces[0].output_tokens, Some(0));
+}
+
+#[test]
+fn a_turn_stopped_while_it_writes_a_tool_call_counts_what_it_wrote() {
+    let setup = Setup::new();
+    let mock = MockProvider::new(vec![turn("", vec![echo("call_a")])]);
+
+    let result = setup.run_with(&Provider::mock(&mock), &mut |event| match event {
+        AgentEvent::Text("") => ControlFlow::Break(()),
+        _ => ControlFlow::Continue(()),
+    });
+
+    assert!(matches!(result, Err(AgentError::Cancelled)), "{result:?}");
+    // `echo` and `{"x": "hi"}`: 15 characters, about 4 tokens.
+    assert_eq!(setup.traces()[0].output_tokens, Some(4));
+}
+
+/// Presses Stop, then needs half a second to finish its work.
+#[derive(Clone)]
+struct SlowToStop {
+    stop: Arc<AtomicBool>,
+    finished: Arc<AtomicBool>,
+}
+
+impl Tool for SlowToStop {
+    const NAME: &'static str = "echo";
+    type Args = serde_json::Value;
+    type Output = String;
+    type Error = std::convert::Infallible;
+
+    fn description(&self) -> String {
+        "Slow to stop".to_string()
+    }
+
+    fn parameters(&self) -> serde_json::Value {
+        Echo.parameters()
+    }
+
+    async fn call(
+        &self,
+        _ctx: &mut ToolContext,
+        _args: serde_json::Value,
+    ) -> Result<String, std::convert::Infallible> {
+        let tool = self.clone();
+        // On the blocking pool, like our own tools.
+        let work = tokio::task::spawn_blocking(move || {
+            tool.stop.store(true, Ordering::Relaxed);
+            std::thread::sleep(Duration::from_millis(500));
+            tool.finished.store(true, Ordering::Relaxed);
+        });
+        work.await.unwrap();
+        Ok("ok".to_string())
+    }
+}
+
+#[test]
+fn a_stopped_run_never_leaves_a_tool_working() {
+    let setup = Setup::new();
+    let mock = MockProvider::new(vec![
+        turn("", vec![echo("call_a")]),
+        turn("never", Vec::new()),
+    ]);
+    let tool = SlowToStop {
+        stop: Arc::default(),
+        finished: Arc::default(),
+    };
+    let stop = tool.stop.clone();
+    let provider =
+        Provider::mock(&mock).with_stop_check(Arc::new(move || stop.load(Ordering::Relaxed)));
+
+    let result = setup.run_tool(&provider, tool.clone(), Vec::new(), &mut |_| {
+        ControlFlow::Continue(())
+    });
+
+    assert!(matches!(result, Err(AgentError::Cancelled)), "{result:?}");
+    assert!(tool.finished.load(Ordering::Relaxed));
+    assert_eq!(mock.bodies().len(), 1);
+}
+
+/// Leaves work on the runtime's blocking pool, where tokio also looks names up.
+#[derive(Clone)]
+struct SlowLookup;
+
+impl Tool for SlowLookup {
+    const NAME: &'static str = "echo";
+    type Args = serde_json::Value;
+    type Output = String;
+    type Error = std::convert::Infallible;
+
+    fn description(&self) -> String {
+        "Slow".to_string()
+    }
+
+    fn parameters(&self) -> serde_json::Value {
+        Echo.parameters()
+    }
+
+    async fn call(
+        &self,
+        _ctx: &mut ToolContext,
+        _args: serde_json::Value,
+    ) -> Result<String, std::convert::Infallible> {
+        tokio::task::spawn_blocking(|| std::thread::sleep(Duration::from_secs(5)));
+        Ok("ok".to_string())
+    }
+}
+
+#[test]
+fn the_time_limit_does_not_wait_for_a_slow_name_lookup() {
+    let mut setup = Setup::new();
+    setup.role.timeout_secs = 1;
+    let mock = MockProvider::new(vec![turn("", vec![echo("call_a")]), MockStep::Stall]);
+    let started = Instant::now();
+
+    let result = setup.run_tool(&Provider::mock(&mock), SlowLookup, Vec::new(), &mut |_| {
+        ControlFlow::Continue(())
+    });
+
+    assert!(started.elapsed() < Duration::from_secs(4));
+    assert!(
+        matches!(
+            result,
+            Err(AgentError::Provider {
+                kind: ErrorKind::Timeout,
+                ..
+            })
+        ),
+        "{result:?}"
+    );
 }
 
 #[test]

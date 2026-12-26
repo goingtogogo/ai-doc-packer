@@ -135,27 +135,36 @@ Rule vocabulary (owner-approved; every rule is checked against the explicit `as_
 
 Principles: minimal chrome, keyboard-first, instant. No branding work in MVP beyond a clean theme.
 
-- **Single window, two regions:** file list (left, ~60%) + agent panel (right).
+- **Single window:** file list (left) + agent panel (right), with a preview column between
+  them when it is open.
 - **File list:** virtualised; columns name, detected type, key date (issue/expiry/period),
-  confidence dot, folder. Type-to-filter. `Space` = quick preview (first page / text).
+  confidence dot, folder. Type-to-filter.
+- **Preview column** ([`specs/preview.md`](specs/preview.md)): closed at start. `Space` opens or
+  closes it, double-click opens it on that file, `Esc` or × closes it. It shows the selected
+  PDF's first page or the image, with the file's name and type; the rest of its spec is still
+  to build. Its left edge can be dragged, and ⤢ lets the document fill the window (`Esc` goes
+  back). The window widens while it is open; in a small one it takes the list's place. Pictures are drawn in the background and kept in memory only.
 - **Chat panel:** one conversation per app session (nothing kept after quit); streaming
   markdown; each tool call shown as a step; Plan card with per-item status and Apply / Export as PDF / Undo;
   answers link to files.
-- **Status bar:** quiet by default. Live: the session cost once a model call is made, with a
-  dot when a fallback answered; model in use, fallback and last request latency on hover.
+- **Status bar:** quiet by default. Live: the session cost once a model call is made (it
+  includes our estimates for stopped calls), with a dot when a fallback answered; model in
+  use, fallback and last request latency on hover.
   Mock or replay: a grey "Offline", with the mode on hover, as nothing is sent or spent.
   Progress (with Cancel) while indexing or classifying, and messages worth reading (an
   empty folder, an error).
 - **Keyboard:** `⌘K` focus agent input, `⌘O` add folder, `⌘↩` apply plan, `⌘Z` undo the last
-  apply, move, rename or paste, `↑/↓` list nav, `/` filter.
+  apply, move, rename or paste, `↑/↓` list nav, `/` filter,
+  `Space` preview, `⌘Y` Quick Look.
 - **Moving files (ADR 0009):** in the list, drag a file onto a folder to move it, `⌘C`/`⌘X`
   then `⌘V` to copy or move it, `Enter` to rename it (Enter saves, Esc cancels). Only inside
-  added folders; a clash gets a suffix; the index follows the file.
+  added folders; a clash gets a suffix; the index follows the file. PDFs and photos dragged
+  in from Finder are copied, then labelled like any new file.
 - **Type tag:** click a file's type to pick the right one from the list of types. The pick
   is kept by content hash; classify never replaces it, and packs and rules use it. A file
   changed since the last index is refused until it is indexed again.
 - **Right-click menu:** on a line or the selection: Add to Chat (paths inside their added
-  folder go into the agent input), Quick Look, Reveal in Finder `⌥⌘R`, Copy/Cut/Paste,
+  folder go into the agent input), Open in Quick Look `⌘Y`, Reveal in Finder `⌥⌘R`, Copy/Cut/Paste,
   Copy Path `⌥⌘C`, Rename. ⌘C also puts the files on the macOS pasteboard.
 - **Settings:** owner name, provider base URL, API key (stored in macOS
   Keychain), model per role, telemetry upload on/off (off by default), and a note that zero
@@ -271,14 +280,15 @@ change: documents are labelled up front, so search and answers are fast.
      never classified or put in another pack.
 
 ### Fallback chain
-The chain applies to classify and vision calls only. An agent turn (§7.4) is not retried and
+The chain applies to classify calls only. An image call has 60 s and no retry or fallback: if it
+fails, that file is reported as an error. An agent turn (§7.4) is not retried and
 has no secondary model. A failed, cut-off or turn-limited agent run ends with a clear error.
 For a pack request the caller then falls back to the rules-only picker (as in `docpack pack`)
 with a warning that the plan was not made by the model. A cancel or a replay miss ends the run with its own
 error and no fallback, not even the rules-only picker.
 
-Per call: primary model (`MiniMaxAI/MiniMax-M3`, timeout 20 s) → 1 retry with backoff →
-secondary model (`Qwen/Qwen3.8-27B`, thinking off) → **heuristic classifier** (filename +
+Per call: primary model (`deepseek-ai/DeepSeek-V4.1-Flash-1017`, timeout 20 s) → 1 retry with
+backoff → secondary model (`nvidia/Nemotron-3.5-Super-VL`) → **heuristic classifier** (filename +
 keyword rules, Rust, no network). Each hop is recorded in the trace as `fallback_level` 0–3.
 The UI shows when results came from a fallback.
 At `fallback_level` 3 only `doc_type`, `confidence` (heuristic scale, max 0.9) and `evidence`
@@ -300,14 +310,20 @@ outage falls through to the heuristic classifier.
   below rig, at the HTTP transport level: rig's model and agent run unchanged, and only
   the bytes it sends and receives are scripted or replayed, so tests never call the network.
 - Roles configured separately: `classify`, `plan`, `vision`. Roles may point at the same
-  model; the default config uses `MiniMaxAI/MiniMax-M3` for all three (provider
-  spike and its 2026-12-10 addendum, `docs/spikes/provider.md`).
+  model; the default config uses `deepseek-ai/DeepSeek-V4.1-Flash-1017` for all three
+  (`docs/model-choice-2026-12.md`). `vision` has thinking off (`reasoning_effort: "none"`)
+  and a 60 s timeout; the others keep 20 s.
 - Each role sets its own `max_tokens` and optional extra request fields, for example
   `chat_template_kwargs: {enable_thinking: false}`. Thinking models need a large enough
   `max_tokens` or thinking turned off, or they spend the budget thinking.
 - An optional `[secondary]` table sets the fallback model the same way (model, `max_tokens`,
-  extra fields, timeout); it defaults to `Qwen/Qwen3.8-27B` with `enable_thinking: false`.
-  A `[secondary.extra]` table replaces that default, so repeat `enable_thinking = false` in it.
+  extra fields, timeout); it defaults to `nvidia/Nemotron-3.5-Super-VL` with no extra fields.
+  A Qwen `[secondary]` needs its own thinking-off setting:
+  `extra = { chat_template_kwargs = { enable_thinking = false } }`.
+  An `extra` table replaces a role's default one, so a `[vision.extra]` table must repeat
+  `reasoning_effort = "none"`. A role set to a different model with no `extra` gets no extra
+  fields: the defaults are for the default model only. So moving `[vision]` to another DeepSeek
+  also needs `reasoning_effort = "none"` repeated under `[vision.extra]`.
 - Prompts are files in `prompts/` with a version id recorded in every trace and eval run.
 
 ## 8. Architecture
@@ -412,7 +428,10 @@ direct image classify; small vs large model for classify).
 
 ## 11. Privacy and safety
 
-- Only folders the user adds are read. No background scanning.
+- Only folders the user adds are read, and files the user drags in from Finder. The folders
+  are watched for changes only while the app is open.
+- New files found this way are sent for labelling only if the user has accepted the first-run
+  notice. For more than 20 at once, the app asks first.
 - Document content goes to the configured model provider; the app says so on first run and
   shows the provider in the status bar. Text is preferred over images where a text layer exists.
 - **Retention:** Nebius keeps inputs and outputs by default (for speculative decoding);
@@ -425,7 +444,8 @@ direct image classify; small vs large model for classify).
 - Telemetry stays local and never includes content, names, paths or filenames.
 - API keys in Keychain, never in plain files or logs.
 - File operations: Apply and the agent copy only; the user may move, rename and paste in the
-  list, inside added folders (ADR 0009). No overwrite, operations log, hash-checked undo.
+  list and drag files in from Finder, only into added folders (ADR 0009). No overwrite,
+  operations log, hash-checked undo.
 - Repo contains synthetic data only.
 
 ## 12. Quality: tests and CI
@@ -500,7 +520,7 @@ second pack.
 | 6 | Monthly budget? | ≤ £20 for API + hosting |
 | 7 | Weekly hours? | ~12 h |
 | 8 | Name? | doc packer (repo `ai-doc-packer`); CLI binary `docpack` |
-| 9 | Nebius: tool calling, structured output, vision on chosen models; pricing; retention; EU region | **decided:** GO, `MiniMaxAI/MiniMax-M3` for all roles (M3.1-Flash was removed by Nebius, 2026-12-10); ZDR to be enabled by the owner before real documents (§11); no EU pinning (`docs/spikes/provider.md`) |
+| 9 | Nebius: tool calling, structured output, vision on chosen models; pricing; retention; EU region | **decided:** GO, `deepseek-ai/DeepSeek-V4.1-Flash-1017` for all roles (Nebius removed M3.1-Flash and then M3; `docs/model-choice-2026-12.md`); ZDR to be enabled by the owner before real documents (§11); no EU pinning (`docs/spikes/provider.md`) |
 | 10 | Dashboard hosting (Fly/Railway + Neon?) | **dropped:** no server or dashboard of our own; evals use Braintrust's (ADR 0008) |
 | 11 | Rust LLM client crate vs hand-rolled `reqwest` | **decided:** an OpenAI client crate (e.g. `async-openai`), owner decision; #35 confirms it works with Nebius |
 | 12 | HEIC + scanned-PDF rendering | **decided:** HEIC via macOS `sips`; scanned PDFs via CoreGraphics (spike #39, GO); pdfium not needed |

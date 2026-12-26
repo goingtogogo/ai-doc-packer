@@ -9,7 +9,8 @@ use gpui_kit::{Action, ClipboardItem, Context};
 use crate::file_list::{FileList, FileListEvent};
 use crate::finder;
 use crate::keymap::{
-    AddToChat, CopyFiles, CopyPath, CutFiles, PasteFiles, RenameFile, RevealInFinder, ShowPreview,
+    AddToChat, CopyFiles, CopyPath, CutFiles, OpenInQuickLook, PasteFiles, RenameFile,
+    RevealInFinder,
 };
 use crate::rows::Row;
 use crate::tree::{Line, LineKind, Tree};
@@ -30,7 +31,7 @@ impl Entry {
     fn label(self) -> &'static str {
         match self {
             Entry::AddToChat => "Add to Chat",
-            Entry::QuickLook => "Quick Look",
+            Entry::QuickLook => "Open in Quick Look",
             Entry::Reveal => "Reveal in Finder",
             Entry::Copy => "Copy",
             Entry::Cut => "Cut",
@@ -43,7 +44,7 @@ impl Entry {
     fn action(self) -> Box<dyn Action> {
         match self {
             Entry::AddToChat => Box::new(AddToChat),
-            Entry::QuickLook => Box::new(ShowPreview),
+            Entry::QuickLook => Box::new(OpenInQuickLook),
             Entry::Reveal => Box::new(RevealInFinder),
             Entry::Copy => Box::new(CopyFiles),
             Entry::Cut => Box::new(CutFiles),

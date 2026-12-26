@@ -18,8 +18,8 @@ pub(crate) mod old_wire;
 mod transport;
 
 pub use cassette::{CassetteError, CassetteKey, RecordingProvider, ReplayDefaults, ReplayProvider};
-pub use client::{AfterReply, BeforeSend, ErrorProbe, Provider};
-pub(crate) use client::{chat_response, map_error};
+pub use client::{AfterCall, BeforeSend, ErrorProbe, Provider, StopCheck};
+pub(crate) use client::{chat_response, map_error, tokens_for};
 pub use config::{ConfigError, ModelRole, ProviderConfig, RoleConfig};
 pub use key::{ApiKey, KeyError, KeySource, KeychainKeySource};
 pub use mock::{MockProvider, MockRole, MockStep};
@@ -161,7 +161,7 @@ pub struct JsonSchema {
 /// Everything needed for one model call.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ChatRequest {
-    /// Full model id, for example `MiniMaxAI/MiniMax-M3`.
+    /// Full model id, for example `deepseek-ai/DeepSeek-V4.1-Flash-1017`.
     pub model: String,
     pub messages: Vec<Message>,
     /// Each role sets its own budget (spec §7): thinking models need room or they stop
@@ -175,7 +175,7 @@ pub struct ChatRequest {
     #[serde(default)]
     pub extra: Map<String, Value>,
     /// How long to wait for the whole reply. Each role sets its own (spec §7); `None`
-    /// means the provider's default. The mock provider ignores it.
+    /// means the provider's default.
     #[serde(default)]
     pub timeout_secs: Option<u64>,
     /// The prompt file's version id, e.g. `classify-v1`. Never sent: it goes into the

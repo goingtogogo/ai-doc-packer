@@ -125,6 +125,7 @@ fn setup() -> Setup {
             config: ProviderConfig::default(),
             meter: Arc::new(SessionMeter::default()),
         },
+        files: crate::follow::Follower::default().within_limit(),
     };
     Setup {
         _docs: docs,
@@ -423,6 +424,112 @@ fn stop_before_the_run_stops_at_indexing() {
     assert!(mock.requests().is_empty());
 }
 
+/// Runs `setup`'s message and presses Stop once `sent` calls are with the server.
+fn run_and_stop(setup: &Setup, mock: &MockProvider, sent: usize) -> anyhow::Result<RunEnd> {
+    let stop = Arc::new(AtomicBool::new(false));
+    let (tx, _rx) = mpsc::channel();
+    std::thread::scope(|scope| {
+        let worker = scope.spawn(|| {
+            run_message(
+                &setup.input,
+                &Provider::mock(mock),
+                &Arc::new(Consent::allowed()),
+                &stop,
+                &tx,
+            )
+        });
+        while mock.bodies().len() < sent && !worker.is_finished() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        stop.store(true, Ordering::Relaxed);
+        worker.join().unwrap()
+    })
+}
+
+/// The status and cost of every model call traced so far, oldest first.
+fn traced(setup: &Setup) -> Vec<(&'static str, Option<f64>)> {
+    let db = IndexDb::open(&setup.input.db_path).unwrap();
+    let traces = db.traces().unwrap().traces;
+    traces.iter().map(|t| (t.status(), t.cost_usd)).collect()
+}
+
+#[test]
+fn stop_ends_a_silent_chat_turn_and_its_cost_is_counted() {
+    let mut setup = classified_setup();
+    setup.input.request = Request::Question("When does my passport expire?".into());
+    setup.input.classify.config.plan.timeout_secs = 5;
+    setup.input.classify.meter = Arc::new(SessionMeter::default());
+    let before = traced(&setup).len();
+    let mock = MockProvider::new(vec![MockStep::Stall]);
+
+    let result = run_and_stop(&setup, &mock, 1);
+
+    assert_eq!(result.unwrap(), RunEnd::Stopped);
+    let cost = setup.input.classify.meter.stats().cost_usd;
+    assert!(cost > 0.0);
+    assert_eq!(traced(&setup)[before..], [("cancelled", Some(cost))]);
+}
+
+#[test]
+fn stop_while_the_agent_labels_a_file_again_starts_no_retry() {
+    let mut setup = classified_setup();
+    setup.input.request = Request::Question("Is that really a passport?".into());
+    setup.input.classify.config.classify.timeout_secs = 5;
+    let before = traced(&setup).len();
+    let mock = MockProvider::by_role(
+        vec![MockStep::Stall],
+        vec![turn("", call("classify_document", r#"{"id": "d1"}"#))],
+    );
+
+    let result = run_and_stop(&setup, &mock, 2);
+
+    assert_eq!(result.unwrap(), RunEnd::Stopped);
+    assert_eq!(mock.bodies().len(), 2);
+    let mut statuses: Vec<&str> = traced(&setup)[before..].iter().map(|t| t.0).collect();
+    statuses.sort();
+    assert_eq!(statuses, ["cancelled", "ok"]);
+}
+
+/// The agent's time limit passes while `classify_document` hangs; Stop comes after that.
+fn stop_after_the_agent_timed_out(request: Request) -> anyhow::Result<RunEnd> {
+    let mut setup = classified_setup();
+    setup.input.request = request;
+    setup.input.classify.config.plan.timeout_secs = 1;
+    let mock = MockProvider::by_role(
+        vec![MockStep::Stall],
+        vec![turn("", call("classify_document", r#"{"id": "d1"}"#))],
+    );
+    let stop = Arc::new(AtomicBool::new(false));
+    let (tx, _rx) = mpsc::channel();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            stop.store(true, Ordering::Relaxed);
+        });
+        run_message(
+            &setup.input,
+            &Provider::mock(&mock),
+            &Arc::new(Consent::allowed()),
+            &stop,
+            &tx,
+        )
+    })
+}
+
+#[test]
+fn stop_after_a_pack_request_timed_out_gives_no_rules_only_card() {
+    let pack = Request::Pack(parse_pack(PACK_YAML).unwrap());
+    let result = stop_after_the_agent_timed_out(pack);
+    assert_eq!(result.unwrap(), RunEnd::Stopped);
+}
+
+#[test]
+fn stop_after_a_question_timed_out_is_a_stop_not_an_error() {
+    let question = Request::Question("Is that really a passport?".into());
+    let result = stop_after_the_agent_timed_out(question);
+    assert_eq!(result.unwrap(), RunEnd::Stopped);
+}
+
 #[test]
 fn no_folders_is_an_error_and_leaves_the_index_alone() {
     let mut setup = setup();
@@ -564,6 +671,34 @@ fn the_demo_gives_the_same_answers_when_every_file_is_already_classified() {
 }
 
 #[test]
+fn a_message_never_sends_the_files_the_user_has_not_agreed_to() {
+    use crate::indexer::{FilesToLabel, IndexJob, run_index};
+    let mut setup = setup();
+    let input = &mut setup.input;
+    run_index(&input.db_path, &input.folders, &IndexJob::default(), None).unwrap();
+    let db = IndexDb::open(&input.db_path).unwrap();
+    let files = db.files().unwrap();
+    input.request = Request::Question("When does my passport expire?".into());
+    // The P60 waits for a yes; the passport may be labelled.
+    input.files = FilesToLabel::WithinLimit {
+        held: [files[1].hash.clone()].into(),
+        agreed: Default::default(),
+    };
+    let mock = MockProvider::new(vec![
+        classified("passport", Some("2031-05-01")),
+        turn("In 2031.", Vec::new()),
+    ]);
+
+    let (result, _) = run(input, &Provider::mock(&mock));
+
+    assert_eq!(reply(result).text, "In 2031.");
+    // Agent turns are not in this list: one classify call, for the passport.
+    assert_eq!(mock.requests().len(), 1);
+    assert!(db.classification(&files[0].hash).unwrap().is_some());
+    assert!(db.classification(&files[1].hash).unwrap().is_none());
+}
+
+#[test]
 fn a_message_after_a_folder_was_classified_goes_straight_to_the_agent() {
     use crate::indexer::{ClassifyRun, IndexJob, run_classify, run_index};
     let setup = setup();
@@ -582,6 +717,7 @@ fn a_message_after_a_folder_was_classified_goes_straight_to_the_agent() {
             meter: input.classify.meter.clone(),
         },
         keychain_service: None,
+        files: crate::follow::Follower::default().within_limit(),
     };
     run_classify(&input.db_path, &on_add_run, &IndexJob::classifying(), None).unwrap();
     // Agent turns only: a classify request here would get a plan and fail the run.

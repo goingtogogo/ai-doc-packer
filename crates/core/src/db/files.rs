@@ -10,7 +10,7 @@ use super::unix_seconds;
 use crate::index;
 use crate::index::IndexedFile;
 use crate::index::ScanError;
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::path::Path;
@@ -136,25 +136,7 @@ impl IndexDb {
             }
         }
 
-        // PDFs we exported (`apply::export`) hold whole packs: indexed, one would be sent to
-        // the model and offered as a document. By hash for one moved in Finder, by path for
-        // one signed in Preview.
-        let mut exported_hashes: HashSet<String> = HashSet::new();
-        let mut exported_paths: HashSet<String> = HashSet::new();
-        {
-            let mut stmt = tx.prepare(
-                "SELECT hash, path, state = 'created' FROM operation_files
-                 WHERE source_path IS NULL",
-            )?;
-            let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
-            for row in rows {
-                let (hash, path, still_there): (String, String, bool) = row?;
-                exported_hashes.insert(hash);
-                if still_there {
-                    exported_paths.insert(path);
-                }
-            }
-        }
+        let exported = exported_pdfs(&tx)?;
 
         // Dropping `tx` without commit rolls it back, so each early `return` below undoes
         // the whole run, the `reindex_runs` marker included.
@@ -180,9 +162,13 @@ impl IndexDb {
                 continue;
             };
             let path_text = path_text.to_owned();
+            // Not marked seen, so a row left by an older file at this path goes.
+            if exported.paths.contains(&path_text) {
+                continue;
+            }
             // Mark it seen before hashing, so the old row survives a failed hash. Overlapping roots
             // can find a file twice: hash it once.
-            if !seen.insert(path_text.clone()) || exported_paths.contains(&path_text) {
+            if !seen.insert(path_text.clone()) {
                 continue;
             }
 
@@ -213,7 +199,8 @@ impl IndexDb {
                     continue;
                 }
             };
-            if exported_hashes.contains(&file.hash) {
+            if exported.hashes.contains(&file.hash) {
+                seen.remove(&path_text);
                 continue;
             }
             tx.execute(
@@ -246,24 +233,9 @@ impl IndexDb {
             return Err(DbError::Stopped);
         }
 
-        // Paths we could not read this time. Rows at or under them are kept: we cannot
-        // tell "deleted" from "temporarily unreadable".
-        let mut protected: Vec<&Path> = Vec::new();
-        let mut unknown_failure = false;
-        for error in &report.errors {
-            match error {
-                ScanError::Io { path, .. } => protected.push(path),
-                ScanError::Walk {
-                    path: Some(path), ..
-                } => protected.push(path),
-                // The walker failed somewhere it cannot name: keep every row this time.
-                ScanError::Walk { path: None, .. } => unknown_failure = true,
-                // Never stored, so nothing to protect.
-                ScanError::NotUtf8 { .. } => {}
-            }
-        }
-
-        if !unknown_failure {
+        // Rows at or under a path we could not read are kept: we cannot tell "deleted" from
+        // "temporarily unreadable".
+        if let Some(protected) = unreadable_paths(&report.errors) {
             for path_text in known.keys() {
                 if seen.contains(path_text) {
                     continue;
@@ -279,6 +251,45 @@ impl IndexDb {
 
         tx.commit()?;
         Ok(report)
+    }
+
+    /// True if a re-index of `roots` would change nothing. Writes nothing and reads names,
+    /// sizes and times only (content just to spot a moved export), so it is cheap to ask often.
+    pub fn matches_disk<P: AsRef<Path>>(&self, roots: &[P]) -> Result<bool, DbError> {
+        let walked = index::walk(roots);
+        let exported = exported_pdfs(&self.conn)?;
+        let mut on_disk: HashMap<PathBuf, (u64, i64)> = walked
+            .files
+            .into_iter()
+            // Never stored: see `ScanError::NotUtf8` and `exported_pdfs`.
+            .filter(|file| {
+                let path = file.path.to_str();
+                path.is_some_and(|path| !exported.paths.contains(path))
+            })
+            .map(|file| (file.path, (file.size, unix_nanos(file.mtime))))
+            .collect();
+        for file in self.current_files()? {
+            if on_disk.remove(&file.path) != Some((file.size, unix_nanos(file.mtime))) {
+                return Ok(false);
+            }
+        }
+        // What is left is new, or a re-index won't store it: it can't be opened, or it is an
+        // export that was moved.
+        for path in on_disk.keys() {
+            let is_export = !exported.hashes.is_empty()
+                && index::hash_file(path).is_ok_and(|file| exported.hashes.contains(&file.hash));
+            if !is_export && index::open_no_follow(path).is_ok() {
+                return Ok(false);
+            }
+        }
+        let Some(protected) = unreadable_paths(&walked.errors) else {
+            return Ok(true);
+        };
+        // A stale row stays only while its file or folder can't be read.
+        let all_kept = self.stale_files()?.iter().all(|file| {
+            on_disk.contains_key(&file.path) || protected.iter().any(|p| file.path.starts_with(p))
+        });
+        Ok(all_kept)
     }
 
     /// Every indexed file, sorted by path, stale rows included.
@@ -347,4 +358,48 @@ impl IndexDb {
         }
         Ok(groups)
     }
+}
+
+/// PDFs made by `apply::export`. They hold whole packs: indexed, one would be sent to the
+/// model and offered as a document.
+struct ExportedPdfs {
+    /// Finds one that was moved in Finder.
+    hashes: HashSet<String>,
+    /// Finds one that was signed in Preview, so its hash changed.
+    paths: HashSet<String>,
+}
+
+fn exported_pdfs(conn: &Connection) -> Result<ExportedPdfs, DbError> {
+    let mut exported = ExportedPdfs {
+        hashes: HashSet::new(),
+        paths: HashSet::new(),
+    };
+    let mut stmt = conn.prepare(
+        "SELECT hash, path, state = 'created' FROM operation_files
+         WHERE source_path IS NULL",
+    )?;
+    let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+    for row in rows {
+        let (hash, path, still_there): (String, String, bool) = row?;
+        exported.hashes.insert(hash);
+        if still_there {
+            exported.paths.insert(path);
+        }
+    }
+    Ok(exported)
+}
+
+/// The paths a scan could not read; `None` if it failed somewhere it cannot name, so any
+/// indexed file may still exist.
+fn unreadable_paths(errors: &[ScanError]) -> Option<Vec<&Path>> {
+    let mut paths: Vec<&Path> = Vec::new();
+    for error in errors {
+        match error {
+            ScanError::Io { path, .. } => paths.push(path),
+            ScanError::Walk { path, .. } => paths.push(path.as_deref()?),
+            // Never stored, so nothing to protect.
+            ScanError::NotUtf8 { .. } => {}
+        }
+    }
+    Some(paths)
 }
