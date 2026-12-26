@@ -48,3 +48,12 @@ PDFs and photos can be dragged from Finder onto a folder in the list, or onto a 
 folder. They are copied, never moved, by the same rules, and ⌘Z removes the copy. This is the
 one case where a source may be outside the added folders: the user picked it by hand. The
 target must still be inside one. The copy is then found and labelled like any new file.
+
+## Later: copies cut short (#146)
+A copy is written under a hidden name (`.doc-packer-….part`) that the index skips, then gets
+its real name with the rename that never replaces a file. That hidden path is logged before
+the file exists. At the next start the app removes a leftover only if its path is in that log,
+it is inside an added folder and no running app is still writing it. The inode is not
+compared: exFAT and FAT disks change it after the first write. Those disks also lack the safe
+rename, so there the finished copy is copied once more to its real name; a quit in that short
+second step can still leave a cut-off file.

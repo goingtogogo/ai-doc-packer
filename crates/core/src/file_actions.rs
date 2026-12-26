@@ -2,22 +2,22 @@
 //! Apply never call these. Only inside added folders, nothing is overwritten, every file
 //! is logged, and undo acts only on a file that is still the one it left.
 
-use std::fs;
+use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 
 use rusqlite::Connection;
+use uuid::Uuid;
 
 use crate::apply::{
-    ApplyError, MAX_SUFFIX, copy_and_hash, create_new_with_suffix, file_id, source_unchanged,
-    suffixed_name,
+    ApplyError, MAX_SUFFIX, copy_and_hash, create_new_with_suffix, file_id, suffixed_name,
 };
 pub use crate::db::ActionKind;
 use crate::db::{
     DbError, IndexDb, LoggedAction, follow_move, give_back_to_apply, index_copy, log_action,
     set_undone, unindex,
 };
-use crate::index::{self, IndexedFile, file_name, has_supported_extension};
+use crate::index::{self, IndexedFile, file_name, has_supported_extension, is_hidden_name};
 
 /// What a move, rename or copy did.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,6 +59,8 @@ pub enum SkipReason {
     OutsideFolders,
     /// Dropped from Finder, but not a PDF or a photo, so the list would never show it.
     NotADocument,
+    /// Dropped from Finder with a hidden name (`.scan.pdf`), so the list would never show it.
+    HiddenName,
     /// Paths are stored as text in the log.
     NotUtf8,
     /// It is already in that folder with that name.
@@ -102,6 +104,9 @@ pub enum UndoKeep {
     Unreadable,
     /// A copy whose source is gone or changed: it may be the last one, so it stays.
     SourceGone,
+    /// A copy whose source can't be read right now, e.g. its drive is ejected: undo can be
+    /// tried again once it can.
+    SourceUnreadable,
     /// Something else now has the name the file had before the move.
     OldPlaceTaken,
     /// The file, or where it would go back to, is no longer in a folder the user added.
@@ -204,6 +209,9 @@ pub fn copy_dropped_files(
             let from = plain_file(file)?;
             if !has_supported_extension(&from) {
                 return Err(SkipReason::NotADocument);
+            }
+            if from.file_name().is_some_and(is_hidden_name) {
+                return Err(SkipReason::HiddenName);
             }
             if from.parent() == Some(target.as_path()) {
                 return Err(SkipReason::AlreadyThere);
@@ -330,42 +338,171 @@ fn copy_one(
     add_to_index: bool,
 ) -> Result<DoneFile, SkipReason> {
     let from_text = from.to_str().ok_or(SkipReason::NotUtf8)?;
-    let name = file_name(&from);
+    let mut unfinished = start_copy(db, operation_id, from_text, folder)?;
+    let copied = finish_copy(
+        db,
+        operation_id,
+        from_text,
+        folder,
+        &mut unfinished,
+        add_to_index,
+    );
+    // After a success the hidden name is free already, and this only clears its log row.
+    discard_unfinished(db, &unfinished.path);
+    Ok(DoneFile { to: copied?, from })
+}
+
+/// A copy being written under a hidden name, which the index skips, so quitting half-way
+/// never leaves a cut-off document. `file` is locked until it is closed.
+struct Unfinished {
+    path: PathBuf,
+    file: File,
+}
+
+fn start_copy(
+    db: &IndexDb,
+    operation_id: i64,
+    from: &str,
+    folder: &Path,
+) -> Result<Unfinished, SkipReason> {
+    let path = folder.join(format!(".doc-packer-{}.part", Uuid::new_v4()));
+    let path_text = path.to_str().ok_or(SkipReason::NotUtf8)?;
+    db.log_unfinished(operation_id, from, path_text)
+        .map_err(failed)?;
+    match OpenOptions::new().write(true).create_new(true).open(&path) {
+        Ok(file) => {
+            // Tells a second running app that this is no leftover. Some disks have no locks.
+            let _ = file.try_lock();
+            Ok(Unfinished { path, file })
+        }
+        Err(source) => {
+            let _ = db.forget_unfinished(path_text);
+            Err(create_reason(ApplyError::Io { path, source }))
+        }
+    }
+}
+
+/// Writes the bytes, then gives the copy its real name and logs it. Returns the new path.
+fn finish_copy(
+    db: &IndexDb,
+    operation_id: i64,
+    from: &str,
+    folder: &Path,
+    unfinished: &mut Unfinished,
+    add_to_index: bool,
+) -> Result<PathBuf, SkipReason> {
+    let hash = copy_and_hash(Path::new(from), &mut unfinished.file).map_err(copy_reason)?;
+    let (mut copy, id) = describe(&unfinished.file, hash).map_err(failed)?;
+    let name = file_name(Path::new(from));
     let (stem, ext) = split_name(&name);
-    let (to, mut dest) = create_new_with_suffix(folder, stem, ext).map_err(create_reason)?;
-    let Some(to_text) = to.to_str() else {
-        let _ = fs::remove_file(&to);
-        return Err(SkipReason::NotUtf8);
-    };
-    let written = copy_and_hash(&from, &mut dest)
-        .map_err(copy_reason)
-        .and_then(|hash| {
-            let id = file_id(&dest).map_err(failed)?;
-            let meta = dest.metadata().map_err(failed)?;
-            let modified = meta.modified().map_err(failed)?;
-            Ok((hash, id, meta.len(), modified))
+    for n in 1..=MAX_SUFFIX {
+        copy.path = folder.join(suffixed_name(stem, ext, n));
+        let named = move_logged(db, &unfinished.path, &copy.path, |conn| {
+            log_copy(conn, operation_id, from, &copy, id, add_to_index)
         });
-    let logged = written.and_then(|(hash, id, size, mtime)| {
-        let indexed = IndexedFile {
-            path: to.clone(),
-            size,
-            mtime,
-            hash,
+        match named {
+            Ok(()) => return Ok(copy.path),
+            Err(MoveFail::Taken) => continue,
+            Err(MoveFail::Unsupported) => {
+                return copy_to_final_name(&unfinished.path, folder, &name, |copy, id| {
+                    let tx = db.transaction()?;
+                    log_copy(&tx, operation_id, from, copy, id, add_to_index)?;
+                    Ok(tx.commit()?)
+                });
+            }
+            Err(MoveFail::OtherDisk) => return Err(SkipReason::OtherDisk),
+            Err(MoveFail::Failed(message)) => return Err(SkipReason::Failed(message)),
+        }
+    }
+    Err(SkipReason::Failed(format!("no free name for {name}")))
+}
+
+/// For disks that cannot rename without the risk of overwriting (exFAT and FAT USB sticks):
+/// the complete hidden copy is copied once more, straight to its real name.
+fn copy_to_final_name(
+    complete: &Path,
+    folder: &Path,
+    name: &str,
+    log: impl FnOnce(&IndexedFile, (u64, u64)) -> Result<(), DbError>,
+) -> Result<PathBuf, SkipReason> {
+    let (stem, ext) = split_name(name);
+    let (to, mut file) = create_new_with_suffix(folder, stem, ext).map_err(create_reason)?;
+    let copied = copy_and_hash(complete, &mut file)
+        .map_err(copy_reason)
+        .and_then(|hash| describe(&file, hash).map_err(failed))
+        .and_then(|(mut copy, id)| {
+            copy.path = to.clone();
+            log(&copy, id).map_err(failed)
+        });
+    if let Err(reason) = copied {
+        // Our own new copy, made a moment ago with `create_new`: never left unlogged.
+        let _ = fs::remove_file(&to);
+        return Err(reason);
+    }
+    Ok(to)
+}
+
+/// A finished copy as the index stores it, with its device and inode. The caller sets the path.
+fn describe(file: &File, hash: String) -> io::Result<(IndexedFile, (u64, u64))> {
+    let meta = file.metadata()?;
+    let copy = IndexedFile {
+        path: PathBuf::new(),
+        size: meta.len(),
+        mtime: meta.modified()?,
+        hash,
+    };
+    Ok((copy, file_id(file)?))
+}
+
+fn log_copy(
+    conn: &Connection,
+    operation_id: i64,
+    from: &str,
+    copy: &IndexedFile,
+    id: (u64, u64),
+    add_to_index: bool,
+) -> Result<(), DbError> {
+    // The folder and the file name were both checked for UTF-8 before.
+    let to = copy.path.to_string_lossy();
+    log_action(conn, operation_id, from, &to, &copy.hash, id)?;
+    if add_to_index {
+        index_copy(conn, copy, &to)?;
+    }
+    Ok(())
+}
+
+/// Removes the hidden files that copies left behind when the app quit or crashed half-way.
+/// Only a path the log says a copy was writing, and only inside the added `roots`.
+pub fn remove_unfinished_copies(db: &IndexDb, roots: &[PathBuf]) -> Result<(), DbError> {
+    for path in db.unfinished_copies()? {
+        // A folder taken off the list, or swapped for a link to elsewhere, is not ours.
+        if !inside(&resolve_folder(&path), roots) {
+            continue;
+        }
+        let ours = match index::open_no_follow(&path) {
+            // Locked: another running app is still writing it.
+            Ok(file) => file.metadata().is_ok_and(|meta| meta.is_file()) && file.try_lock().is_ok(),
+            // Never made, or already named: only the log row is left.
+            Err(err) => err.kind() == io::ErrorKind::NotFound,
         };
-        let tx = db.transaction().map_err(failed)?;
-        log_action(&tx, operation_id, from_text, to_text, &indexed.hash, id).map_err(failed)?;
-        if add_to_index {
-            index_copy(&tx, &indexed, to_text).map_err(failed)?;
+        if ours {
+            discard_unfinished(db, &path);
         }
-        tx.commit().map_err(failed)
-    });
-    match logged {
-        Ok(()) => Ok(DoneFile { from, to }),
-        Err(reason) => {
-            // Our own new copy, made a moment ago with `create_new`: never left unlogged.
-            let _ = fs::remove_file(&to);
-            Err(reason)
+    }
+    Ok(())
+}
+
+/// Removes a copy's hidden file, if it is still there, and its log row. The row stays while
+/// the file may still be there (its disk was ejected), so the next start tries again.
+fn discard_unfinished(db: &IndexDb, path: &Path) {
+    let gone = match fs::remove_file(path) {
+        Ok(()) => true,
+        Err(err) => {
+            err.kind() == io::ErrorKind::NotFound && path.parent().is_some_and(Path::is_dir)
         }
+    };
+    if gone {
+        let _ = db.forget_unfinished(&path.to_string_lossy());
     }
 }
 
@@ -392,10 +529,7 @@ fn undo_move(db: &IndexDb, operation_id: i64, file: &LoggedAction) -> Result<(),
 
 fn undo_copy(db: &IndexDb, operation_id: i64, file: &LoggedAction) -> Result<(), UndoKeep> {
     check_same(file)?;
-    // Like Apply's undo: never remove what may be the last copy of a document.
-    if !source_unchanged(&file.from, &file.hash) {
-        return Err(UndoKeep::SourceGone);
-    }
+    check_source(&file.from, &file.hash)?;
     let to = file.to.to_str().ok_or(UndoKeep::Unreadable)?;
     let as_failed = |err: DbError| UndoKeep::Failed(err.to_string());
     let tx = db.transaction().map_err(as_failed)?;
@@ -404,6 +538,33 @@ fn undo_copy(db: &IndexDb, operation_id: i64, file: &LoggedAction) -> Result<(),
     // Dropping `tx` on an error rolls the log back, so the copy stays logged.
     fs::remove_file(&file.to).map_err(|err| UndoKeep::Failed(err.to_string()))?;
     tx.commit().map_err(|err| as_failed(err.into()))
+}
+
+/// Why undo must keep a copy of `source`, if so. Like Apply's undo, it never removes what may
+/// be the last copy of a document.
+fn check_source(source: &Path, hash: &str) -> Result<(), UndoKeep> {
+    match index::hash_file(source) {
+        Ok(found) if found.hash == hash => Ok(()),
+        Ok(_) => Err(UndoKeep::SourceGone),
+        Err(err) if err.kind() == io::ErrorKind::NotFound && !on_missing_drive(source) => {
+            Err(UndoKeep::SourceGone)
+        }
+        // A link or a folder has its place now, so the original is not coming back by itself.
+        Err(_) if fs::symlink_metadata(source).is_ok_and(|meta| !meta.is_file()) => {
+            Err(UndoKeep::SourceGone)
+        }
+        Err(_) => Err(UndoKeep::SourceUnreadable),
+    }
+}
+
+/// True if `path` is on a drive that is not connected: macOS shows each one as a folder in
+/// `/Volumes`, which goes away with it. A deleted folder on a connected drive is just gone.
+fn on_missing_drive(path: &Path) -> bool {
+    let Ok(rest) = path.strip_prefix("/Volumes") else {
+        return false;
+    };
+    let drive = rest.iter().next();
+    drive.is_some_and(|name| !Path::new("/Volumes").join(name).exists())
 }
 
 /// Why undo must not touch the file at `file.to`, if any.

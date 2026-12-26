@@ -610,3 +610,259 @@ fn a_file_dropped_on_its_own_folder_is_left_alone() {
     let report = copy_dropped_files(&s.db, &s.roots(), &passport, &s.path("visa")).unwrap();
     assert_eq!(report.done[0].to, s.path("visa/passport.pdf"));
 }
+
+fn drop_into(s: &Setup, files: &[PathBuf], target: &Path) -> ActionReport {
+    copy_dropped_files(&s.db, &s.roots(), files, target).unwrap()
+}
+
+/// A copy cut short in `visa/`: half the bytes are written and the app is gone.
+fn cut_off_copy(s: &Setup) -> PathBuf {
+    use std::io::Write;
+    let mut copy = running_copy(s);
+    copy.file.write_all(b"half of the by").unwrap();
+    copy.path
+}
+
+fn running_copy(s: &Setup) -> Unfinished {
+    let visa = s.path("visa");
+    let operation =
+        s.db.start_action(ActionKind::Copy, visa.to_str().unwrap())
+            .unwrap();
+    start_copy(&s.db, operation, "/usb/letter.pdf", &visa).unwrap()
+}
+
+#[test]
+fn a_cut_off_copy_is_never_a_document_and_the_next_start_removes_only_it() {
+    let mut s = Setup::new();
+    let cut_off = cut_off_copy(&s);
+    // Looks like ours, but no copy logged it.
+    let stranger = s.path("visa/.doc-packer-notes.part");
+    fs::write(&stranger, b"mine").unwrap();
+
+    let root = s.root.clone();
+    s.db.reindex(&[&root]).unwrap();
+    assert_eq!(s.indexed_paths(), vec![s.path("passport.pdf")]);
+    assert!(cut_off.exists());
+
+    remove_unfinished_copies(&s.db, &s.roots()).unwrap();
+    assert!(!cut_off.exists());
+    assert!(s.db.unfinished_copies().unwrap().is_empty());
+    assert_eq!(fs::read(&stranger).unwrap(), b"mine");
+    assert_eq!(names(&s.root), vec!["passport.pdf", "visa"]);
+}
+
+#[test]
+fn a_copy_still_being_written_is_not_a_leftover() {
+    let s = Setup::new();
+    let running = running_copy(&s);
+    remove_unfinished_copies(&s.db, &s.roots()).unwrap();
+    assert!(running.path.exists());
+    assert_eq!(s.db.unfinished_copies().unwrap(), vec![running.path]);
+
+    // Nor is it a file undo could act on: this is the first action in the log.
+    let (_, files) = s.db.action_files(1).unwrap().unwrap();
+    assert!(files.is_empty(), "{files:?}");
+}
+
+#[test]
+fn a_leftover_waits_until_its_folder_is_added_and_its_drive_is_back() {
+    let s = Setup::new();
+    let cut_off = cut_off_copy(&s);
+    remove_unfinished_copies(&s.db, std::slice::from_ref(&s.outside)).unwrap();
+    assert!(cut_off.exists());
+
+    let ejected = s.outside.join("visa");
+    fs::rename(s.path("visa"), &ejected).unwrap();
+    remove_unfinished_copies(&s.db, &s.roots()).unwrap();
+    fs::rename(&ejected, s.path("visa")).unwrap();
+    assert!(cut_off.exists());
+
+    remove_unfinished_copies(&s.db, &s.roots()).unwrap();
+    assert!(!cut_off.exists());
+}
+
+#[test]
+fn a_leftover_swapped_for_a_link_or_reached_through_one_is_left_alone() {
+    let s = Setup::new();
+    let cut_off = cut_off_copy(&s);
+    fs::remove_file(&cut_off).unwrap();
+    std::os::unix::fs::symlink(s.path("passport.pdf"), &cut_off).unwrap();
+    remove_unfinished_copies(&s.db, &s.roots()).unwrap();
+    assert!(fs::symlink_metadata(&cut_off).unwrap().is_symlink());
+
+    let s = Setup::new();
+    let cut_off = cut_off_copy(&s);
+    let moved_out = swap_visa_for_a_link_outside(&s);
+    remove_unfinished_copies(&s.db, &s.roots()).unwrap();
+    assert!(moved_out.join(cut_off.file_name().unwrap()).exists());
+}
+
+#[test]
+fn a_finished_or_failed_copy_leaves_no_hidden_file_and_no_log_of_one() {
+    let s = Setup::new();
+    let letter = outside_letter(&s);
+    let report = drop_into(&s, std::slice::from_ref(&letter), &s.path("visa"));
+    assert_eq!(report.done.len(), 1);
+    assert_eq!(names(&s.path("visa")), vec!["letter.pdf"]);
+    assert!(s.db.unfinished_copies().unwrap().is_empty());
+
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&letter, fs::Permissions::from_mode(0o000)).unwrap();
+    let report = drop_into(&s, &[letter], &s.path("visa"));
+    assert_eq!(report.skipped[0].reason, SkipReason::NoPermission);
+    assert_eq!(names(&s.path("visa")), vec!["letter.pdf"]);
+    assert!(s.db.unfinished_copies().unwrap().is_empty());
+}
+
+#[test]
+fn a_disk_without_a_safe_rename_still_gets_the_copy_and_nothing_is_overwritten() {
+    let s = Setup::new();
+    fs::write(s.path("visa/letter.pdf"), b"another letter").unwrap();
+    let complete = s.path("visa/.complete.part");
+    fs::write(&complete, b"letter bytes").unwrap();
+
+    let mut logged = None;
+    let to = copy_to_final_name(&complete, &s.path("visa"), "letter.pdf", |copy, _| {
+        logged = Some((copy.path.clone(), copy.hash.clone()));
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(to, s.path("visa/letter-2.pdf"));
+    assert_eq!(fs::read(&to).unwrap(), b"letter bytes");
+    let hash = blake3::hash(b"letter bytes").to_hex().to_string();
+    assert_eq!(logged, Some((to, hash)));
+    assert_eq!(
+        fs::read(s.path("visa/letter.pdf")).unwrap(),
+        b"another letter"
+    );
+
+    let refused = copy_to_final_name(&complete, &s.path("visa"), "letter.pdf", |_, _| {
+        Err(DbError::InMemory)
+    });
+    assert!(refused.is_err());
+    assert!(!s.path("visa/letter-3.pdf").exists());
+}
+
+const KILLED_COPY_DIR: &str = "DOC_PACKER_TEST_KILLED_COPY_DIR";
+
+/// Not a test of its own: the other process of the test below, which kills it.
+#[test]
+#[ignore = "started by quitting_half_way_leaves_no_cut_off_document"]
+fn copy_a_huge_file_until_killed() {
+    let Some(dir) = std::env::var_os(KILLED_COPY_DIR).map(PathBuf::from) else {
+        return;
+    };
+    let db = IndexDb::open(&dir.join("index.sqlite")).unwrap();
+    let docs = dir.join("docs");
+    let files = [dir.join("huge.pdf")];
+    copy_dropped_files(&db, std::slice::from_ref(&docs), &files, &docs).unwrap();
+}
+
+#[test]
+fn quitting_half_way_leaves_no_cut_off_document() {
+    use std::time::{Duration, Instant};
+    let dir = TempDir::new().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let docs = base.join("docs");
+    fs::create_dir(&docs).unwrap();
+    // Takes no room on disk, and far longer to copy than this test waits.
+    let huge = File::create(base.join("huge.pdf")).unwrap();
+    huge.set_len(64 << 30).unwrap();
+    let db = IndexDb::open(&base.join("index.sqlite")).unwrap();
+
+    let mut other_app = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "--ignored"])
+        .arg("file_actions::tests::copy_a_huge_file_until_killed")
+        .env(KILLED_COPY_DIR, &base)
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let started = Instant::now();
+    let copying = || {
+        let mut files = fs::read_dir(&docs).unwrap();
+        files.any(|file| file.unwrap().metadata().is_ok_and(|meta| meta.len() > 0))
+    };
+    while !copying() && started.elapsed() < Duration::from_secs(20) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    other_app.kill().unwrap();
+    other_app.wait().unwrap();
+
+    let left = names(&docs);
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert!(left[0].starts_with(".doc-packer-"), "{left:?}");
+    remove_unfinished_copies(&db, std::slice::from_ref(&docs)).unwrap();
+    assert!(names(&docs).is_empty());
+}
+
+#[test]
+fn undo_keeps_the_copy_while_the_originals_drive_is_ejected() {
+    let s = Setup::new();
+    let letter = outside_letter(&s);
+    let report = drop_into(&s, std::slice::from_ref(&letter), &s.path("visa"));
+    let copy = s.path("visa/letter.pdf");
+    let original_is_now_at = |old: &str, new: &str| {
+        let tx = s.db.transaction().unwrap();
+        follow_move(&tx, old, new).unwrap();
+        tx.commit().unwrap();
+    };
+    let on_a_stick = "/Volumes/doc-packer test drive that is not there/letter.pdf";
+
+    original_is_now_at(letter.to_str().unwrap(), on_a_stick);
+    let undone = undo_action(&s.db, &s.roots(), report.operation_id).unwrap();
+    assert_eq!(undone.kept[0].reason, UndoKeep::SourceUnreadable);
+    assert!(copy.exists());
+
+    // The drive is back.
+    original_is_now_at(on_a_stick, letter.to_str().unwrap());
+    let undone = undo_action(&s.db, &s.roots(), report.operation_id).unwrap();
+    assert_eq!(undone.undone, vec![copy.clone()]);
+    assert!(!copy.exists());
+}
+
+#[test]
+fn undo_tells_an_original_it_may_not_read_from_one_that_is_gone() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = Setup::new();
+    let letter = outside_letter(&s);
+    let report = drop_into(&s, std::slice::from_ref(&letter), &s.path("visa"));
+    let keep_reason = || {
+        let undone = undo_action(&s.db, &s.roots(), report.operation_id).unwrap();
+        undone.kept[0].reason.clone()
+    };
+
+    fs::set_permissions(&letter, fs::Permissions::from_mode(0o000)).unwrap();
+    assert_eq!(keep_reason(), UndoKeep::SourceUnreadable);
+
+    fs::remove_file(&letter).unwrap();
+    std::os::unix::fs::symlink(s.path("passport.pdf"), &letter).unwrap();
+    assert_eq!(keep_reason(), UndoKeep::SourceGone);
+
+    // Its whole folder is deleted: nothing to wait for, so older steps are not blocked.
+    fs::remove_dir_all(&s.outside).unwrap();
+    assert_eq!(keep_reason(), UndoKeep::SourceGone);
+    assert!(s.path("visa/letter.pdf").exists());
+}
+
+#[test]
+fn a_dropped_file_with_a_hidden_name_is_refused() {
+    let s = Setup::new();
+    let files = [".scan.pdf", "~$scan.pdf"].map(|name| s.outside.join(name));
+    for file in &files {
+        fs::write(file, b"scan").unwrap();
+    }
+    let report = drop_into(&s, &files, &s.path("visa"));
+    let reasons: Vec<&SkipReason> = report.skipped.iter().map(|skip| &skip.reason).collect();
+    assert_eq!(reasons, [&SkipReason::HiddenName, &SkipReason::HiddenName]);
+    assert!(names(&s.path("visa")).is_empty());
+}
+
+#[test]
+fn a_drop_onto_a_linked_folder_that_leads_outside_is_refused() {
+    let s = Setup::new();
+    let letter = outside_letter(&s);
+    let moved_out = swap_visa_for_a_link_outside(&s);
+    let err = copy_dropped_files(&s.db, &s.roots(), &[letter], &s.path("visa")).unwrap_err();
+    assert!(matches!(err, ActionError::TargetOutside { .. }), "{err}");
+    assert!(names(&moved_out).is_empty());
+}

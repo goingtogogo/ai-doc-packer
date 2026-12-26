@@ -83,7 +83,7 @@ impl IndexDb {
         };
         let mut stmt = self.conn.prepare(
             "SELECT from_path, to_path, hash, dev, ino, state FROM file_actions
-             WHERE operation_id = ?1 ORDER BY rowid",
+             WHERE operation_id = ?1 AND state != 'copying' ORDER BY rowid",
         )?;
         let rows = stmt.query_map(params![operation_id], |row| {
             Ok(LoggedAction {
@@ -100,6 +100,43 @@ impl IndexDb {
             files.push(row?);
         }
         Ok(Some((kind, files)))
+    }
+
+    /// Note the hidden file a copy is about to be written to, before it exists, so whatever
+    /// a quit leaves there is known to be ours.
+    pub(crate) fn log_unfinished(
+        &self,
+        operation_id: i64,
+        from: &str,
+        unfinished: &str,
+    ) -> Result<(), DbError> {
+        self.conn.execute(
+            "INSERT INTO file_actions (operation_id, from_path, to_path, hash, dev, ino, state)
+             VALUES (?1, ?2, ?3, '', 0, 0, 'copying')",
+            params![operation_id, from, unfinished],
+        )?;
+        Ok(())
+    }
+
+    /// The hidden files of copies that never finished, and of any running now.
+    pub(crate) fn unfinished_copies(&self) -> Result<Vec<PathBuf>, DbError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT to_path FROM file_actions WHERE state = 'copying'")?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        let mut paths = Vec::new();
+        for row in rows {
+            paths.push(PathBuf::from(row?));
+        }
+        Ok(paths)
+    }
+
+    pub(crate) fn forget_unfinished(&self, unfinished: &str) -> Result<(), DbError> {
+        self.conn.execute(
+            "DELETE FROM file_actions WHERE to_path = ?1 AND state = 'copying'",
+            params![unfinished],
+        )?;
+        Ok(())
     }
 }
 
