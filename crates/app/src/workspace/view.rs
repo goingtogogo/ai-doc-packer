@@ -23,11 +23,13 @@ use crate::assets::{BACKGROUND, GRAIN};
 use crate::file_list::FileList;
 use crate::keymap::{
     AddFolder, ApplyPlan, ClosePreview, CloseSettings, FocusAgentInput, LIST_CONTEXT, NewChat,
-    OpenInQuickLook, SelectNext, SelectPrev, ToggleFullScreen, TogglePreview, ToggleSettings,
-    UndoApply,
+    OpenInQuickLook, PageDown, PageUp, RotateLeft, RotateRight, ScrollToBottom, ScrollToTop,
+    SelectNext, SelectPrev, ToggleFullScreen, TogglePreview, ToggleSettings, UndoApply, ZoomIn,
+    ZoomOut, ZoomReset,
 };
 use crate::library::Library;
 use crate::meter::{cost_text, details_text};
+use crate::preview::{Scroll, Zoom};
 use crate::theme::{Appearance, color, tokens};
 use crate::workspace::columns::dragged_preview;
 use crate::workspace::{FileOp, Workspace};
@@ -52,12 +54,9 @@ impl Render for Workspace {
         if let Some(width) = columns.list {
             self.file_list.update(cx, |list, _| list.set_width(width));
         }
-        let preview = columns.preview.map(|width| {
-            self.preview.update(cx, |preview, cx| {
-                preview.fit(width, window.scale_factor(), cx)
-            });
-            self.preview_column(width, columns.list.is_some(), cx)
-        });
+        let preview = columns
+            .preview
+            .map(|width| self.preview_column(width, columns.list.is_some(), cx));
         v_flex()
             .size_full()
             .relative()
@@ -82,13 +81,31 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|this, _: &ClosePreview, window, cx| this.escape_preview(window, cx)),
             )
-            // The list runs these itself; they get here only while it is hidden.
+            // The list runs these itself; they get here while it is hidden or the preview has
+            // the keyboard.
             .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.select_file(true, cx)))
             .on_action(cx.listener(|this, _: &SelectPrev, _, cx| this.select_file(false, cx)))
             .on_action(cx.listener(|this, _: &OpenInQuickLook, window, cx| {
                 if let Some(path) = this.preview.read(cx).path() {
                     window.preview_file(path, &OpenInQuickLook);
                 }
+            }))
+            .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom_preview(Zoom::In, cx)))
+            .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.zoom_preview(Zoom::Out, cx)))
+            .on_action(cx.listener(|this, _: &ZoomReset, _, cx| this.zoom_preview(Zoom::Reset, cx)))
+            .on_action(cx.listener(|this, _: &RotateLeft, _, cx| this.rotate_preview(false, cx)))
+            .on_action(cx.listener(|this, _: &RotateRight, _, cx| this.rotate_preview(true, cx)))
+            .on_action(
+                cx.listener(|this, _: &PageUp, _, cx| this.scroll_preview(Scroll::PageUp, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &PageDown, _, cx| this.scroll_preview(Scroll::PageDown, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ScrollToTop, _, cx| this.scroll_preview(Scroll::Top, cx)),
+            )
+            .on_action(cx.listener(|this, _: &ScrollToBottom, _, cx| {
+                this.scroll_preview(Scroll::Bottom, cx)
             }))
             .on_action(|_: &ToggleFullScreen, window, _| window.toggle_fullscreen())
             .on_action(
@@ -172,6 +189,21 @@ impl Render for Workspace {
 struct PreviewEdge;
 
 impl Workspace {
+    fn zoom_preview(&mut self, zoom: Zoom, cx: &mut Context<Self>) {
+        self.preview
+            .update(cx, |preview, cx| preview.zoom(zoom, cx));
+    }
+
+    fn rotate_preview(&mut self, right: bool, cx: &mut Context<Self>) {
+        self.preview
+            .update(cx, |preview, cx| preview.rotate(right, cx));
+    }
+
+    fn scroll_preview(&mut self, scroll: Scroll, cx: &mut Context<Self>) {
+        self.preview
+            .update(cx, |preview, cx| preview.scroll(scroll, cx));
+    }
+
     /// The preview, with an edge to drag while the list is beside it.
     fn preview_column(&self, width: f32, list_shown: bool, cx: &mut Context<Self>) -> Div {
         let column = div()

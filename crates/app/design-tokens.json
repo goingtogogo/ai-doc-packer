@@ -34,6 +34,7 @@
     "preview_width": 360,
     "preview_min_width": 300,
     "preview_padding": 12,
+    "thumbnail_width": 64,
     "preview_page_max_width": 900,
     "chat_padding_x": 16,
     "empty_chat_icon": 112,
