@@ -245,10 +245,13 @@ pub fn keep_reason_text(reason: KeepReason) -> &'static str {
         }
         KeepReason::SourceUnreadable => {
             "kept, its original can't be read right now; connect its disk, or allow the app to \
-             read it in Finder (⌘I), then Undo again; to skip it, move this copy to the Trash, \
+             read it in Finder (⌘I), then Undo again; earlier steps wait for this one; to skip it, move this copy to the Trash, \
              then Undo again"
         }
-        KeepReason::DriveMissing => "kept, its disk is not connected; connect it, then Undo again",
+        KeepReason::DriveMissing => {
+            "kept, its disk is not connected; connect it, then Undo again; earlier steps wait for \
+             this one"
+        }
         KeepReason::CouldNotRemove => "kept, deleting it failed; Undo again to retry",
         KeepReason::MovedByYou => "kept, you moved or renamed it, so it is yours now",
     }
@@ -562,6 +565,7 @@ requirements:
         let undone = undo_operation(&setup.db_path, operation_id).unwrap();
         assert!(undone.retry_possible, "{:?}", undone.lines);
         assert!(undone.lines[1].contains("its original can't be read right now"));
+        assert!(undone.lines[1].contains("earlier steps wait for this one; to skip it"));
         assert_eq!(files_in(&target), vec!["01-passport.pdf"]);
 
         fs::set_permissions(&passport, fs::Permissions::from_mode(0o600)).unwrap();
@@ -581,7 +585,7 @@ requirements:
         };
         let outcome = undo_outcome(&report, None);
         assert!(outcome.retry_possible);
-        assert!(outcome.lines[1].contains("connect it, then Undo again"));
+        assert!(outcome.lines[1].contains("connect it, then Undo again; earlier steps wait"));
     }
 
     #[test]
