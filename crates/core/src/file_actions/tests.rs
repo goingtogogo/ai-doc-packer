@@ -1,6 +1,16 @@
+use super::copy::{Hidden, Job, start_copy};
 use super::*;
 use crate::apply::{self, ApplyPlan, PlanItem};
+use std::cell::Cell;
 use tempfile::TempDir;
+
+mod file_safety;
+mod quit_half_way;
+
+thread_local! {
+    /// Makes this test's disk act like exFAT, which has no rename that never overwrites.
+    pub(super) static NO_SAFE_RENAME: Cell<bool> = const { Cell::new(false) };
+}
 
 /// An added folder `docs/` holding `passport.pdf` and an empty `visa/`, indexed.
 struct Setup {
@@ -623,12 +633,19 @@ fn cut_off_copy(s: &Setup) -> PathBuf {
     copy.path
 }
 
-fn running_copy(s: &Setup) -> Unfinished {
-    let visa = s.path("visa");
-    let operation =
-        s.db.start_action(ActionKind::Copy, visa.to_str().unwrap())
-            .unwrap();
-    start_copy(&s.db, operation, "/usb/letter.pdf", &visa).unwrap()
+fn running_copy(s: &Setup) -> Hidden {
+    start_copy(&copy_job(s, "/usb/letter.pdf", &s.path("visa"))).unwrap()
+}
+
+fn copy_job<'a>(s: &'a Setup, from: &'a str, folder: &'a Path) -> Job<'a> {
+    let folder_text = folder.to_str().unwrap();
+    Job {
+        db: &s.db,
+        operation_id: s.db.start_action(ActionKind::Copy, folder_text).unwrap(),
+        from,
+        folder,
+        add_to_index: false,
+    }
 }
 
 #[test]
@@ -715,87 +732,6 @@ fn a_finished_or_failed_copy_leaves_no_hidden_file_and_no_log_of_one() {
 }
 
 #[test]
-fn a_disk_without_a_safe_rename_still_gets_the_copy_and_nothing_is_overwritten() {
-    let s = Setup::new();
-    fs::write(s.path("visa/letter.pdf"), b"another letter").unwrap();
-    let complete = s.path("visa/.complete.part");
-    fs::write(&complete, b"letter bytes").unwrap();
-
-    let mut logged = None;
-    let to = copy_to_final_name(&complete, &s.path("visa"), "letter.pdf", |copy, _| {
-        logged = Some((copy.path.clone(), copy.hash.clone()));
-        Ok(())
-    })
-    .unwrap();
-    assert_eq!(to, s.path("visa/letter-2.pdf"));
-    assert_eq!(fs::read(&to).unwrap(), b"letter bytes");
-    let hash = blake3::hash(b"letter bytes").to_hex().to_string();
-    assert_eq!(logged, Some((to, hash)));
-    assert_eq!(
-        fs::read(s.path("visa/letter.pdf")).unwrap(),
-        b"another letter"
-    );
-
-    let refused = copy_to_final_name(&complete, &s.path("visa"), "letter.pdf", |_, _| {
-        Err(DbError::InMemory)
-    });
-    assert!(refused.is_err());
-    assert!(!s.path("visa/letter-3.pdf").exists());
-}
-
-const KILLED_COPY_DIR: &str = "DOC_PACKER_TEST_KILLED_COPY_DIR";
-
-/// Not a test of its own: the other process of the test below, which kills it.
-#[test]
-#[ignore = "started by quitting_half_way_leaves_no_cut_off_document"]
-fn copy_a_huge_file_until_killed() {
-    let Some(dir) = std::env::var_os(KILLED_COPY_DIR).map(PathBuf::from) else {
-        return;
-    };
-    let db = IndexDb::open(&dir.join("index.sqlite")).unwrap();
-    let docs = dir.join("docs");
-    let files = [dir.join("huge.pdf")];
-    copy_dropped_files(&db, std::slice::from_ref(&docs), &files, &docs).unwrap();
-}
-
-#[test]
-fn quitting_half_way_leaves_no_cut_off_document() {
-    use std::time::{Duration, Instant};
-    let dir = TempDir::new().unwrap();
-    let base = dir.path().canonicalize().unwrap();
-    let docs = base.join("docs");
-    fs::create_dir(&docs).unwrap();
-    // Takes no room on disk, and far longer to copy than this test waits.
-    let huge = File::create(base.join("huge.pdf")).unwrap();
-    huge.set_len(8 << 30).unwrap();
-    let db = IndexDb::open(&base.join("index.sqlite")).unwrap();
-
-    let mut other_app = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "--ignored"])
-        .arg("file_actions::tests::copy_a_huge_file_until_killed")
-        .env(KILLED_COPY_DIR, &base)
-        .stdout(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
-    let started = Instant::now();
-    let copying = || {
-        let mut files = fs::read_dir(&docs).unwrap();
-        files.any(|file| file.unwrap().metadata().is_ok_and(|meta| meta.len() > 0))
-    };
-    while !copying() && started.elapsed() < Duration::from_secs(20) {
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    other_app.kill().unwrap();
-    other_app.wait().unwrap();
-
-    let left = names(&docs);
-    assert_eq!(left.len(), 1, "{left:?}");
-    assert!(left[0].starts_with(".doc-packer-"), "{left:?}");
-    remove_unfinished_copies(&db, std::slice::from_ref(&docs)).unwrap();
-    assert!(names(&docs).is_empty());
-}
-
-#[test]
 fn undo_keeps_the_copy_while_the_originals_drive_is_ejected() {
     let s = Setup::new();
     let letter = outside_letter(&s);
@@ -832,7 +768,7 @@ fn undo_tells_an_original_it_may_not_read_from_one_that_is_gone() {
     };
 
     fs::set_permissions(&letter, fs::Permissions::from_mode(0o000)).unwrap();
-    assert_eq!(keep_reason(), UndoKeep::SourceUnreadable);
+    assert_eq!(keep_reason(), UndoKeep::SourceNoPermission);
 
     fs::remove_file(&letter).unwrap();
     std::os::unix::fs::symlink(s.path("passport.pdf"), &letter).unwrap();

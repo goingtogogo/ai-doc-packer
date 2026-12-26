@@ -3,7 +3,8 @@
 use super::DbError;
 use super::IndexDb;
 use super::{LATEST_RUN, size_to_db, unix_nanos, unix_seconds};
-use crate::index::IndexedFile;
+use crate::apply::meta_id;
+use crate::index::{FoundFile, IndexedFile};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use std::path::PathBuf;
 use std::time::SystemTime;
@@ -83,7 +84,7 @@ impl IndexDb {
         };
         let mut stmt = self.conn.prepare(
             "SELECT from_path, to_path, hash, dev, ino, state FROM file_actions
-             WHERE operation_id = ?1 AND state != 'copying' ORDER BY rowid",
+             WHERE operation_id = ?1 AND state IN ('done', 'undone') ORDER BY rowid",
         )?;
         let rows = stmt.query_map(params![operation_id], |row| {
             Ok(LoggedAction {
@@ -131,13 +132,80 @@ impl IndexDb {
         Ok(paths)
     }
 
-    pub(crate) fn forget_unfinished(&self, unfinished: &str) -> Result<(), DbError> {
+    /// Note that the complete `hidden` copy is being copied once more to its real name `to`.
+    pub(crate) fn log_half_written(
+        &self,
+        operation_id: i64,
+        hidden: &str,
+        to: &str,
+        ino: u64,
+    ) -> Result<(), DbError> {
         self.conn.execute(
-            "DELETE FROM file_actions WHERE to_path = ?1 AND state = 'copying'",
-            params![unfinished],
+            "INSERT INTO file_actions (operation_id, from_path, to_path, hash, dev, ino, state)
+             VALUES (?1, ?2, ?3, '', 0, ?4, 'half-written')",
+            params![operation_id, hidden, to, ino as i64],
         )?;
         Ok(())
     }
+
+    pub(crate) fn half_written_copies(&self) -> Result<Vec<HalfWritten>, DbError> {
+        half_written(&self.conn)
+    }
+
+    pub(crate) fn forget_unfinished(&self, path: &str) -> Result<(), DbError> {
+        forget_unfinished(&self.conn, path)
+    }
+}
+
+/// A copy that was at its real name `path` before all its bytes were.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct HalfWritten {
+    /// The complete copy its bytes come from.
+    pub hidden: PathBuf,
+    pub path: PathBuf,
+    pub ino: u64,
+}
+
+fn half_written(conn: &Connection) -> Result<Vec<HalfWritten>, DbError> {
+    let mut stmt = conn
+        .prepare("SELECT from_path, to_path, ino FROM file_actions WHERE state = 'half-written'")?;
+    let rows = stmt.query_map([], |row| {
+        Ok(HalfWritten {
+            hidden: PathBuf::from(row.get::<_, String>(0)?),
+            path: PathBuf::from(row.get::<_, String>(1)?),
+            ino: row.get::<_, i64>(2)? as u64,
+        })
+    })?;
+    let mut copies = Vec::new();
+    for row in rows {
+        copies.push(row?);
+    }
+    Ok(copies)
+}
+
+/// Takes half-written copies out of `files`, so a cut-off document is never indexed. Another
+/// file saved at such a path since has another inode, and stays.
+pub(super) fn leave_out_half_written(
+    conn: &Connection,
+    files: &mut Vec<FoundFile>,
+) -> Result<(), DbError> {
+    let half_written = half_written(conn)?;
+    files.retain(|file| {
+        let half = half_written.iter().find(|half| half.path == file.path);
+        !half.is_some_and(|half| {
+            std::fs::symlink_metadata(&file.path).is_ok_and(|meta| meta_id(&meta).1 == half.ino)
+        })
+    });
+    Ok(())
+}
+
+/// The copy to `path` is finished or gone: drop the note that it was being written.
+pub(crate) fn forget_unfinished(conn: &Connection, path: &str) -> Result<(), DbError> {
+    conn.execute(
+        "DELETE FROM file_actions WHERE to_path = ?1 AND state IN ('copying', 'half-written')",
+        params![path],
+    )?;
+    Ok(())
 }
 
 /// Log one file of an action.

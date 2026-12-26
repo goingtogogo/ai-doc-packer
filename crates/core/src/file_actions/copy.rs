@@ -1,0 +1,332 @@
+//! Writing one copy so that quitting half-way, or a failure, never leaves a cut-off document
+//! and never costs the user a file. When it is not certain that a file is ours, it stays.
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, BufRead, BufReader, Read, Seek};
+use std::path::{Path, PathBuf};
+
+use rusqlite::Connection;
+use uuid::Uuid;
+
+use super::{
+    DoneFile, MoveFail, SkipReason, Stamp, copy_reason, create_reason, failed, inside, io_reason,
+    is_unsupported, move_logged, resolve_folder, split_name,
+};
+use crate::apply::{
+    ApplyError, MAX_SUFFIX, copy_and_hash, create_new_with_suffix, file_id, suffixed_name,
+};
+use crate::db::{DbError, IndexDb, forget_unfinished, index_copy, log_action};
+use crate::index::{self, IndexedFile, file_name};
+
+/// What is copied, and how the finished copy is logged.
+pub(super) struct Job<'a> {
+    pub(super) db: &'a IndexDb,
+    pub(super) operation_id: i64,
+    pub(super) from: &'a str,
+    pub(super) folder: &'a Path,
+    pub(super) add_to_index: bool,
+}
+
+pub(super) fn copy_one(
+    db: &IndexDb,
+    operation_id: i64,
+    from: PathBuf,
+    folder: &Path,
+    add_to_index: bool,
+) -> Result<DoneFile, SkipReason> {
+    let job = Job {
+        db,
+        operation_id,
+        from: from.to_str().ok_or(SkipReason::NotUtf8)?,
+        folder,
+        add_to_index,
+    };
+    let mut hidden = start_copy(&job)?;
+    let copied = finish_copy(&job, &mut hidden);
+    // After a rename this only clears the log row. Without one (exFAT, FAT, or a failure) the
+    // hidden file is still there and goes too.
+    discard_hidden(db, &hidden);
+    Ok(DoneFile { to: copied?, from })
+}
+
+/// A copy being written under a hidden name, which the index skips, so quitting half-way
+/// never leaves a cut-off document. `file` is locked until it is closed.
+pub(super) struct Hidden {
+    pub(super) path: PathBuf,
+    pub(super) file: File,
+}
+
+pub(super) fn start_copy(job: &Job) -> Result<Hidden, SkipReason> {
+    let path = job
+        .folder
+        .join(format!(".doc-packer-{}.part", Uuid::new_v4()));
+    let path_text = path.to_str().ok_or(SkipReason::NotUtf8)?;
+    job.db
+        .log_unfinished(job.operation_id, job.from, path_text)
+        .map_err(failed)?;
+    match OpenOptions::new().write(true).create_new(true).open(&path) {
+        Ok(file) => {
+            // Tells a second running app that this is no leftover. Some disks have no locks.
+            let _ = file.try_lock();
+            Ok(Hidden { path, file })
+        }
+        Err(source) => {
+            let _ = job.db.forget_unfinished(path_text);
+            Err(create_reason(ApplyError::Io { path, source }))
+        }
+    }
+}
+
+/// Writes the bytes, then gives the copy its real name and logs it. Returns the new path.
+pub(super) fn finish_copy(job: &Job, hidden: &mut Hidden) -> Result<PathBuf, SkipReason> {
+    let hash = copy_and_hash(Path::new(job.from), &mut hidden.file).map_err(copy_reason)?;
+    save_to_disk(&hidden.file).map_err(io_reason)?;
+    let (mut copy, id) = describe(&hidden.file, hash).map_err(failed)?;
+    let name = file_name(Path::new(job.from));
+    let (stem, ext) = split_name(&name);
+    for n in 1..=MAX_SUFFIX {
+        copy.path = job.folder.join(suffixed_name(stem, ext, n));
+        let named = move_logged(job.db, &hidden.path, &copy.path, |conn| {
+            log_copy(conn, job, &copy, id)
+        });
+        return match named {
+            Ok(()) => Ok(copy.path),
+            Err(MoveFail::Taken) => continue,
+            Err(MoveFail::Unsupported) => copy_to_final_name(job, &hidden.path, stem, ext),
+            Err(MoveFail::OtherDisk) => Err(SkipReason::OtherDisk),
+            Err(MoveFail::Refused(err)) => Err(folder_reason(err)),
+            Err(MoveFail::LeftAsIs) => Err(SkipReason::ChangedMeanwhile(copy.path)),
+            Err(MoveFail::Failed(message)) => Err(SkipReason::Failed(message)),
+        };
+    }
+    Err(SkipReason::Failed(format!("no free name for {name}")))
+}
+
+/// For disks that cannot rename without the risk of overwriting (exFAT and FAT USB sticks):
+/// the complete hidden copy is copied once more, straight to its real name.
+pub(super) fn copy_to_final_name(
+    job: &Job,
+    hidden: &Path,
+    stem: &str,
+    ext: &str,
+) -> Result<PathBuf, SkipReason> {
+    let (to, mut file) = create_new_with_suffix(job.folder, stem, ext).map_err(create_reason)?;
+    let Err(reason) = write_final(job, hidden, &to, &mut file) else {
+        return Ok(to);
+    };
+    let removed = match file_id(&file) {
+        Ok((_, ino)) => remove_half_written(hidden, &to, ino),
+        Err(_) => Removal::CannotTell,
+    };
+    let to_text = to.to_string_lossy();
+    match removed {
+        Removal::Gone => {
+            let _ = job.db.forget_unfinished(&to_text);
+            Err(reason)
+        }
+        Removal::NotOurs => {
+            let _ = job.db.forget_unfinished(&to_text);
+            Err(SkipReason::ChangedMeanwhile(to))
+        }
+        // The row stays, so the next start tries again.
+        Removal::CannotTell => Err(reason),
+    }
+}
+
+/// Writes and logs the copy at its real name `to`, marked as half-written until it is done.
+fn write_final(job: &Job, hidden: &Path, to: &Path, file: &mut File) -> Result<(), SkipReason> {
+    let _ = file.try_lock();
+    // These disks give a file its lasting inode with its first byte, so that goes first.
+    let mut first_byte = index::open_no_follow(hidden).map_err(io_reason)?.take(1);
+    io::copy(&mut first_byte, file).map_err(io_reason)?;
+    let (_, ino) = file_id(file).map_err(failed)?;
+    // The folder and the file name were both checked for UTF-8 before.
+    let to_text = to.to_string_lossy();
+    job.db
+        .log_half_written(job.operation_id, &hidden.to_string_lossy(), &to_text, ino)
+        .map_err(failed)?;
+
+    file.rewind().map_err(io_reason)?;
+    let hash = copy_and_hash(hidden, file).map_err(copy_reason)?;
+    save_to_disk(file).map_err(io_reason)?;
+    let (mut copy, id) = describe(file, hash).map_err(failed)?;
+    copy.path = to.to_path_buf();
+    let tx = job.db.transaction().map_err(failed)?;
+    forget_unfinished(&tx, &to_text).map_err(failed)?;
+    log_copy(&tx, job, &copy, id).map_err(failed)?;
+    tx.commit().map_err(failed)
+}
+
+/// Waits until the bytes are on the disk, so a power cut never leaves a named but empty copy.
+fn save_to_disk(file: &File) -> io::Result<()> {
+    match file.sync_all() {
+        // Some network disks cannot be asked to.
+        Err(err) if is_unsupported(&err) || err.raw_os_error() == Some(libc::ENOTTY) => Ok(()),
+        other => other,
+    }
+}
+
+/// A finished copy as the index stores it, with its device and inode. The caller sets the path.
+fn describe(file: &File, hash: String) -> io::Result<(IndexedFile, (u64, u64))> {
+    let meta = file.metadata()?;
+    let copy = IndexedFile {
+        path: PathBuf::new(),
+        size: meta.len(),
+        mtime: meta.modified()?,
+        hash,
+    };
+    Ok((copy, file_id(file)?))
+}
+
+fn log_copy(
+    conn: &Connection,
+    job: &Job,
+    copy: &IndexedFile,
+    id: (u64, u64),
+) -> Result<(), DbError> {
+    let to = copy.path.to_string_lossy();
+    log_action(conn, job.operation_id, job.from, &to, &copy.hash, id)?;
+    if job.add_to_index {
+        index_copy(conn, copy, &to)?;
+    }
+    Ok(())
+}
+
+/// Why the finished hidden copy could not get its real name: the folder, not the original.
+fn folder_reason(err: io::Error) -> SkipReason {
+    match err.kind() {
+        io::ErrorKind::NotFound => SkipReason::FolderMoved,
+        io::ErrorKind::PermissionDenied => SkipReason::FolderRefused,
+        _ => io_reason(err),
+    }
+}
+
+/// Removes what copies left behind when the app quit or crashed half-way. Only paths the log
+/// says a copy was writing, and only inside the added `roots`.
+pub fn remove_unfinished_copies(db: &IndexDb, roots: &[PathBuf]) -> Result<(), DbError> {
+    // A folder taken off the list, or swapped for a link to elsewhere, is not ours.
+    let still_inside = |path: &Path| inside(&resolve_folder(path), roots);
+
+    // Before the hidden copies, which show whether these are ours.
+    for half in db.half_written_copies()? {
+        // Locked: another running app is still writing it.
+        let in_use = index::open_no_follow(&half.path).is_ok_and(|file| file.try_lock().is_err());
+        if !still_inside(&half.path) || in_use {
+            continue;
+        }
+        // As long as the whole copy, so not cut off: a document the user may count on.
+        let whole = match (Stamp::at(&half.path), Stamp::at(&half.hidden)) {
+            (Ok(half), Ok(hidden)) => half.size == hidden.size,
+            _ => false,
+        };
+        let done = whole
+            || match remove_half_written(&half.hidden, &half.path, half.ino) {
+                Removal::Gone | Removal::NotOurs => true,
+                Removal::CannotTell => false,
+            };
+        if done {
+            db.forget_unfinished(&half.path.to_string_lossy())?;
+        }
+    }
+
+    for path in db.unfinished_copies()? {
+        if !still_inside(&path) {
+            continue;
+        }
+        match index::open_no_follow(&path) {
+            Ok(file) => {
+                let is_file = file.metadata().is_ok_and(|meta| meta.is_file());
+                if is_file && file.try_lock().is_ok() {
+                    discard_hidden(db, &Hidden { path, file });
+                }
+            }
+            Err(err) if is_gone(&err, &path) => db.forget_unfinished(&path.to_string_lossy())?,
+            Err(_) => {}
+        }
+    }
+    Ok(())
+}
+
+/// Removes a copy's hidden file, if it is still there, and its log row. The row stays while
+/// the file may still be there (its disk was ejected), so the next start tries again.
+fn discard_hidden(db: &IndexDb, hidden: &Hidden) {
+    // Still needed to tell whether a half-written file is ours.
+    let needed = match db.half_written_copies() {
+        Ok(half_written) => half_written.iter().any(|half| half.hidden == hidden.path),
+        Err(_) => true,
+    };
+    if needed {
+        return;
+    }
+    let gone = match (Stamp::at(&hidden.path), file_id(&hidden.file)) {
+        (Ok(stamp), Ok(id)) if stamp.id == id => fs::remove_file(&hidden.path).is_ok(),
+        (Err(err), _) => is_gone(&err, &hidden.path),
+        _ => false,
+    };
+    if gone {
+        let _ = db.forget_unfinished(&hidden.path.to_string_lossy());
+    }
+}
+
+/// The file is not there although its folder is. With the folder gone too, its disk may
+/// only be ejected.
+fn is_gone(err: &io::Error, path: &Path) -> bool {
+    err.kind() == io::ErrorKind::NotFound && path.parent().is_some_and(Path::is_dir)
+}
+
+enum Removal {
+    /// Removed, or it was not there any more.
+    Gone,
+    /// Another file, or one with bytes we did not write: kept.
+    NotOurs,
+    /// It could not be checked or removed: kept.
+    CannotTell,
+}
+
+/// Removes the half-written copy at `to`. The inode is not enough: these disks give a new
+/// file the number of a deleted one. So every byte in it must also be from the hidden copy.
+fn remove_half_written(hidden: &Path, to: &Path, ino: u64) -> Removal {
+    let stamp = match Stamp::at(to) {
+        Ok(stamp) => stamp,
+        Err(err) if is_gone(&err, to) => return Removal::Gone,
+        Err(_) => return Removal::CannotTell,
+    };
+    if stamp.id.1 != ino {
+        return Removal::NotOurs;
+    }
+    match is_start_of(to, hidden) {
+        Ok(true) => {}
+        Ok(false) => return Removal::NotOurs,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Removal::NotOurs,
+        Err(_) => return Removal::CannotTell,
+    }
+    // Saved again while it was being compared.
+    if !stamp.still_at(to) {
+        return Removal::NotOurs;
+    }
+    match fs::remove_file(to) {
+        Ok(()) => Removal::Gone,
+        Err(_) => Removal::CannotTell,
+    }
+}
+
+/// True if `whole` begins with exactly the bytes in `part`.
+fn is_start_of(part: &Path, whole: &Path) -> io::Result<bool> {
+    let mut part = BufReader::with_capacity(64 * 1024, index::open_no_follow(part)?);
+    let mut whole = BufReader::with_capacity(64 * 1024, index::open_no_follow(whole)?);
+    loop {
+        let bytes = part.fill_buf()?;
+        if bytes.is_empty() {
+            return Ok(true);
+        }
+        let mut same = vec![0; bytes.len()];
+        match whole.read_exact(&mut same) {
+            Ok(()) if same == bytes => {}
+            Ok(()) => return Ok(false),
+            Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => return Ok(false),
+            Err(err) => return Err(err),
+        }
+        let read = bytes.len();
+        part.consume(read);
+    }
+}

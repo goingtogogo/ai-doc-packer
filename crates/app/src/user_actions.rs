@@ -204,7 +204,10 @@ pub fn undo(db_path: &Path, roots: &[PathBuf], operation_id: i64) -> anyhow::Res
         retry_possible: report.kept.iter().any(|kept| {
             matches!(
                 kept.reason,
-                UndoKeep::Failed(_) | UndoKeep::SourceUnreadable
+                UndoKeep::Failed(_)
+                    | UndoKeep::SourceUnreadable
+                    | UndoKeep::SourceNoPermission
+                    | UndoKeep::DriveMissing
             )
         }),
     })
@@ -276,6 +279,14 @@ fn skip_text(verb: &str, reason: &SkipReason) -> String {
         SkipReason::DiskFull => {
             format!("not {verb}, the disk is full; free some space, then try again")
         }
+        SkipReason::FolderMoved => {
+            format!("not {verb}, its new folder was moved or renamed at the same time; try again")
+        }
+        SkipReason::ChangedMeanwhile(path) => format!(
+            "another app changed {} at the same time, so it was left as it is and ⌘Z can't undo \
+             it; check it in Finder",
+            file_name(path)
+        ),
         SkipReason::OutsideFolders => "not in a folder you added".into(),
         SkipReason::NotADocument => {
             format!("not {verb}, only PDFs and photos (PNG, JPG, HEIC) can be added")
@@ -314,6 +325,10 @@ fn undo_message(report: &ActionUndoReport) -> String {
     parts.join(" · ")
 }
 
+/// No full stop: the footer shows only a message's first sentence.
+const SKIP_THIS_STEP: &str = "earlier steps wait for this one; to skip it, move the copy to the \
+     Trash, then press ⌘Z";
+
 fn keep_text(reason: &UndoKeep) -> String {
     match reason {
         UndoKeep::Gone => "it is no longer there".into(),
@@ -321,8 +336,16 @@ fn keep_text(reason: &UndoKeep) -> String {
         UndoKeep::Replaced => "another file is there now".into(),
         UndoKeep::Unreadable => "it could not be read".into(),
         UndoKeep::SourceGone => "its original is gone or changed".into(),
-        UndoKeep::SourceUnreadable => "its original can't be read right now; check that its disk \
-             is connected, then press ⌘Z again"
+        UndoKeep::SourceUnreadable => format!(
+            "its original can't be read right now; connect its disk, then press ⌘Z again; \
+             {SKIP_THIS_STEP}"
+        ),
+        UndoKeep::SourceNoPermission => format!(
+            "the app is not allowed to read its original; change the original's permissions in \
+             Finder (⌘I), then press ⌘Z again; {SKIP_THIS_STEP}"
+        ),
+        UndoKeep::DriveMissing => "its disk is not connected; connect it, then press ⌘Z again; \
+             earlier steps wait for this one"
             .into(),
         UndoKeep::OldPlaceTaken => "another file now has its old name".into(),
         UndoKeep::OutsideFolders => "its folder is no longer added".into(),
@@ -555,6 +578,40 @@ mod tests {
     }
 
     #[test]
+    fn a_step_that_waits_says_what_to_connect_and_how_to_skip_it() {
+        let text = keep_text(&UndoKeep::SourceUnreadable);
+        assert!(text.contains("connect its disk"), "{text}");
+        assert!(
+            text.contains("to skip it, move the copy to the Trash"),
+            "{text}"
+        );
+        let text = keep_text(&UndoKeep::DriveMissing);
+        assert!(text.contains("earlier steps wait"), "{text}");
+        for reason in [
+            UndoKeep::SourceUnreadable,
+            UndoKeep::SourceNoPermission,
+            UndoKeep::DriveMissing,
+        ] {
+            assert!(
+                !keep_text(&reason).contains(". "),
+                "the footer would cut it"
+            );
+        }
+    }
+
+    #[test]
+    fn a_copy_that_fails_because_of_its_folder_does_not_blame_the_original() {
+        let moved = skip_text("Copied", &SkipReason::FolderMoved);
+        assert!(
+            moved.contains("its new folder was moved or renamed"),
+            "{moved}"
+        );
+        let changed = SkipReason::ChangedMeanwhile("/docs/letter-2.pdf".into());
+        let changed = skip_text("Copied", &changed);
+        assert!(changed.contains("changed letter-2.pdf"), "{changed}");
+    }
+
+    #[test]
     fn undo_can_be_tried_again_when_the_original_could_not_be_read() {
         use std::os::unix::fs::PermissionsExt;
         let (dir, root, db) = setup();
@@ -575,8 +632,10 @@ mod tests {
         assert!(undone.retry_possible);
         assert_eq!(
             undone.message,
-            "Undo removed the copy of 0 files · letter.pdf: kept, its original can't be read \
-             right now; check that its disk is connected, then press ⌘Z again"
+            "Undo removed the copy of 0 files · letter.pdf: kept, the app is not allowed to read \
+             its original; change the original's permissions in Finder (⌘I), then press ⌘Z \
+             again; earlier steps wait for this one; to skip it, move the copy to the Trash, \
+             then press ⌘Z"
         );
 
         fs::set_permissions(&letter, fs::Permissions::from_mode(0o644)).unwrap();

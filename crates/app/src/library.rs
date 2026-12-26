@@ -294,7 +294,7 @@ impl Library {
             let result = work.await;
             let _ = this.update(cx, |library, cx| {
                 library.acting = false;
-                library.status = match result {
+                let message = match result {
                     Ok(outcome) => {
                         // Like Apply: a file the OS refused can be tried again with ⌘Z.
                         if outcome.retry_possible {
@@ -307,6 +307,7 @@ impl Library {
                         format!("Undo failed: {err:#}")
                     }
                 };
+                library.replace_status(message);
                 library.load_rows(cx);
                 cx.notify();
             });
@@ -835,6 +836,47 @@ mod tests {
         let _library = cx.new(|cx| Library::new(Ok(app_data), cx));
         cx.run_until_parked();
         assert!(!cut_off.exists());
+    }
+
+    #[gpui_kit::test]
+    fn undo_keeps_its_step_until_the_original_can_be_read(cx: &mut gpui_kit::TestAppContext) {
+        use std::fs::{self, Permissions};
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::TempDir::new().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let (docs, app_data) = (base.join("docs"), base.join("app-data"));
+        fs::create_dir(&docs).unwrap();
+        fs::create_dir(&app_data).unwrap();
+        let letter = base.join("letter.pdf");
+        fs::write(&letter, b"letter").unwrap();
+        let settings = Settings {
+            folders: vec![docs.clone()],
+            ..Settings::default()
+        };
+        settings.save(&settings::settings_path(&app_data)).unwrap();
+
+        let library = cx.new(|cx| Library::new(Ok(app_data), cx));
+        cx.run_until_parked();
+        let action = FileAction::CopyDropped {
+            files: vec![letter.clone()],
+            target: docs.clone(),
+        };
+        library.update(cx, |library, cx| library.run_file_action(action, cx));
+        cx.run_until_parked();
+        let step = library.read_with(cx, |library, _| library.last_action());
+        assert!(step.is_some());
+
+        fs::set_permissions(&letter, Permissions::from_mode(0o000)).unwrap();
+        library.update(cx, |library, cx| library.undo_last_action(cx));
+        cx.run_until_parked();
+        library.read_with(cx, |library, _| assert_eq!(library.last_action(), step));
+        assert!(docs.join("letter.pdf").exists());
+
+        // The way out the message names: with the copy gone, the step ends.
+        fs::remove_file(docs.join("letter.pdf")).unwrap();
+        library.update(cx, |library, cx| library.undo_last_action(cx));
+        cx.run_until_parked();
+        library.read_with(cx, |library, _| assert_eq!(library.last_action(), None));
     }
 
     #[test]
