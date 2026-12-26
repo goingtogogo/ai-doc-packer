@@ -8,7 +8,7 @@ use anyhow::Context as _;
 use doc_packer_core::db::IndexDb;
 use doc_packer_core::file_actions::{
     ActionError, ActionKind, ActionReport, ActionUndoReport, SkipReason, UndoKeep,
-    copy_dropped_files, copy_files, move_files, rename_file, undo_action,
+    copy_dropped_files, copy_files, move_files, remove_unfinished_copies, rename_file, undo_action,
 };
 use doc_packer_core::index::{file_name, hash_file};
 use doc_packer_core::types::DocType;
@@ -119,6 +119,12 @@ pub fn run_action(
     Ok(outcome(verb, &report))
 }
 
+/// Removes what a copy left behind if the app quit half-way. Blocking: call it at start, on a
+/// background thread.
+pub fn clean_up(db_path: &Path, roots: &[PathBuf]) -> anyhow::Result<()> {
+    Ok(remove_unfinished_copies(&IndexDb::open(db_path)?, roots)?)
+}
+
 /// Copies files dropped from Finder. A failure is a plain message, never the raw error.
 fn run_drop(db_path: &Path, roots: &[PathBuf], files: &[PathBuf], target: &Path) -> ActionOutcome {
     let report = IndexDb::open(db_path)
@@ -184,7 +190,8 @@ fn set_type(db: &IndexDb, file: &Path, doc_type: DocType) -> anyhow::Result<Acti
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UndoOutcome {
     pub message: String,
-    /// A file was kept only because the OS refused, so ⌘Z may try again.
+    /// A file was kept only because the OS refused or its original can't be read right now,
+    /// so ⌘Z may try again.
     pub retry_possible: bool,
 }
 
@@ -194,10 +201,12 @@ pub fn undo(db_path: &Path, roots: &[PathBuf], operation_id: i64) -> anyhow::Res
     let report = undo_action(&db, roots, operation_id)?;
     Ok(UndoOutcome {
         message: undo_message(&report),
-        retry_possible: report
-            .kept
-            .iter()
-            .any(|kept| matches!(kept.reason, UndoKeep::Failed(_))),
+        retry_possible: report.kept.iter().any(|kept| {
+            matches!(
+                kept.reason,
+                UndoKeep::Failed(_) | UndoKeep::SourceUnreadable
+            )
+        }),
     })
 }
 
@@ -271,6 +280,10 @@ fn skip_text(verb: &str, reason: &SkipReason) -> String {
         SkipReason::NotADocument => {
             format!("not {verb}, only PDFs and photos (PNG, JPG, HEIC) can be added")
         }
+        SkipReason::HiddenName => format!(
+            "not {verb}, a name that starts with \".\" or \"~$\" is hidden, so it would not show \
+             in the list; rename it, then drop it again"
+        ),
         SkipReason::NotUtf8 => "its path is not plain text".into(),
         SkipReason::AlreadyThere => "already there".into(),
         SkipReason::OtherDisk => "on another disk; copy it instead (⌘C, ⌘V)".into(),
@@ -308,6 +321,9 @@ fn keep_text(reason: &UndoKeep) -> String {
         UndoKeep::Replaced => "another file is there now".into(),
         UndoKeep::Unreadable => "it could not be read".into(),
         UndoKeep::SourceGone => "its original is gone or changed".into(),
+        UndoKeep::SourceUnreadable => "its original can't be read right now; check that its disk \
+             is connected, then press ⌘Z again"
+            .into(),
         UndoKeep::OldPlaceTaken => "another file now has its old name".into(),
         UndoKeep::OutsideFolders => "its folder is no longer added".into(),
         UndoKeep::Failed(message) => message.clone(),
@@ -519,6 +535,54 @@ mod tests {
         // Only the copy: a path outside the added folders would make ⌘Z forget the drop.
         assert_eq!(done.paths, vec![root.join("visa/lease.pdf")]);
         assert!(desktop.join("lease.pdf").exists());
+    }
+
+    #[test]
+    fn a_hidden_file_dropped_in_is_refused_with_what_to_do() {
+        let (dir, root, db) = setup();
+        let hidden = dir.path().join(".scan.pdf");
+        fs::write(&hidden, b"scan").unwrap();
+        let action = FileAction::CopyDropped {
+            files: vec![hidden],
+            target: root.join("visa"),
+        };
+        let done = run_action(&db, std::slice::from_ref(&root), &action).unwrap();
+        assert_eq!(
+            done.message,
+            ".scan.pdf: not copied, a name that starts with \".\" or \"~$\" is hidden, so it \
+             would not show in the list; rename it, then drop it again"
+        );
+    }
+
+    #[test]
+    fn undo_can_be_tried_again_when_the_original_could_not_be_read() {
+        use std::os::unix::fs::PermissionsExt;
+        let (dir, root, db) = setup();
+        let roots = std::slice::from_ref(&root);
+        let letter = dir.path().join("letter.pdf");
+        fs::write(&letter, b"letter").unwrap();
+        let action = FileAction::CopyDropped {
+            files: vec![letter.clone()],
+            target: root.join("visa"),
+        };
+        let operation = run_action(&db, roots, &action)
+            .unwrap()
+            .operation_id
+            .unwrap();
+
+        fs::set_permissions(&letter, fs::Permissions::from_mode(0o000)).unwrap();
+        let undone = undo(&db, roots, operation).unwrap();
+        assert!(undone.retry_possible);
+        assert_eq!(
+            undone.message,
+            "Undo removed the copy of 0 files · letter.pdf: kept, its original can't be read \
+             right now; check that its disk is connected, then press ⌘Z again"
+        );
+
+        fs::set_permissions(&letter, fs::Permissions::from_mode(0o644)).unwrap();
+        let undone = undo(&db, roots, operation).unwrap();
+        assert!(!undone.retry_possible);
+        assert!(!root.join("visa/letter.pdf").exists());
     }
 
     #[test]

@@ -19,7 +19,7 @@ use crate::indexer::{
 };
 use crate::rows::{ListGeneration, Row};
 use crate::settings::{self, Settings};
-use crate::user_actions::{FileAction, run_action, undo};
+use crate::user_actions::{FileAction, clean_up, run_action, undo};
 
 /// Why a chat message can't start: something to wait for or do first, or a real fault.
 #[derive(Debug, Clone, PartialEq)]
@@ -150,8 +150,22 @@ impl Library {
             _ticker: Task::ready(()),
             _action: Task::ready(()),
         };
-        library.load_rows(cx);
+        library.clean_up_and_load(cx);
         library
+    }
+
+    /// At start: removes what a copy left if the app quit half-way, then reads the list. One
+    /// after the other, since the first to open the database may have to update it.
+    fn clean_up_and_load(&mut self, cx: &mut Context<Self>) {
+        let Some(paths) = &self.paths else { return };
+        let db = paths.db.clone();
+        let roots = self.settings.folders.clone();
+        let work = cx.background_spawn(async move { clean_up(&db, &roots) });
+        self._load = cx.spawn(async move |this, cx| {
+            // A failure is not shown: the leftover is hidden, and the next start tries again.
+            let _ = work.await;
+            let _ = this.update(cx, |library, cx| library.load_rows(cx));
+        });
     }
 
     pub fn settings(&self) -> &Settings {
@@ -787,6 +801,40 @@ mod tests {
             _ticker: Task::ready(()),
             _action: Task::ready(()),
         }
+    }
+
+    #[gpui_kit::test]
+    fn a_copy_cut_off_by_quitting_is_removed_at_the_next_start(cx: &mut gpui_kit::TestAppContext) {
+        let dir = tempfile::TempDir::new().unwrap();
+        let app_data = dir.path().canonicalize().unwrap();
+        let docs = app_data.join("docs");
+        std::fs::create_dir(&docs).unwrap();
+        let cut_off = docs.join(".doc-packer-1.part");
+        std::fs::write(&cut_off, b"half of a pass").unwrap();
+        let settings = Settings {
+            folders: vec![docs],
+            ..Settings::default()
+        };
+        settings.save(&settings::settings_path(&app_data)).unwrap();
+        // The log a copy leaves when the app quits half-way.
+        let db = settings::db_path(&app_data);
+        doc_packer_core::db::IndexDb::open(&db).unwrap();
+        let log = rusqlite::Connection::open(&db).unwrap();
+        log.execute(
+            "INSERT INTO operations (id, kind, target_dir, created_at) VALUES (1, 'copy', '', 0)",
+            [],
+        )
+        .unwrap();
+        log.execute(
+            "INSERT INTO file_actions (operation_id, from_path, to_path, hash, dev, ino, state)
+             VALUES (1, '/usb/a.pdf', ?1, '', 0, 0, 'copying')",
+            [cut_off.to_str().unwrap()],
+        )
+        .unwrap();
+
+        let _library = cx.new(|cx| Library::new(Ok(app_data), cx));
+        cx.run_until_parked();
+        assert!(!cut_off.exists());
     }
 
     #[test]
