@@ -979,11 +979,20 @@ mod tests {
         assert!(state.sizes().is_some());
     }
 
-    /// Takes results until one is about text.
-    fn next_text(results: &Receiver<Done>) -> Done {
+    /// The next selection. One can come twice, so searches are waited for on their own.
+    fn next_selected(results: &Receiver<Done>) -> Done {
         loop {
             let done = drawer::next_result(results);
-            if matches!(done, Done::Selected { .. } | Done::Found { .. }) {
+            if matches!(done, Done::Selected { .. }) {
+                return done;
+            }
+        }
+    }
+
+    fn next_found(results: &Receiver<Done>) -> Done {
+        loop {
+            let done = drawer::next_result(results);
+            if matches!(done, Done::Found { .. }) {
                 return done;
             }
         }
@@ -1010,9 +1019,9 @@ mod tests {
         select(&mut state, "passport.pdf");
         draw(&mut state, &results, 1);
         select_all(&mut state);
-        let selected = next_text(&results);
+        let selected = next_selected(&results);
         search(&mut state, "jordan");
-        let found = next_text(&results);
+        let found = next_found(&results);
 
         select(&mut state, "brp.pdf");
         // The same place is pressed and the same words are typed there.
@@ -1039,9 +1048,9 @@ mod tests {
         show(&mut state, path.clone());
         draw(&mut state, &results, 1);
         select_all(&mut state);
-        let selected = next_text(&results);
+        let selected = next_selected(&results);
         search(&mut state, "tax");
-        let found = next_text(&results);
+        let found = next_found(&results);
 
         std::fs::write(&path, text_pdf(&["free", "free", "free", "tax"])).unwrap();
         assert!(state.look_again());
@@ -1084,7 +1093,7 @@ mod tests {
         }
         // At most the page being searched when the user scrolled.
         assert!(searched < 40, "{searched}");
-        assert!(matches!(next_text(&results), Done::Found { .. }));
+        next_found(&results);
     }
 
     #[test]
