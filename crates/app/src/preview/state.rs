@@ -153,6 +153,15 @@ impl State {
         }
     }
 
+    /// The shown file, unless the column has only a message about it.
+    pub fn file_to_print(&self) -> Option<Arc<FileVersion>> {
+        let shown = self.shown.as_ref()?;
+        match shown.content {
+            Content::Failed(_) => None,
+            _ => shown.file.clone(),
+        }
+    }
+
     pub fn look(&self) -> &Look {
         &self.look
     }
