@@ -43,3 +43,5 @@ toml = "0.8"
 # Windows without a screen, for the tests that press keys (same commit as above).
 gpui-kit = { git = "https://github.com/longbridge/gpui-kit", rev = "cde390f7750656299c07141b7120027febd8b79d", features = ["test-support"] }
 tempfile = "3.27.0"
+# Writes the log a quit leaves behind, which core never writes on purpose.
+rusqlite = "0.43.0"

@@ -48,3 +48,35 @@ PDFs and photos can be dragged from Finder onto a folder in the list, or onto a 
 folder. They are copied, never moved, by the same rules, and ⌘Z removes the copy. This is the
 one case where a source may be outside the added folders: the user picked it by hand. The
 target must still be inside one. The copy is then found and labelled like any new file.
+
+## Later: copies cut short, and what is never deleted (#146)
+The rule for every step below: when it is not certain that a file is ours, it stays, and the
+user is told.
+
+- **Hidden first.** A copy is written under a hidden name (`.doc-packer-….part`) that the
+  index skips. Once all its bytes are on the disk it gets its real name, with the rename that
+  never replaces a file. The hidden path is logged before the file exists.
+- **Log, then name.** The log row is written before the rename and saved after it, so a wait
+  for another app's re-index happens while the copy is still hidden. If saving fails, the
+  rename is taken back only if the file has the same inode, size and date.
+- **exFAT and FAT** have no such rename, so the finished copy is copied once more to its real
+  name. That takes as long again and needs room for both. Until it is done the name is marked
+  half-written in the log and the index skips it. These disks give a new file the inode of a
+  deleted one, so a half-written file is removed only if every byte in it is also at the
+  start of the hidden copy.
+- **At the next start** the app removes what a quit left, if its path is in the log, it is
+  inside an added folder and no running app is still writing it.
+- **Undo of a copy** reads the original first and the copy last. Right before it deletes, both
+  must still have the inode, size and date they had when they were checked. If the original's
+  path now leads to the copy itself, the copy is kept.
+- **An original or a copy that can't be read right now** (its drive is ejected, or no
+  permission) keeps its ⌘Z step. Older steps wait for it until the user moves the copy to the
+  Trash or restarts the app.
+
+Known limits:
+- A hidden leftover stays for good if its folder was moved or renamed during the copy, if the
+  folder does not allow deleting, or if its disk has no file locks. It is never listed.
+- If the app stops between the rename and saving the log, the complete copy is there but not
+  logged, so ⌘Z can't remove it.
+- On exFAT and FAT, a quit in the moment between making the file and marking it half-written
+  leaves a file of at most one byte. A cut-off file whose folder was then renamed is listed.
