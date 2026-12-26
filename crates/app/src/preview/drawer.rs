@@ -114,6 +114,20 @@ fn into_image(pixels: Pixels) -> Option<Arc<RenderImage>> {
     Some(Arc::new(RenderImage::new(vec![Frame::new(buffer)])))
 }
 
+/// The next result, for tests. They fail when none comes, instead of waiting forever.
+#[cfg(test)]
+pub fn next_result(results: &Receiver<Done>) -> Done {
+    use std::time::{Duration, Instant};
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        if let Ok(done) = results.try_recv() {
+            return done;
+        }
+        assert!(Instant::now() < deadline, "no picture came");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -150,8 +164,8 @@ mod tests {
         run(&incoming, &done);
         drop(done);
 
-        assert_eq!(drawn(results.recv_blocking().unwrap()), last);
-        assert!(results.recv_blocking().is_err());
+        assert_eq!(drawn(next_result(&results)), last);
+        assert!(results.try_recv().is_err());
     }
 
     #[test]
@@ -161,7 +175,7 @@ mod tests {
         for name in ["a.pdf", "b.pdf"] {
             let asked = job(name);
             drawer.only(vec![asked.clone()]);
-            let Done::Drawn { key, result } = results.recv_blocking().unwrap() else {
+            let Done::Drawn { key, result } = next_result(&results) else {
                 panic!("asked for a page");
             };
             assert_eq!(Job::Draw(key), asked);

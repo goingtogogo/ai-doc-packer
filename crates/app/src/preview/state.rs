@@ -416,6 +416,7 @@ pub fn is_pdf(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::preview::drawer::next_result;
 
     const WIDTH: u32 = 300;
 
@@ -468,7 +469,7 @@ mod tests {
         let mut all_shown = true;
         for _ in 0..count {
             loop {
-                let done = results.recv_blocking().unwrap();
+                let done = next_result(results);
                 let is_page = matches!(done, Done::Drawn { .. });
                 all_shown &= state.drawn(done);
                 if is_page {
@@ -481,7 +482,7 @@ mod tests {
 
     /// The results for one page, not yet taken: its file opened, and the page drawn.
     fn late(results: &Receiver<Done>) -> [Done; 2] {
-        [(); 2].map(|()| results.recv_blocking().unwrap())
+        [(); 2].map(|()| next_result(results))
     }
 
     #[test]
@@ -686,7 +687,7 @@ mod tests {
             around: 0..2,
             ..state.look().clone()
         });
-        let Done::Drawn { key, .. } = results.recv_blocking().unwrap() else {
+        let Done::Drawn { key, .. } = next_result(&results) else {
             panic!("asked for a page");
         };
         state.drawn(Done::Drawn {
