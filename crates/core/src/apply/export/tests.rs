@@ -164,6 +164,7 @@ mod macos {
     use crate::extract::pdf::tests::{build_pdf, save as pdf_bytes};
     use crate::extract::render::tests::Pixels;
     use crate::extract::{CoreGraphicsRenderer, Page, PdfRenderer as _, pdf_pages};
+    use crate::preview::text_tests::damaged_note_pdf;
     use pdf_extract::{
         Dictionary, Document, EncryptionState, EncryptionVersion, Object, Permissions, Stream,
     };
@@ -418,6 +419,41 @@ mod macos {
                 ("damaged.heic".to_string(), ExportSkip::Unreadable),
             ]
         );
+    }
+
+    /// PDFKit raises an exception for this note, which would close the app.
+    #[test]
+    fn a_document_with_a_damaged_note_is_skipped_and_the_others_are_exported() {
+        let s = setup();
+        let damaged = || pdf_bytes(&mut damaged_note_pdf());
+        let plan = s.plan(&[
+            ("first.pdf", text_pdf(&["First page"])),
+            ("damaged-1.pdf", damaged()),
+            ("locked.pdf", encrypted_pdf("Secret", "user")),
+            ("damaged-2.pdf", damaged()),
+            ("last.pdf", text_pdf(&["Last page"])),
+        ]);
+
+        let report = export_pdf(&s.db, &plan, &s.out).unwrap();
+
+        let pages = exported_pages(&report);
+        assert_eq!(pages.len(), 2);
+        assert!(has_text(&pages[0], "First page") && has_text(&pages[1], "Last page"));
+        let skipped: Vec<(String, ExportSkip)> = (report.skipped.iter())
+            .map(|skip| (crate::index::file_name(&skip.source), skip.reason))
+            .collect();
+        assert_eq!(
+            skipped,
+            [
+                ("damaged-1.pdf".to_string(), ExportSkip::Unreadable),
+                ("locked.pdf".to_string(), ExportSkip::Locked),
+                ("damaged-2.pdf".to_string(), ExportSkip::Unreadable),
+            ]
+        );
+
+        let only_damaged = export_pdf(&s.db, &s.plan(&[("a.pdf", damaged())]), &s.out);
+        assert!(matches!(only_damaged, Err(ExportError::NothingToExport)));
+        assert_eq!(names(&s.out), ["uk-visa-application.pdf"]);
     }
 
     #[test]

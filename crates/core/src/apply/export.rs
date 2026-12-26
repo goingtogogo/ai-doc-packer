@@ -34,7 +34,7 @@ pub struct SkippedDocument {
 pub enum ExportSkip {
     /// Password-protected. We never ask for passwords.
     Locked,
-    /// macOS cannot open it as a PDF or an image.
+    /// macOS cannot read it as a PDF or an image, or cannot save it into another PDF.
     Unreadable,
 }
 

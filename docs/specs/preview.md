@@ -1,7 +1,7 @@
 # Preview column: images and PDFs inside the app
 
 Issue #111. Status: **draft, with the owner's answers worked in** (section 12).
-Tickets 1 to 4 and 6 (section 11) are built. Numbers marked "spike" were measured; budgets are targets.
+Tickets 1 to 6 (section 11) are built. Numbers marked "spike" were measured; budgets are targets.
 
 ## 1. What we build
 
@@ -190,17 +190,21 @@ Text, search, links, forms and thumbnails are for PDFs. Printing and rotating al
 
 - **Select and copy text.** Drag to select, double-click for a word, `⌘C` to copy. PDFKit gives
   the text and where each line sits, and we draw the highlight over our own bitmap. The first
-  selection on a page can take 30 ms, so it runs on the PDF thread. One page at a time.
+  selection on a page can take 30 ms, so it runs on the PDF thread. One page at a time. Text can
+  also be copied from a PDF marked "no copying": it is the user's own document.
 - **Search.** `⌘F` opens a search box in the preview: matches are marked, with a count, and
   `Enter` / `⇧Enter` go to the next or previous one. It works page by page in the background,
-  and drawing goes first, so a long PDF stays smooth while matches come in.
+  and drawing goes first, so a long PDF stays smooth while matches come in. It starts at the page
+  in view. Capital letters don't matter. Another file closes the box. It stops at 5,000 matches,
+  and the count then says "of the first 5000 matches".
 - **Print.** `⌘P` opens the normal Mac print window for the whole file, with any form values
   typed so far. Pages larger than the printable area are made smaller to fit. Turning the view
   doesn't turn the print. If the PDF doesn't allow printing, or the file can't be read, a message
   says so. When the column shows a message instead of a file, `⌘P` does nothing.
 - **Links.** The pointer turns into a hand and shows the address. A link inside the PDF jumps to
   its page. A web or email link asks first, with the full address, then opens in the user's
-  browser or mail app. Any other kind (a file, an app) does nothing.
+  browser or mail app. Any other kind (a file, an app) does nothing. Neither does an address over
+  1,000 characters, as the question would not fit on the screen. A page has at most 300 links.
 - **Fill in forms.** Text boxes, tick boxes and choices can be filled in. **The original file
   never changes.** "Save a filled copy" writes `form (filled).pdf` next to it, with a suffix if
   the name is taken. While typing in a box, keys go to the box, not the list. Leaving a file with unsaved values asks: save a copy, discard or cancel.

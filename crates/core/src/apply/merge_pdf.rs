@@ -2,7 +2,7 @@
 //! It never sees a path: the caller reads the user's files and writes the result.
 
 use objc2::AnyThread as _;
-use objc2::rc::{Retained, autoreleasepool};
+use objc2::rc::Retained;
 use objc2_core_foundation::{
     CFData, CFMutableData, CFNumber, CFRetained, CFString, CGPoint, CGRect, CGSize,
 };
@@ -16,6 +16,7 @@ use objc2_pdf_kit::{PDFDocument, PDFPage};
 
 use super::export::{ExportError, ExportSkip};
 use crate::extract::FileKind;
+use crate::preview::guarded;
 
 /// A4 portrait in PDF points (1/72 inch).
 const A4: CGSize = CGSize {
@@ -30,10 +31,27 @@ pub struct Merged {
     pub skipped: Vec<(usize, ExportSkip)>,
 }
 
-/// Every page of every document, in order. One that cannot be opened is skipped whole.
+/// Every page of every document, in order. One that cannot be read is skipped whole.
 pub fn merge(documents: &[(FileKind, Vec<u8>)]) -> Result<Merged, ExportError> {
-    // PDFKit makes autoreleased objects; a background thread may have no pool of its own.
-    autoreleasepool(|_| {
+    let joined = join(documents, &[]);
+    if !matches!(joined, Err(ExportError::MergeFailed)) {
+        return joined;
+    }
+    // A damaged note opens fine and fails only the save of the whole PDF. So each document is
+    // tried alone, to leave out the ones that do it.
+    let mut damaged = Vec::new();
+    for (index, document) in documents.iter().enumerate() {
+        let alone = join(std::slice::from_ref(document), &[]);
+        if matches!(alone, Err(ExportError::MergeFailed)) {
+            damaged.push(index);
+        }
+    }
+    join(documents, &damaged)
+}
+
+/// Joins all but the documents at the positions in `damaged`, which are reported as skipped.
+fn join(documents: &[(FileKind, Vec<u8>)], damaged: &[usize]) -> Result<Merged, ExportError> {
+    let joined = guarded(|| {
         // SAFETY: plain PDFKit calls on objects made here and used on this thread only.
         let output = unsafe { PDFDocument::new() };
         // A page does not keep its document alive, so the sources stay until the end.
@@ -41,6 +59,10 @@ pub fn merge(documents: &[(FileKind, Vec<u8>)]) -> Result<Merged, ExportError> {
         let mut skipped = Vec::new();
         let mut count = 0;
         for (index, (kind, bytes)) in documents.iter().enumerate() {
+            if damaged.contains(&index) {
+                skipped.push((index, ExportSkip::Unreadable));
+                continue;
+            }
             let opened = match kind {
                 FileKind::Pdf => open_pdf(bytes),
                 FileKind::Png | FileKind::Jpeg => image_as_pdf(bytes),
@@ -75,7 +97,8 @@ pub fn merge(documents: &[(FileKind, Vec<u8>)]) -> Result<Merged, ExportError> {
             pages,
             skipped,
         })
-    })
+    });
+    joined.unwrap_or(Err(ExportError::MergeFailed))
 }
 
 type OpenedPdf = (Retained<PDFDocument>, Vec<Retained<PDFPage>>);

@@ -130,7 +130,9 @@ fn export_lines(report: &ExportReport, not_ok: usize) -> Vec<String> {
             ExportSkip::Locked => {
                 "it is locked with a password. Save a copy without the password, then ask for the pack again"
             }
-            ExportSkip::Unreadable => "it could not be opened. Check that it opens in Preview",
+            ExportSkip::Unreadable => {
+                "it is damaged and could not be read. Get a new copy of it, then ask for the pack again"
+            }
         };
         lines.push(format!(
             "{} is not in the PDF: {reason}.",
