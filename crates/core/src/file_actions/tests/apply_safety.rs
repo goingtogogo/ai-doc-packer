@@ -146,13 +146,21 @@ fn undo_of_an_apply_checks_the_copy_after_it_has_read_the_whole_original() {
     assert!(made.unwrap().success());
 
     let undone = std::thread::scope(|scope| {
+        use std::os::unix::fs::OpenOptionsExt;
         scope.spawn(|| {
             use std::io::Write;
             let mut original = File::options().write(true).open(&letter).unwrap();
             fs::write(&copy, b"signed by the user").unwrap();
-            original.write_all(b"letter bytes").unwrap();
+            let _ = original.write_all(b"letter bytes");
         });
-        apply::undo(&s.db, applied.operation_id).unwrap()
+        let undone = apply::undo(&s.db, applied.operation_id).unwrap();
+        // If undo never read the original, the thread above would wait for a reader forever.
+        let mut reader = File::options();
+        let _ = reader
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&letter);
+        undone
     });
     assert_eq!(undone.kept[0].reason, KeepReason::Changed);
     assert_eq!(fs::read(&copy).unwrap(), b"signed by the user");
