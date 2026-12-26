@@ -195,8 +195,9 @@ Text, search, links, forms and thumbnails are for PDFs. Printing and rotating al
   `Enter` / `⇧Enter` go to the next or previous one. It works page by page in the background,
   and drawing goes first, so a long PDF stays smooth while matches come in.
 - **Print.** `⌘P` opens the normal Mac print window for the whole file, with any form values
-  typed so far. Pages larger than the paper are made smaller to fit. Turning the view doesn't turn the
-  print. If the PDF doesn't allow printing, or the file can't be read, a message says so.
+  typed so far. Pages larger than the printable area are made smaller to fit. Turning the view
+  doesn't turn the print. If the PDF doesn't allow printing, or the file can't be read, a message
+  says so. When the column shows a message instead of a file, `⌘P` does nothing.
 - **Links.** The pointer turns into a hand and shows the address. A link inside the PDF jumps to
   its page. A web or email link asks first, with the full address, then opens in the user's
   browser or mail app. Any other kind (a file, an app) does nothing.

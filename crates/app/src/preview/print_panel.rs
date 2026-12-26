@@ -25,7 +25,8 @@ pub fn show(copy: PrintCopy, title: &str) -> Result<(), PrintError> {
         return Ok(());
     }
     let info = NSPrintInfo::sharedPrintInfo().copy();
-    // SAFETY: the copy is only used here now, and this is the main thread.
+    // SAFETY: this is the main thread, and our code doesn't use the document after this call.
+    // macOS then prints it on a thread of its own.
     let operation = unsafe {
         copy.document()
             .printOperationForPrintInfo_scalingMode_autoRotate(

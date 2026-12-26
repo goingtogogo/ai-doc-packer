@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::preview::print::fake_panel;
-use crate::preview::test_pdf::pdf_that_must_not_be_printed;
+use crate::preview::test_pdf::fixture;
 
 const A_PDF: (&str, usize) = ("a.pdf", 12);
 
@@ -107,7 +107,7 @@ fn a_file_that_cannot_be_printed_says_why(cx: &mut TestAppContext) {
     window.click("expand-preview");
     let path = window.path_of("a.pdf");
 
-    pdf_that_must_not_be_printed(&path);
+    fs::copy(fixture("protected-pdf/no-printing.pdf"), &path).unwrap();
     window.press("cmd-p");
     let (message, _) = window.cx.pending_prompt().unwrap();
     assert_eq!(message, "This PDF doesn't allow printing");

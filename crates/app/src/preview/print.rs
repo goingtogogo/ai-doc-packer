@@ -39,7 +39,7 @@ impl PrintError {
             ),
             PrintError::CantPrint => (
                 "Couldn't print this file",
-                "It may have just changed. Check that it opens here, then try again.",
+                "Check that it opens here, then try again.",
             ),
         }
     }
@@ -48,15 +48,19 @@ impl PrintError {
 /// The file as a PDF in memory; a photo is a PDF of one page.
 pub struct PrintCopy(Retained<PDFDocument>);
 
-// SAFETY: PDFKit documents must not be shared between threads. This one never is: a background
-// thread makes it and hands over the only reference.
+// SAFETY: PDFKit documents must not be used by two threads at once. A background thread makes
+// this one and hands over the only reference; once macOS prints it, our code is done with it.
 unsafe impl Send for PrintCopy {}
 
 impl PrintCopy {
     /// Reads the file. Slow for a large one, so never on the main thread.
     fn read(file: &FileVersion) -> Result<PrintCopy, PrintError> {
         // Refuses what the preview can't show, such as a file that is only in iCloud.
-        PreviewFile::open(&file.path).map_err(|_| PrintError::CantPrint)?;
+        let shown = PreviewFile::open(&file.path).map_err(|_| PrintError::CantPrint)?;
+        // A photo that was cut short opens, and only drawing it tells.
+        if !is_pdf(&file.path) {
+            shown.draw(0, 100, 0).map_err(|_| PrintError::CantPrint)?;
+        }
         let copy = autoreleasepool(|_| {
             let url = NSURL::from_file_path(&file.path)?;
             let data = NSData::dataWithContentsOfURL(&url)?;
@@ -173,10 +177,11 @@ mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
 
+    use doc_packer_core::preview::Pixels;
     use tempfile::TempDir;
 
     use super::*;
-    use crate::preview::test_pdf::{A4, blank_pdf, pdf_that_must_not_be_printed};
+    use crate::preview::test_pdf::{A4, blank_pdf, fixture, mixed_pdf};
 
     fn read(path: &Path) -> Result<PrintCopy, PrintError> {
         PrintCopy::read(&FileVersion::look_up(path).unwrap())
@@ -196,6 +201,31 @@ mod tests {
             let bounds = unsafe { copy.0.pageAtIndex(page).unwrap().boundsForBox(kind) };
             (round(bounds.size.width), round(bounds.size.height))
         })
+    }
+
+    /// Every page of the copy looks like the one the preview draws from `shown`.
+    fn check_same_picture(dir: &TempDir, copy: &PrintCopy, shown: &Path) {
+        // SAFETY: a plain read.
+        let printed = unsafe { copy.document().dataRepresentation() }.unwrap();
+        let printed = write(dir, "printed.pdf", printed.to_vec());
+        let [printed, shown] = [&printed, shown].map(|path| PreviewFile::open(path).unwrap());
+        assert_eq!(printed.page_sizes().len(), shown.page_sizes().len());
+        for page in 0..shown.page_sizes().len() {
+            let picture = shown.draw(page, 60, 0).unwrap();
+            let same = difference(&printed.draw(page, 60, 0).unwrap(), &picture);
+            assert!(same < 5.0, "page {page} differs by {same}");
+            // The same check does notice a page that is upside down.
+            let turned = difference(&printed.draw(page, 60, 2).unwrap(), &picture);
+            assert!(turned > 10.0, "page {page} differs by only {turned}");
+        }
+    }
+
+    /// The mean difference between two pictures' bytes, 0 to 255.
+    fn difference(a: &Pixels, b: &Pixels) -> f64 {
+        assert_eq!((a.width, a.height), (b.width, b.height));
+        let bytes = a.bgra.iter().zip(&b.bgra);
+        let sum: f64 = bytes.map(|(a, b)| f64::from(a.abs_diff(*b))).sum();
+        sum / a.bgra.len() as f64
     }
 
     #[test]
@@ -218,27 +248,51 @@ mod tests {
     #[test]
     fn a_photo_is_one_page_the_right_way_up() {
         let dir = TempDir::new().unwrap();
-        let photo = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../fixtures/corpus/v1/jordan/passport-photo.jpg");
-        let bytes = fs::read(photo).unwrap();
+        let bytes = fs::read(fixture("corpus/v1/jordan/passport-photo.jpg")).unwrap();
         let (start, rest) = bytes.split_at(2);
-        let upright = read(&write(&dir, "a.jpg", &bytes)).unwrap();
+        let upright = write(&dir, "a.jpg", &bytes);
         let turned = write(&dir, "b.jpg", [start, ON_ITS_SIDE, rest].concat());
-        let turned = read(&turned).unwrap();
+        let sizes = [&upright, &turned].map(|path| {
+            let copy = read(path).unwrap();
+            // SAFETY: a plain read.
+            assert_eq!(unsafe { copy.document().pageCount() }, 1);
+            check_same_picture(&dir, &copy, path);
+            boxes(&copy, 0)[0]
+        });
+        assert_ne!(sizes[0], sizes[1]);
+    }
 
-        // SAFETY: a plain read.
-        assert_eq!(unsafe { upright.document().pageCount() }, 1);
-        let (width, height) = boxes(&upright, 0)[0];
-        assert_ne!(width, height);
-        assert_eq!(boxes(&turned, 0)[0], (height, width));
+    #[test]
+    fn mixed_pages_print_as_shown_even_if_the_file_changes_later() {
+        let dir = TempDir::new().unwrap();
+        let shown = write(&dir, "shown.pdf", mixed_pdf());
+        let path = write(&dir, "a.pdf", mixed_pdf());
+        let copy = read(&path).unwrap();
+        fs::write(&path, blank_pdf(1, A4)).unwrap();
+
+        // The last page is cropped, and stays so.
+        assert_eq!(boxes(&copy, 3), [(300.2, 400.2), (595.2, 842.2)]);
+        check_same_picture(&dir, &copy, &shown);
     }
 
     #[test]
     fn a_pdf_that_must_not_be_printed_says_so() {
-        let dir = TempDir::new().unwrap();
-        let path = dir.path().join("a.pdf");
-        pdf_that_must_not_be_printed(&path);
+        let path = fixture("protected-pdf/no-printing.pdf");
         assert_eq!(read(&path).err(), Some(PrintError::NotAllowed));
+    }
+
+    #[test]
+    fn what_the_preview_refuses_is_not_printed_either() {
+        let dir = TempDir::new().unwrap();
+        // Following a link could lead out of the added folders.
+        let link = dir.path().join("link.pdf");
+        std::os::unix::fs::symlink(fixture("corpus/v1/jordan/passport.pdf"), &link).unwrap();
+        let locked = fixture("protected-pdf/locked.pdf");
+        let whole = fs::read(fixture("corpus/v1/jordan/IMG_0412.HEIC")).unwrap();
+        let cut_short = write(&dir, "cut.heic", &whole[..whole.len() / 2]);
+        for path in [link, locked, cut_short] {
+            assert_eq!(read(&path).err(), Some(PrintError::CantPrint), "{path:?}");
+        }
     }
 
     #[test]
