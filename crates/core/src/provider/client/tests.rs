@@ -1,6 +1,6 @@
 use super::errors::MAX_ERROR_MESSAGE_CHARS;
 use super::*;
-use crate::provider::{ErrorKind, JsonSchema, Message, ToolDef, error_kind};
+use crate::provider::{ErrorKind, JsonSchema, Message, MockStep, ToolDef, error_kind};
 use mockito::{Matcher, Mock, Server, ServerGuard};
 use serde_json::json;
 use std::io::{Read, Write};
@@ -552,6 +552,24 @@ fn a_stream_that_stalls_times_out_and_closes_the_connection() {
 }
 
 #[test]
+fn a_call_that_ended_does_not_wait_for_a_slow_name_lookup() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let started = Instant::now();
+    run_to_end(runtime, async {
+        // tokio looks names up on its blocking pool, as here.
+        let (begun, has_begun) = mpsc::channel();
+        tokio::task::spawn_blocking(move || {
+            begun.send(()).unwrap();
+            std::thread::sleep(Duration::from_secs(3));
+        });
+        has_begun.recv().unwrap();
+    });
+    assert!(started.elapsed() < Duration::from_secs(2));
+}
+
+#[test]
 fn a_reply_with_pauses_longer_than_the_stop_poll_arrives_whole() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
@@ -648,27 +666,42 @@ fn the_error_probe_never_hears_the_key_even_where_the_text_is_cut() {
 }
 
 #[test]
-fn a_refused_notice_sends_nothing_and_a_reply_is_reported() {
+fn a_reply_and_a_stopped_call_are_reported_and_a_refused_one_is_not() {
     let mut server = Server::new();
     let mock = stream_mock(&mut server, &completion("ok", "stop")).expect(1);
-    let refused = provider(&server).with_before_send(Arc::new(|| false));
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = seen.clone();
+    let told: AfterCall = Arc::new(move |request, usage, _latency| {
+        log.lock()
+            .unwrap()
+            .push((request.model.clone(), usage.estimated));
+    });
+
+    let refused = provider(&server)
+        .with_before_send(Arc::new(|| false))
+        .with_after_call(told.clone());
     assert!(matches!(
         chat(&refused, &request()),
         Err(ProviderError::Cancelled { .. })
     ));
-    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let log = seen.clone();
+    assert_eq!(*seen.lock().unwrap(), []);
+
     let allowed = provider(&server)
         .with_before_send(Arc::new(|| true))
-        .with_after_reply(Arc::new(move |request, reply| {
-            log.lock()
-                .unwrap()
-                .push((request.model.clone(), reply.content.clone()));
-        }));
+        .with_after_call(told.clone());
     chat(&allowed, &request()).unwrap();
     mock.assert();
-    assert_eq!(
-        *seen.lock().unwrap(),
-        vec![("m".to_string(), "ok".to_string())]
-    );
+    let reply = ("m".to_string(), false);
+    assert_eq!(*seen.lock().unwrap(), std::slice::from_ref(&reply));
+
+    let stalled = MockProvider::new(vec![MockStep::Stall]);
+    let sent = stalled.clone();
+    let stopped = Provider::mock(&stalled)
+        .with_stop_check(Arc::new(move || !sent.bodies().is_empty()))
+        .with_after_call(told);
+    assert!(matches!(
+        chat(&stopped, &request()),
+        Err(ProviderError::Cancelled { .. })
+    ));
+    assert_eq!(*seen.lock().unwrap(), [reply, ("m".to_string(), true)]);
 }

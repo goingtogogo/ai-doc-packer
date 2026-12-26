@@ -145,8 +145,9 @@ Principles: minimal chrome, keyboard-first, instant. No branding work in MVP bey
 - **Chat panel:** one conversation per app session (nothing kept after quit); streaming
   markdown; each tool call shown as a step; Plan card with per-item status and Apply / Undo;
   answers link to files.
-- **Status bar:** quiet by default. Live: the session cost once a model call is made, with a
-  dot when a fallback answered; model in use, fallback and last request latency on hover.
+- **Status bar:** quiet by default. Live: the session cost once a model call is made (it
+  includes our estimates for stopped calls), with a dot when a fallback answered; model in
+  use, fallback and last request latency on hover.
   Mock or replay: a grey "Offline", with the mode on hover, as nothing is sent or spent.
   Progress (with Cancel) while indexing or classifying, and messages worth reading (an
   empty folder, an error).
