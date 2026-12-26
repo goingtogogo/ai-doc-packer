@@ -23,9 +23,9 @@ use crate::assets::{BACKGROUND, GRAIN};
 use crate::file_list::FileList;
 use crate::keymap::{
     AddFolder, ApplyPlan, ClosePreview, CloseSettings, FocusAgentInput, LIST_CONTEXT, NewChat,
-    OpenInQuickLook, PageDown, PageUp, RotateLeft, RotateRight, ScrollToBottom, ScrollToTop,
+    OpenInQuickLook, PageDown, PageUp, Print, RotateLeft, RotateRight, ScrollToBottom, ScrollToTop,
     SelectNext, SelectPrev, ToggleFullScreen, TogglePreview, ToggleSettings, UndoApply, ZoomIn,
-    ZoomOut, ZoomReset,
+    ZoomOut, ZoomReset, is_key_repeat,
 };
 use crate::library::Library;
 use crate::meter::{cost_text, details_text};
@@ -95,6 +95,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ZoomReset, _, cx| this.zoom_preview(Zoom::Reset, cx)))
             .on_action(cx.listener(|this, _: &RotateLeft, _, cx| this.rotate_preview(false, cx)))
             .on_action(cx.listener(|this, _: &RotateRight, _, cx| this.rotate_preview(true, cx)))
+            .on_action(cx.listener(|this, _: &Print, window, cx| this.print_preview(window, cx)))
             .on_action(
                 cx.listener(|this, _: &PageUp, _, cx| this.scroll_preview(Scroll::PageUp, cx)),
             )
@@ -197,6 +198,14 @@ impl Workspace {
     fn rotate_preview(&mut self, right: bool, cx: &mut Context<Self>) {
         self.preview
             .update(cx, |preview, cx| preview.rotate(right, cx));
+    }
+
+    /// Holding ⌘P down counts once, or each repeat would start the reading again.
+    fn print_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !is_key_repeat() {
+            self.preview
+                .update(cx, |preview, cx| preview.print(window, cx));
+        }
     }
 
     fn scroll_preview(&mut self, scroll: Scroll, cx: &mut Context<Self>) {

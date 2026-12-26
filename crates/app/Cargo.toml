@@ -27,8 +27,10 @@ dirs = "7.0.0"
 # GPUI's own clipboard drops file entries and reveals one path at a time. Also sets the
 # Dock icon and moves the window as it widens, which GPUI has no call for.
 objc2 = "0.6.5"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSApplication", "NSEvent", "NSImage", "NSPasteboard", "NSResponder", "NSScreen", "NSWindow", "NSWorkspace", "objc2-core-foundation"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSArray", "NSData", "NSGeometry", "NSString", "NSURL"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSApplication", "NSEvent", "NSImage", "NSPasteboard", "NSPrintInfo", "NSPrintOperation", "NSPrintPanel", "NSResponder", "NSScreen", "NSWindow", "NSWorkspace", "objc2-core-foundation"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSData", "NSDictionary", "NSGeometry", "NSString", "NSURL", "NSValue"] }
+# Prints the previewed file: PDFKit hands it to macOS's own print panel.
+objc2-pdf-kit = { version = "0.3.2", default-features = false, features = ["PDFDocument", "PDFPage", "objc2-app-kit"] }
 # Wraps the preview's pixels for GPUI, which takes this crate's frames. The version GPUI uses.
 image = { version = "0.25", default-features = false }
 serde.workspace = true

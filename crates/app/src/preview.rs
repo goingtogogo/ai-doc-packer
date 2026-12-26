@@ -21,6 +21,10 @@ mod cache;
 mod drawer;
 mod page_area;
 mod pages;
+pub mod print;
+// Not even built for tests, so none can open the panel or reach a printer.
+#[cfg(not(test))]
+mod print_panel;
 mod state;
 #[cfg(test)]
 pub mod test_pdf;
@@ -104,6 +108,8 @@ pub struct Preview {
     // GPUI cancels a task when it is dropped, so running tasks are kept here.
     _rest: Task<()>,
     _results: Task<()>,
+    /// Reads the file to print; dropped when the user moves on, so its panel never opens.
+    _print: Task<()>,
 }
 
 impl EventEmitter<PreviewEvent> for Preview {}
@@ -130,6 +136,7 @@ impl Preview {
             rested: false,
             _rest: Task::ready(()),
             _results: Self::take_results(results, cx),
+            _print: Task::ready(()),
         }
     }
 
@@ -198,6 +205,7 @@ impl Preview {
         self.open = false;
         self.expanded = false;
         self._rest = Task::ready(());
+        self._print = Task::ready(());
         self.state.clear();
         self.start_at_the_top();
         cx.notify();
@@ -225,6 +233,7 @@ impl Preview {
         let width_px = path.map_or(0, |path| self.first_width_px(path));
         let change = self.state.show(details, beside, width_px);
         if change.file {
+            self._print = Task::ready(());
             self.start_at_the_top();
             self.lay_out(Hold::Top);
             self.wait_for_rest(cx);

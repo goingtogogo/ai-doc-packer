@@ -1,5 +1,14 @@
 //! A small PDF for the tests that need several pages; the fixtures have one or two.
 
+use std::path::Path;
+
+use objc2::AnyThread as _;
+use objc2::runtime::AnyObject;
+use objc2_foundation::{NSData, NSDictionary, NSNumber, NSString};
+use objc2_pdf_kit::{
+    PDFDocument, PDFDocumentAccessPermissionsOption, PDFDocumentOwnerPasswordOption,
+};
+
 pub const A4: (u32, u32) = (595, 842);
 
 /// A PDF of empty pages, all of one size in points.
@@ -22,4 +31,23 @@ pub fn blank_pdf(pages: usize, (width, height): (u32, u32)) -> String {
     }
     let (start, size) = (pdf.len(), objects.len() + 1);
     pdf + &table + &format!("trailer << /Size {size} /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n")
+}
+
+/// Writes a PDF anyone can open, but whose author turned printing off.
+pub fn pdf_that_must_not_be_printed(path: &Path) {
+    let pdf = NSData::with_bytes(blank_pdf(2, A4).as_bytes());
+    let password = NSString::from_str("owner");
+    let nothing_allowed = NSNumber::new_u32(0);
+    let values: [&AnyObject; 2] = [&password, &nothing_allowed];
+    // SAFETY: reads constants, and each option has the type PDFKit documents for it.
+    unsafe {
+        let options = [
+            PDFDocumentOwnerPasswordOption,
+            PDFDocumentAccessPermissionsOption,
+        ];
+        let options = NSDictionary::from_slices(&options, &values);
+        let document = PDFDocument::initWithData(PDFDocument::alloc(), &pdf).unwrap();
+        let path = NSString::from_str(path.to_str().unwrap());
+        assert!(document.writeToFile_withOptions(&path, Some(&options)));
+    }
 }

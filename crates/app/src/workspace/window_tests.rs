@@ -18,6 +18,8 @@ use crate::preview::OnScreen;
 use crate::preview::test_pdf::{A4, blank_pdf};
 use crate::settings::{Settings, db_path, settings_path};
 
+mod print_tests;
+
 /// Wide enough for all three columns, and too narrow for them.
 const WIDE: f32 = 1340.0;
 const SMALL: f32 = 900.0;

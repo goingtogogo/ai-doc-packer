@@ -1,7 +1,7 @@
 # Preview column: images and PDFs inside the app
 
 Issue #111. Status: **draft, with the owner's answers worked in** (section 12).
-Tickets 1 to 4 (section 11) are built. Numbers marked "spike" were measured; budgets are targets.
+Tickets 1 to 4 and 6 (section 11) are built. Numbers marked "spike" were measured; budgets are targets.
 
 ## 1. What we build
 
@@ -195,7 +195,8 @@ Text, search, links, forms and thumbnails are for PDFs. Printing and rotating al
   `Enter` / `⇧Enter` go to the next or previous one. It works page by page in the background,
   and drawing goes first, so a long PDF stays smooth while matches come in.
 - **Print.** `⌘P` opens the normal Mac print window for the whole file, with any form values
-  typed so far.
+  typed so far. Pages larger than the paper are made smaller to fit. Turning the view doesn't turn the
+  print. If the PDF doesn't allow printing, or the file can't be read, a message says so.
 - **Links.** The pointer turns into a hand and shows the address. A link inside the PDF jumps to
   its page. A web or email link asks first, with the full address, then opens in the user's
   browser or mail app. Any other kind (a file, an app) does nothing.
