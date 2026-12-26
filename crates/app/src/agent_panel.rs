@@ -203,6 +203,11 @@ impl AgentPanel {
         cx.notify();
     }
 
+    #[cfg(test)]
+    pub fn consent(&self) -> &Consent {
+        &self.consent
+    }
+
     /// A model call waits for the user's answer to the first-run notice.
     pub fn notice_waiting(&self) -> bool {
         self.consent.is_waiting()

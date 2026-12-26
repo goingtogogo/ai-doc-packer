@@ -12,9 +12,8 @@ use gpui_kit::{
     UniformListScrollHandle, Window,
 };
 
-use crate::keymap::ApplyPlan;
+use crate::keymap::{ApplyPlan, OpenInQuickLook};
 use crate::library::{Library, LibraryEvent};
-use crate::quick_look::QuickLook;
 use crate::rows::{Row, filter_rows, select_next, select_prev};
 use crate::selection::Selection;
 use crate::tree::{
@@ -47,7 +46,8 @@ pub struct FileList {
     scroll: UniformListScrollHandle,
     focus: FocusHandle,
     filter: Entity<InputState>,
-    quick_look: QuickLook,
+    /// The columns there is room for beside the names.
+    fitting: view::Fitting,
     /// What ⌘C or ⌘X picked, for ⌘V.
     clipboard: Option<edit::Clipboard>,
     /// The file whose name is being edited, if any.
@@ -83,11 +83,6 @@ impl FileList {
             }),
             // The empty-list message depends on whether an index run is going.
             cx.observe(&library, |_, _, cx| cx.notify()),
-            // GPUI quits without dropping views, so `Drop` alone would leave a preview up.
-            cx.on_app_quit(|list, _| {
-                list.quick_look.close();
-                async {}
-            }),
         ];
         Self {
             library,
@@ -101,7 +96,7 @@ impl FileList {
             scroll: UniformListScrollHandle::new(),
             focus,
             filter,
-            quick_look: QuickLook::default(),
+            fitting: view::Fitting::in_list(f32::MAX),
             clipboard: None,
             renaming: None,
             search_typed: false,
@@ -122,6 +117,17 @@ impl FileList {
     /// How many lines are selected, for the footer.
     pub fn selected_count(&self) -> usize {
         self.selection.count()
+    }
+
+    /// The list's keyboard focus. The preview uses it while the list is hidden, so the keys
+    /// go on working.
+    pub fn focus_handle(&self) -> FocusHandle {
+        self.focus.clone()
+    }
+
+    /// The width the list is about to be drawn at.
+    pub fn set_width(&mut self, width: f32) {
+        self.fitting = view::Fitting::in_list(width);
     }
 
     /// Gives the list the keyboard, so ↑/↓ work.
@@ -218,6 +224,14 @@ impl FileList {
         self.select(prev, cx);
     }
 
+    /// ↑/↓ while the list is hidden: the next or previous file, past any folder.
+    pub fn select_file_beside(&mut self, down: bool, cx: &mut Context<Self>) {
+        let file = file_beside(&self.lines, self.selection.head(), down);
+        if file.is_some() {
+            self.select(file, cx);
+        }
+    }
+
     /// Shift-↑/↓.
     fn grow_selection(&mut self, down: bool, cx: &mut Context<Self>) {
         self.selection.grow(down, self.lines.len());
@@ -270,14 +284,10 @@ impl FileList {
     }
 
     /// ⌘Y and the menu: shows the file the keyboard is on in Quick Look.
-    fn quick_look_selected(&mut self) {
+    fn quick_look_selected(&self, window: &Window) {
         if let Some(row) = selected_row(&self.lines, &self.rows, self.selection.head()) {
-            self.quick_look.open(&row.path);
+            window.preview_file(&row.path, &OpenInQuickLook);
         }
-    }
-
-    pub fn open_quick_look(&mut self, path: &Path) {
-        self.quick_look.open(path);
     }
 
     /// Double-click: just this line is selected, and the preview column shows it.
@@ -286,15 +296,6 @@ impl FileList {
         self.selection.select_one(Some(ix));
         self.show_head(cx);
         cx.emit(FileListEvent::OpenPreview);
-    }
-
-    /// Esc: shuts Quick Look, or passes the key on to close the preview column or Settings.
-    fn close_quick_look(&mut self, cx: &mut Context<Self>) {
-        if self.quick_look.is_open() {
-            self.quick_look.close();
-        } else {
-            cx.propagate();
-        }
     }
 
     /// What the preview column should show.
@@ -379,13 +380,25 @@ fn selected_row<'a>(lines: &[Line], rows: &'a [Row], selected: Option<usize>) ->
 
 /// The nearest file below the selected line, then the nearest above; folders are skipped.
 fn files_beside(lines: &[Line], rows: &[Row], selected: Option<usize>) -> Vec<PathBuf> {
-    let Some(ix) = selected else {
+    if selected.is_none() {
         return Vec::new();
-    };
-    let file = |ix: usize| selected_row(lines, rows, Some(ix)).map(|row| row.path.clone());
-    let below = (ix + 1..lines.len()).find_map(file);
-    let above = (0..ix).rev().find_map(file);
-    below.into_iter().chain(above).collect()
+    }
+    [true, false]
+        .into_iter()
+        .filter_map(|down| selected_row(lines, rows, file_beside(lines, selected, down)))
+        .map(|row| row.path.clone())
+        .collect()
+}
+
+/// The line of the nearest file below (`down`) or above the selected line; with nothing
+/// selected, the first file.
+fn file_beside(lines: &[Line], selected: Option<usize>, down: bool) -> Option<usize> {
+    let is_file = |ix: &usize| matches!(lines[*ix].kind, LineKind::File(_));
+    match selected {
+        Some(ix) if down => (ix + 1..lines.len()).find(is_file),
+        Some(ix) => (0..ix.min(lines.len())).rev().find(is_file),
+        None => (0..lines.len()).find(is_file),
+    }
 }
 
 /// One flag per row, true where it passes the filter; none when the filter is empty.
@@ -438,6 +451,19 @@ mod tests {
         assert_eq!(beside(Some(4)), [lease]);
         assert_eq!(beside(Some(0)), [passport]);
         assert!(beside(None).is_empty());
+    }
+
+    #[test]
+    fn with_the_list_hidden_the_arrows_go_from_file_to_file() {
+        let rows = [row("visa/passport.pdf"), row("lease.pdf")];
+        let tree = Tree::build(&["/docs".into()], &rows, None);
+        let lines = open_lines(&tree); // docs/, visa/, passport, lease
+        assert_eq!(file_beside(&lines, Some(2), true), Some(3));
+        assert_eq!(file_beside(&lines, Some(3), false), Some(2));
+        // The first and the last file: nowhere to go.
+        assert_eq!(file_beside(&lines, Some(2), false), None);
+        assert_eq!(file_beside(&lines, Some(3), true), None);
+        assert_eq!(file_beside(&lines, None, true), Some(2));
     }
 
     #[test]

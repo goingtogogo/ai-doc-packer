@@ -1,7 +1,7 @@
 # Preview column: images and PDFs inside the app
 
 Issue #111. Status: **draft, with the owner's answers worked in** (section 12).
-Tickets 1 and 2 (section 11) are built. Numbers marked "spike" were measured; budgets are targets.
+Tickets 1, 2 and 4 (section 11) are built. Numbers marked "spike" were measured; budgets are targets.
 
 ## 1. What we build
 
@@ -145,17 +145,21 @@ Speed is measured by hand, outside the code. The app has no timing code for the 
 - **The list gives up columns as it narrows,** so names stay readable: size goes below 588 px,
   date below 484 px, type below 348 px. All columns
   fit in a window from about 1335 px wide.
-- **The window grows with it.** The app starts at 1040 px. Opening the preview widens a
-  narrower window to 1340 px, so the list keeps all its columns. It never grows past the
-  screen's edge, and doesn't change in full screen. Closing the preview puts the old width
+- **The window grows with it.** The app starts at 1040 px. Opening the preview widens a narrower
+  window to 1340 px, so the list keeps all its columns. With too little room on the right it
+  moves left; it never grows past the screen's edge, and doesn't change in full screen (a
+  preview closed there gives the width back afterwards). Closing the preview puts the old width
   back, unless the user resized the window in between.
 - **Small window:** three columns need 926 px. Below that, the preview takes the list's place,
   and `Esc` or × brings the list back.
-- **Expanded (⤢):** the document fills the window; the list and the chat are both hidden. The
-  file name, strip, buttons and page count stay. Click ⤢ again or press `Esc` to go back. The
-  owner wants to try this one, so its ticket ends with a check on screen.
-- `⌘K` and Settings need the chat's place, so they leave expanded mode first. With the column at
-  its normal size, Settings opens in the chat's place, as now, and the preview stays.
+- **Expanded (⤢):** the document fills the window; the list and the chat are both hidden, and so
+  are the footer, folder path, search and pack buttons. The file name, strip, buttons and page
+  count stay. Click ⤢ again or press `Esc` to go back. The owner wants to try this one, so its
+  ticket ends with a check on screen.
+- `⌘K` and Settings need the chat's place, so they leave expanded mode first. So do `⌘N`, `⌘Z`,
+  `⌘↩` and `⌘O`, as their results show in the chat or the footer, and the first-run notice. With
+  the column at its normal size, Settings opens in the chat's place, as now, and the preview
+  stays.
 - The top bar's left part (folder path and search) spans the list and the preview together, as
   the list alone would be too narrow for it. The footer does the same.
 - The column starts closed. Its width, and whether it is open, last until you quit.
@@ -228,14 +232,15 @@ Turned pages and form values count as a new version in the cache, so an old pict
 - Typing in the list's search box clears the list's selection today. The preview keeps showing the
   last file until you pick another one.
 - When the list isn't drawn (expanded, or a small window), its keys stop working. The preview
-  takes focus and passes `↑/↓` and `Space` on. Copying or renaming files waits until you go back.
+  takes focus and passes `↑/↓` and `Space` on; `↑/↓` then skip folders. Copying or renaming
+  files waits until you go back.
 
 ## 9. Quick Look
 
 Keep it as **Open in Quick Look**, in the right-click menu and on `⌘Y`, for full screen and
-for files we can't show. GPUI now has this built in (`window.preview_file`, the real macOS
-panel), so `qlmanage` and the code that checks for its window can go. Its ticket must check it
-on screen, including what it does with a locked PDF.
+for files we can't show. It is the real macOS panel, through GPUI's `window.preview_file`.
+Still to check on screen: a locked PDF, and whether its Markup or Rotate would save into the
+original file.
 
 ## 10. Privacy and safety
 

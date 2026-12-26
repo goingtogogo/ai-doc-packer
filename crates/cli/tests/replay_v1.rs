@@ -89,9 +89,10 @@ fn index_and_replay() -> Replayed {
         .arg("classify")
         .arg("--db")
         .arg(&db)
-        // The settings the cassettes were recorded with. Without this file: the defaults.
+        // A config that does not exist: the built-in defaults, which name the model the
+        // cassettes were recorded with.
         .arg("--config")
-        .arg(cassettes.join("provider.toml"))
+        .arg(tmp.path().join("provider.toml"))
         .arg("--replay")
         .arg(&cassettes)
         .arg("--json")
@@ -247,9 +248,8 @@ fn v1_packs_for_priya_take_none_of_jordans_files_and_no_file_twice() {
         assert!(statements.contains(&pair("jordan/statement-2026-11.pdf", "other_person")));
         // The re-downloaded ` (1)` copy is the duplicate, though it sorts first.
         assert!(statements.contains(&pair("jordan/bank-statement-2026-10 (1).pdf", "duplicate")));
-        // A phone photo of the November statement. The vision model reads its name as
-        // "Sam Sampleton", so it is rejected as someone else's, not as a copy (#116).
-        assert!(statements.contains(&pair("priya/WhatsApp Image 2026-12-01.jpg", "other_person")));
+        // A phone photo of the November statement.
+        assert!(statements.contains(&pair("priya/WhatsApp Image 2026-12-01.jpg", "duplicate")));
         assert!(
             chosen(corpus, slot(&out, "bank_statements"))
                 .contains(&"priya/bank-statement-2026-11.pdf".to_string())
@@ -314,9 +314,7 @@ fn v1_dupes_find_exactly_the_dataset_pairs() {
             let file = copy["file"].as_str().unwrap();
             let skip = !cfg!(target_os = "macos")
                 && (macos_only.contains(&original) || macos_only.contains(&file));
-            // Missed on purpose: the photo's name is misread, see `core/tests/dupes_v1.rs`.
-            let known_miss = file == "priya/WhatsApp Image 2026-12-01.jpg";
-            if !skip && !known_miss {
+            if !skip {
                 expected.insert(dupe_pair(original, file, copy["kind"].as_str().unwrap()));
             }
         }
