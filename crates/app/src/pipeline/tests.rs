@@ -278,8 +278,6 @@ fn replay_v1_classifies_corpus_pdfs_then_stops_at_the_agent() {
     }
     setup.input.folders = vec![fs::canonicalize(docs.path()).unwrap()];
     let cassettes = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../evals/cassettes/v1");
-    // The settings the cassettes were recorded with. Without this file: the defaults.
-    setup.input.classify.config = ProviderConfig::load(&cassettes.join("provider.toml")).unwrap();
     let replay = ReplayProvider::new(cassettes);
 
     let (result, events) = run(&setup.input, &Provider::replay(&replay));

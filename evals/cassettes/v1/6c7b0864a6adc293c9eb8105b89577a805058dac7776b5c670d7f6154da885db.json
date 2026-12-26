@@ -1,0 +1,174 @@
+{
+  "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+  "prompt_version": "classify-v2",
+  "input_hash": "9a363f587f0cec79f3cf04198c7ccdf36843260272da772bec8a717d01524738",
+  "events": [
+    {
+      "choices": [
+        {
+          "delta": {
+            "content": "",
+            "role": "assistant"
+          },
+          "finish_reason": null,
+          "index": 0,
+          "logprobs": null
+        }
+      ],
+      "created": 1798229149,
+      "id": "chatcmpl-9274a42afa2962b4",
+      "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+      "object": "chat.completion.chunk",
+      "prompt_text": null,
+      "prompt_token_ids": null
+    },
+    {
+      "choices": [
+        {
+          "delta": {
+            "reasoning": "We",
+            "reasoning_content": "We"
+          },
+          "finish_reason": null,
+          "index": 0,
+          "logprobs": null,
+          "token_ids": null
+        }
+      ],
+      "created": 1798229149,
+      "id": "chatcmpl-9274a42afa2962b4",
+      "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+      "object": "chat.completion.chunk"
+    },
+    {
+      "choices": [
+        {
+          "delta": {
+            "reasoning": " need answer only JSON per schema. Need classify payslip. Fields. Person Jordan Fixture. Issue_date? Pay date 28 September 2026 maybe issue date. period_start 2026-09-01 period_end 2026-09-30. expiry null. issuer Brightwater Widgets Ltd. confidence high",
+            "reasoning_content": " need answer only JSON per schema. Need classify payslip. Fields. Person Jordan Fixture. Issue_date? Pay date 28 September 2026 maybe issue date. period_start 2026-09-01 period_end 2026-09-30. expiry null. issuer Brightwater Widgets Ltd. confidence high"
+          },
+          "finish_reason": null,
+          "index": 0,
+          "logprobs": null,
+          "token_ids": null
+        }
+      ],
+      "created": 1798229149,
+      "id": "chatcmpl-9274a42afa2962b4",
+      "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+      "object": "chat.completion.chunk"
+    },
+    {
+      "choices": [
+        {
+          "delta": {
+            "reasoning": " 0.99. evidence quote",
+            "reasoning_content": " 0.99. evidence quote"
+          },
+          "finish_reason": null,
+          "index": 0,
+          "logprobs": null,
+          "token_ids": null
+        }
+      ],
+      "created": 1798229149,
+      "id": "chatcmpl-9274a42afa2962b4",
+      "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+      "object": "chat.completion.chunk"
+    },
+    {
+      "choices": [
+        {
+          "delta": {
+            "reasoning": " \"Pay period:",
+            "reasoning_content": " \"Pay period:"
+          },
+          "finish_reason": null,
+          "index": 0,
+          "logprobs": null,
+          "token_ids": null
+        }
+      ],
+      "created": 1798229149,
+      "id": "chatcmpl-9274a42afa2962b4",
+      "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+      "object": "chat.completion.chunk"
+    },
+    {
+      "choices": [
+        {
+          "delta": {
+            "reasoning": " September 2026\",",
+            "reasoning_content": " September 2026\","
+          },
+          "finish_reason": null,
+          "index": 0,
+          "logprobs": null,
+          "token_ids": null
+        }
+      ],
+      "created": 1798229149,
+      "id": "chatcmpl-9274a42afa2962b4",
+      "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+      "object": "chat.completion.chunk"
+    },
+    {
+      "choices": [
+        {
+          "delta": {
+            "content": "{\"confidence\":0.99,\"doc_type\":\"payslip\",\"evidence\":\"Title 'Pay slip', 'Pay period: September 2026' and 'Net pay'\",\"expiry_date\":null,\"issue_date\":\"2026-09-28\",\"issuer\":\"Brightwater Widgets Ltd\",\"period_end\":\"2026-09-30\",\"period_start\":\"2026-09-01\",",
+            "reasoning": " \"Pay date\", \"Net pay\". Need JSON only. Ensure no markdown.",
+            "reasoning_content": " \"Pay date\", \"Net pay\". Need JSON only. Ensure no markdown."
+          },
+          "finish_reason": null,
+          "index": 0,
+          "logprobs": null,
+          "token_ids": null
+        }
+      ],
+      "created": 1798229149,
+      "id": "chatcmpl-9274a42afa2962b4",
+      "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+      "object": "chat.completion.chunk"
+    },
+    {
+      "choices": [
+        {
+          "delta": {
+            "content": "\"person_name\":\"Jordan Fixture\"}"
+          },
+          "finish_reason": "stop",
+          "index": 0,
+          "logprobs": null,
+          "stop_reason": null,
+          "token_ids": null,
+          "weight_versions": null
+        }
+      ],
+      "created": 1798229149,
+      "id": "chatcmpl-9274a42afa2962b4",
+      "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+      "object": "chat.completion.chunk"
+    },
+    {
+      "choices": [],
+      "created": 1798229149,
+      "id": "chatcmpl-9274a42afa2962b4",
+      "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+      "object": "chat.completion.chunk",
+      "system_fingerprint": "vllm-0.1.dev1+g1fa793d07-tp2-e6e40bbc",
+      "usage": {
+        "completion_tokens": 189,
+        "completion_tokens_details": {
+          "reasoning_tokens": 99
+        },
+        "prompt_tokens": 1095,
+        "prompt_tokens_details": {
+          "cached_tokens": 768,
+          "created_cache_tokens": 256
+        },
+        "total_tokens": 1284
+      }
+    }
+  ]
+}
