@@ -35,6 +35,7 @@ gpui_kit::actions!(
         ZoomReset,
         RotateLeft,
         RotateRight,
+        Print,
         PageUp,
         PageDown,
         ScrollToTop,
@@ -128,7 +129,7 @@ fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("home", ScrollToTop, Some(LIST_CONTEXT)),
         KeyBinding::new("end", ScrollToBottom, Some(LIST_CONTEXT)),
         // No context: these work whatever has focus (spec §6). With the preview shut the
-        // first seven do nothing. ⌘= is ⌘+ without Shift.
+        // first eight do nothing. ⌘= is ⌘+ without Shift.
         KeyBinding::new("cmd-=", ZoomIn, None),
         KeyBinding::new("cmd-+", ZoomIn, None),
         KeyBinding::new("cmd--", ZoomOut, None),
@@ -136,6 +137,7 @@ fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-l", RotateLeft, None),
         KeyBinding::new("cmd-r", RotateRight, None),
         KeyBinding::new("cmd-f", FindInFile, None),
+        KeyBinding::new("cmd-p", Print, None),
         KeyBinding::new("cmd-k", FocusAgentInput, None),
         KeyBinding::new("cmd-o", AddFolder, None),
         KeyBinding::new("cmd-n", NewChat, None),

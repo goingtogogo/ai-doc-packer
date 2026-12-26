@@ -18,6 +18,7 @@ use crate::preview::OnScreen;
 use crate::preview::test_pdf::{A4, blank_pdf};
 use crate::settings::{Settings, db_path, settings_path};
 
+mod print_tests;
 mod text;
 
 /// Wide enough for all three columns, and too narrow for them.
