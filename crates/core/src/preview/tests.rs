@@ -64,7 +64,7 @@ fn write(dir: &TempDir, name: &str, bytes: &[u8]) -> PathBuf {
 }
 
 fn draw(path: &Path, width_px: u32) -> Result<Pixels, PreviewError> {
-    PreviewFile::open(path)?.draw(0, width_px)
+    PreviewFile::open(path)?.draw(0, width_px, 0)
 }
 
 #[test]
@@ -91,10 +91,49 @@ fn a_rotated_page_is_turned_with_its_ink() {
     let size = file.page_sizes()[0];
     assert_eq!((size.width, size.height), (842.0, 595.0));
     // Clockwise, so the top left corner is now the top right one.
-    let pixels = file.draw(0, 842).unwrap();
+    let pixels = file.draw(0, 842, 0).unwrap();
     assert_eq!((pixels.width, pixels.height), (842, 595));
     assert!(pixels.is_red_at(0.95, 0.05));
     assert_eq!(pixels.at(0.05, 0.05), WHITE);
+}
+
+#[test]
+fn a_page_the_user_turns_moves_its_ink_clockwise() {
+    let dir = TempDir::new().unwrap();
+    let (mut doc, _) = pdf_with_red_corner();
+    let pdf = write(&dir, "a.pdf", &save(&mut doc));
+    let photo = dir.path().join("photo.png");
+    write_photo(&photo, "public.png", 1); // red at its left end
+
+    let file = PreviewFile::open(&pdf).unwrap();
+    // Where the top left corner goes with each quarter turn.
+    for (turns, x, y) in [(1, 0.95, 0.05), (2, 0.95, 0.95), (3, 0.05, 0.95)] {
+        let pixels = file.draw(0, 400, turns).unwrap();
+        assert_eq!(pixels.width, 400);
+        assert_eq!(pixels.width > pixels.height, turns != 2);
+        assert!(pixels.is_red_at(x, y), "{turns} turns");
+        assert_eq!(pixels.at(1.0 - x, 1.0 - y), WHITE, "{turns} turns");
+    }
+    assert_eq!(file.draw(0, 400, 4), file.draw(0, 400, 0));
+
+    let file = PreviewFile::open(&photo).unwrap();
+    let pixels = file.draw(0, 100, 1).unwrap();
+    assert_eq!((pixels.width, pixels.height), (20, 40));
+    assert!(pixels.is_red_at(0.5, 0.1));
+    assert!(!pixels.is_red_at(0.5, 0.9));
+}
+
+#[test]
+fn a_page_with_no_usable_size_keeps_its_place() {
+    let dir = TempDir::new().unwrap();
+    let mut doc = build_pdf(&[None, None, None]);
+    let second = doc.get_pages()[&2];
+    page_dict(&mut doc, second).set("MediaBox", rect([0, 0, 0, 0]));
+    let file = PreviewFile::open(&write(&dir, "a.pdf", &save(&mut doc))).unwrap();
+
+    let sizes = file.page_sizes();
+    assert_eq!(sizes.len(), 3);
+    assert!(sizes.iter().all(|size| size.is_usable()));
 }
 
 #[test]
@@ -143,8 +182,8 @@ fn every_page_size_is_known_and_a_page_past_the_end_is_an_error() {
     assert_eq!(sizes.len(), 2);
     assert!(sizes[0].height > sizes[0].width);
     assert!(sizes[1].width > sizes[1].height);
-    assert!(file.draw(1, 300).unwrap().has_ink());
-    assert_eq!(file.draw(2, 300), Err(PreviewError::CantShow));
+    assert!(file.draw(1, 300, 0).unwrap().has_ink());
+    assert_eq!(file.draw(2, 300, 0), Err(PreviewError::CantShow));
 }
 
 #[test]
@@ -213,7 +252,7 @@ fn a_phone_photo_is_turned_the_right_way_up() {
     let file = PreviewFile::open(&path).unwrap();
     let size = file.page_sizes()[0];
     assert_eq!((size.width, size.height), (20.0, 40.0));
-    let pixels = file.draw(0, 20).unwrap();
+    let pixels = file.draw(0, 20, 0).unwrap();
     assert_eq!((pixels.width, pixels.height), (20, 40));
     assert!(pixels.is_red_at(0.5, 0.1));
     assert!(!pixels.is_red_at(0.5, 0.9));
@@ -285,6 +324,14 @@ fn a_photo_cut_short_is_an_error_not_a_blank_page() {
 fn a_file_still_in_icloud_is_known_by_its_flag() {
     assert!(has_icloud_flag(0x4000_0000 | 0x20));
     assert!(!has_icloud_flag(0x20));
+}
+
+#[test]
+fn only_a_file_with_contents_on_this_mac_is_opened() {
+    assert!(may_open(true, 10, false));
+    assert!(!may_open(true, 10, true)); // still in iCloud
+    assert!(!may_open(true, 0, false));
+    assert!(!may_open(false, 10, false));
 }
 
 #[test]

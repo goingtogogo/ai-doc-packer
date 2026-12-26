@@ -11,9 +11,30 @@ pub const LIST_CONTEXT: &str = "FileList";
 /// arrows go to the text box, not to the list.
 pub const RENAMING_CONTEXT: &str = "FileListRenaming";
 
+/// Key context of the preview, after a click on it. The list's own moving keys work
+/// here too, so the user can go on to the next file.
+pub const PREVIEW_CONTEXT: &str = "Preview";
+
+/// gpui-kit's own key context around the whole window, so it is there whatever has focus.
+const WINDOW_CONTEXT: &str = "Root";
+
 /// Around the preview's buttons, so Space presses the one with the keyboard.
 pub const PREVIEW_BUTTONS_CONTEXT: &str = "PreviewButtons";
 
+gpui_kit::actions!(
+    preview,
+    [
+        ZoomIn,
+        ZoomOut,
+        ZoomReset,
+        RotateLeft,
+        RotateRight,
+        PageUp,
+        PageDown,
+        ScrollToTop,
+        ScrollToBottom
+    ]
+);
 gpui_kit::actions!(
     file_list,
     [
@@ -84,7 +105,27 @@ fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("alt-cmd-c", CopyPath, Some(LIST_CONTEXT)),
         // The text box passes Esc on when it has nothing to clear.
         KeyBinding::new("escape", CancelRename, Some(RENAMING_CONTEXT)),
-        // No context: these work whatever has focus (spec §6).
+        KeyBinding::new("down", SelectNext, Some(PREVIEW_CONTEXT)),
+        KeyBinding::new("up", SelectPrev, Some(PREVIEW_CONTEXT)),
+        KeyBinding::new("space", TogglePreview, Some(PREVIEW_CONTEXT)),
+        KeyBinding::new("cmd-y", OpenInQuickLook, Some(PREVIEW_CONTEXT)),
+        KeyBinding::new("escape", ClosePreview, Some(PREVIEW_CONTEXT)),
+        KeyBinding::new("pageup", PageUp, Some(PREVIEW_CONTEXT)),
+        KeyBinding::new("pagedown", PageDown, Some(PREVIEW_CONTEXT)),
+        KeyBinding::new("home", ScrollToTop, Some(PREVIEW_CONTEXT)),
+        KeyBinding::new("end", ScrollToBottom, Some(PREVIEW_CONTEXT)),
+        KeyBinding::new("pageup", PageUp, Some(LIST_CONTEXT)),
+        KeyBinding::new("pagedown", PageDown, Some(LIST_CONTEXT)),
+        KeyBinding::new("home", ScrollToTop, Some(LIST_CONTEXT)),
+        KeyBinding::new("end", ScrollToBottom, Some(LIST_CONTEXT)),
+        // No context: these work whatever has focus (spec §6). With the preview shut the
+        // first six do nothing. ⌘= is ⌘+ without Shift.
+        KeyBinding::new("cmd-=", ZoomIn, None),
+        KeyBinding::new("cmd-+", ZoomIn, None),
+        KeyBinding::new("cmd--", ZoomOut, None),
+        KeyBinding::new("cmd-0", ZoomReset, None),
+        KeyBinding::new("cmd-l", RotateLeft, None),
+        KeyBinding::new("cmd-r", RotateRight, None),
         KeyBinding::new("cmd-k", FocusAgentInput, None),
         KeyBinding::new("cmd-o", AddFolder, None),
         KeyBinding::new("cmd-n", NewChat, None),
@@ -93,9 +134,8 @@ fn bindings() -> Vec<KeyBinding> {
         // own undo and turns ⌘↩ into an event the view turns back into `ApplyPlan`.
         KeyBinding::new("cmd-enter", ApplyPlan, None),
         KeyBinding::new("cmd-z", UndoApply, None),
-        // "Root" is gpui-kit's context around the whole window. With no context, GPUI would
-        // run this before the preview's and the rename's Esc.
-        KeyBinding::new("escape", CloseSettings, Some("Root")),
+        // With no context, GPUI would run this before the preview's and the rename's Esc.
+        KeyBinding::new("escape", CloseSettings, Some(WINDOW_CONTEXT)),
         // The standard Mac keys; they also show next to their menu items.
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("ctrl-cmd-f", ToggleFullScreen, None),
@@ -131,8 +171,47 @@ pub fn menus() -> Vec<Menu> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
     use gpui_kit::{KeyContext, Keymap, Keystroke};
+
+    /// What `key` does first with the keyboard in `context`, and what it is passed on to.
+    fn actions(key: &'static str, context: &str) -> Vec<&'static str> {
+        let contexts = [WINDOW_CONTEXT, context].map(|name| KeyContext::parse(name).unwrap());
+        let key = Keystroke::parse(key).unwrap();
+        let (found, _) = Keymap::new(bindings()).bindings_for_input(&[key], &contexts);
+        found
+            .iter()
+            .map(|binding| binding.action().name())
+            .collect()
+    }
+
+    #[test]
+    fn esc_closes_the_preview_or_the_rename_before_settings() {
+        for context in [LIST_CONTEXT, PREVIEW_CONTEXT] {
+            assert_eq!(
+                actions("escape", context),
+                ["file_list::ClosePreview", "app::CloseSettings"]
+            );
+        }
+        assert_eq!(
+            actions("escape", RENAMING_CONTEXT),
+            ["file_list::CancelRename", "app::CloseSettings"]
+        );
+        assert_eq!(actions("escape", "Input"), ["app::CloseSettings"]);
+    }
+
+    #[test]
+    fn the_list_and_the_preview_share_the_moving_and_scrolling_keys() {
+        for key in [
+            "up", "down", "space", "cmd-y", "pageup", "pagedown", "home", "end",
+        ] {
+            assert_eq!(actions(key, LIST_CONTEXT).len(), 1, "{key}");
+            assert_eq!(actions(key, PREVIEW_CONTEXT), actions(key, LIST_CONTEXT));
+            assert!(
+                actions(key, "Input").is_empty(),
+                "{key} must type in a text box"
+            );
+        }
+    }
 
     fn item_names(menu: &Menu) -> Vec<String> {
         menu.items
@@ -142,29 +221,6 @@ mod tests {
                 _ => None,
             })
             .collect()
-    }
-
-    /// The names of the actions Esc runs, in order, until one takes the key.
-    fn on_escape(contexts: &[&str]) -> Vec<&'static str> {
-        let contexts: Vec<KeyContext> = contexts
-            .iter()
-            .map(|name| KeyContext::parse(name).unwrap())
-            .collect();
-        let escape = Keystroke::parse("escape").unwrap();
-        let (keys, _) = Keymap::new(bindings()).bindings_for_input(&[escape], &contexts);
-        keys.iter().map(|key| key.action().name()).collect()
-    }
-
-    #[test]
-    fn esc_cancels_a_rename_or_closes_the_preview_before_it_shuts_settings() {
-        assert_eq!(
-            on_escape(&["Root", LIST_CONTEXT]),
-            ["file_list::ClosePreview", "app::CloseSettings"]
-        );
-        assert_eq!(
-            on_escape(&["Root", RENAMING_CONTEXT, "Input"]),
-            ["file_list::CancelRename", "app::CloseSettings"]
-        );
     }
 
     #[test]

@@ -1,0 +1,25 @@
+//! A small PDF for the tests that need several pages; the fixtures have one or two.
+
+pub const A4: (u32, u32) = (595, 842);
+
+/// A PDF of empty pages, all of one size in points.
+pub fn blank_pdf(pages: usize, (width, height): (u32, u32)) -> String {
+    let kids: String = (0..pages)
+        .map(|page| format!("{} 0 R ", page + 3))
+        .collect();
+    let mut objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        format!("<< /Type /Pages /Count {pages} /Kids [{kids}] >>"),
+    ];
+    let page = format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {width} {height}] >>");
+    objects.extend(vec![page; pages]);
+
+    let mut pdf = "%PDF-1.4\n".to_string();
+    let mut table = format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1);
+    for (ix, object) in objects.iter().enumerate() {
+        table += &format!("{:010} 00000 n \n", pdf.len());
+        pdf += &format!("{} 0 obj\n{object}\nendobj\n", ix + 1);
+    }
+    let (start, size) = (pdf.len(), objects.len() + 1);
+    pdf + &table + &format!("trailer << /Size {size} /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n")
+}

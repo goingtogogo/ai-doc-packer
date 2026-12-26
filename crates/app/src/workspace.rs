@@ -107,6 +107,13 @@ impl Workspace {
                 cx.notify()
             }),
             cx.observe_window_bounds(window, |workspace, _, cx| workspace.window_changed(cx)),
+            // What had the keyboard is gone, such as the bar's button when a photo comes next.
+            // With nothing focused no key would work.
+            cx.on_focus_lost(window, |workspace, window, cx| {
+                workspace
+                    .file_list
+                    .update(cx, |list, cx| list.focus(window, cx))
+            }),
             cx.observe_window_activation(window, |workspace, window, cx| {
                 if window.is_window_active() {
                     workspace.watch_folders(cx);
@@ -219,8 +226,10 @@ impl Workspace {
                 .add_new_files(new_files.clone(), Instant::now()),
             LibraryEvent::RowsChanged { .. } => {
                 let rows = library.read(cx).rows();
-                self.preview
-                    .update(cx, |preview, _| preview.keep_only(&rows));
+                self.preview.update(cx, |preview, cx| {
+                    preview.keep_only(&rows);
+                    preview.look_again(cx);
+                });
             }
         }
     }
@@ -336,7 +345,7 @@ impl Workspace {
         }
     }
 
-    /// ↑/↓ while the list is hidden: the preview follows the list's selection.
+    /// ↑/↓ outside the list: the preview follows the list's selection.
     fn select_file(&mut self, down: bool, cx: &mut Context<Self>) {
         self.file_list
             .update(cx, |list, cx| list.select_file_beside(down, cx));
@@ -364,8 +373,12 @@ impl Workspace {
         }
     }
 
-    /// The keyboard stays where it is: the user may be typing in the chat.
-    fn close_preview(&mut self, cx: &mut Context<Self>) {
+    /// The keyboard stays where it is, as the user may be typing in the chat; only the
+    /// preview's own goes back to the list.
+    fn close_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.preview.read(cx).has_keyboard(window, cx) {
+            self.file_list.update(cx, |list, cx| list.focus(window, cx));
+        }
         self.preview.update(cx, |preview, cx| preview.close(cx));
         self.fit_window_to_preview(cx);
         cx.notify();
@@ -377,22 +390,20 @@ impl Workspace {
             return;
         }
         if self.preview.read(cx).is_open() {
-            self.close_preview(cx);
+            self.close_preview(window, cx);
         } else {
             self.open_preview(window, cx);
         }
     }
 
-    /// Esc in the list: back from the whole window, then closes the column. With the column
-    /// closed the key goes on, so it still shuts Settings.
+    /// Esc in the list or the preview: back from the whole window, then closes the column.
+    /// With the column closed the key goes on, so it still shuts Settings.
     fn escape_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.leave_expanded(window, cx) {
             return;
         }
         if self.preview.read(cx).is_open() {
-            self.close_preview(cx);
-            // One of the preview's buttons may have had the keyboard.
-            self.file_list.update(cx, |list, cx| list.focus(window, cx));
+            self.close_preview(window, cx);
         } else {
             cx.propagate();
         }
@@ -407,16 +418,7 @@ impl Workspace {
     ) {
         match event {
             PreviewEvent::ToggleExpanded => self.toggle_expanded(window, cx),
-            PreviewEvent::Close { by_keyboard } => {
-                // While the list is hidden its focus is around the preview, buttons included.
-                let list = self.file_list.read(cx).focus_handle();
-                let had_keyboard = *by_keyboard || list.contains_focused(window, cx);
-                self.close_preview(cx);
-                // The × or another button had the keyboard, and it is gone now.
-                if had_keyboard {
-                    self.file_list.update(cx, |list, cx| list.focus(window, cx));
-                }
-            }
+            PreviewEvent::Close => self.close_preview(window, cx),
             PreviewEvent::OpenInQuickLook(path) => window.preview_file(path, &OpenInQuickLook),
         }
     }

@@ -1,7 +1,7 @@
 # Preview column: images and PDFs inside the app
 
 Issue #111. Status: **draft, with the owner's answers worked in** (section 12).
-Tickets 1, 2 and 4 (section 11) are built. Numbers marked "spike" were measured; budgets are targets.
+Tickets 1 to 4 (section 11) are built. Numbers marked "spike" were measured; budgets are targets.
 
 ## 1. What we build
 
@@ -59,7 +59,7 @@ there is nothing to draw, the column shows one of three messages:
 |---|---|
 | Nothing or a folder selected | "Select a file to preview it" |
 | Locked PDF | "This PDF needs a password" and **Open in Quick Look** |
-| Broken, empty, moved, deleted, or not downloaded from iCloud | "Can't show this file" and **Open in Quick Look** |
+| Broken, empty, moved, deleted, or not downloaded from iCloud; also in the place of one bad page | "Can't show this file" and **Open in Quick Look** |
 
 We never read an iCloud file that isn't on this Mac, as reading it could start a download. We
 check this before opening any file, neighbours too.
@@ -118,8 +118,8 @@ Optimised Swift outside the repo, synthetic files only. Open + draw at 720 px wi
    page shows until the new one is ready; "Loading…" appears after 150 ms.
 4. **Neighbours are ready.** Once you rest on a file for 150 ms, the first pages of the next
    and previous files are drawn too, if each is under 20 MB.
-5. **Cache in memory only.** The key is path, size, change time, page and pixel width, so an
-   edited file is drawn again. Oldest goes first at 128 MB. A page at 720 px takes about
+5. **Cache in memory only.** The key is path, size, change time, page, pixel width and
+   rotation, so an edited file is drawn again. Oldest goes first at 128 MB. A page at 720 px takes about
    3 MB, so about 40 pages fit. GPUI's copy on the graphics card comes on top.
 
 ### Long PDFs
@@ -175,7 +175,9 @@ classification or the user's own pick, or "Not classified yet". An unsure type g
 - 100% means the page fits the column's width, up to 900 px when expanded. Range 50% to
   400%, in steps of 25%.
 - Buttons `−` and `+`, and a click on the percentage resets. Trackpad pinch works too.
-- The old bitmap is stretched at once, then swapped for a sharp one when it is ready.
+- The buttons and keys go to the next step of 25%; a pinch moves freely between them.
+- The old bitmap is stretched at once, then swapped for a sharp one when it is ready. During a
+  pinch it is only stretched; the sharp one is drawn once the fingers rest.
 - The middle of the view stays in place. A page wider than the column scrolls sideways.
 - A new file starts at 100% on page 1.
 - "3 / 12" is the page in the middle of the view. Images show no count.
@@ -258,6 +260,8 @@ original file.
 - Form values stay in memory until a copy is saved.
 - **Known risk:** a harmful or broken PDF is read inside our app, so a bug in PDFKit could
   crash it. With `qlmanage` that happened in another process. We accept this for the speed.
+- **Known risk:** some damaged files don't look damaged. A PNG or JPG that was cut short draws
+  partly, and a PDF whose page contents can't be read draws white. macOS reports no error for them.
 
 ## 11. Where the code goes, and tickets
 

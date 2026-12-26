@@ -2,15 +2,17 @@
 //! real files and the real drawing threads.
 
 use std::collections::HashSet;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use async_channel::Receiver;
-use doc_packer_core::preview::PreviewError;
+use doc_packer_core::preview::{PageSize, PreviewError};
 use gpui_kit::{RenderImage, SharedString};
 
-use super::cache::{Cache, PictureKey};
-use super::drawer::{Done, Drawer};
+use super::cache::{Cache, FileVersion, PictureKey};
+use super::drawer::{Done, Drawer, Job};
 use crate::file_kind::FileKind;
 use crate::rows::{Confidence, Row};
 
@@ -43,32 +45,73 @@ impl Details {
     }
 }
 
-pub enum Picture {
-    Drawing,
-    Ready(Arc<RenderImage>),
+pub enum Content {
+    /// The number of pages is not known yet.
+    Opening,
+    Pages(Rc<[PageSize]>),
     Failed(PreviewError),
 }
 
 pub struct Shown {
     pub details: Details,
-    pub picture: Picture,
+    pub content: Content,
     /// `None` when the file is gone from the disk.
-    key: Option<PictureKey>,
+    file: Option<Arc<FileVersion>>,
+    /// Pages that can't be drawn, in a PDF that has others.
+    failed_pages: Vec<usize>,
+}
+
+/// One page's picture.
+pub enum Picture {
+    Drawing,
+    Ready(Arc<RenderImage>),
+    Failed,
+}
+
+/// Which pages the column shows, and how large.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Look {
+    pub on_screen: Range<usize>,
+    /// The pages on screen and the ones to draw ahead beside them.
+    pub around: Range<usize>,
+    pub width_px: u32,
+    /// Quarter turns clockwise.
+    pub turns: u8,
+    /// The thumbnails on screen.
+    pub thumbs: Range<usize>,
+    pub thumb_width_px: u32,
+}
+
+impl Look {
+    /// All there is to draw before the number of pages is known.
+    fn at_the_first_page(self) -> Look {
+        Look {
+            on_screen: 0..1,
+            around: 0..1,
+            thumbs: 0..0,
+            ..self
+        }
+    }
 }
 
 /// What `show` changed.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Change {
-    /// Another file, or the same one after an edit.
     pub file: bool,
     pub details: bool,
 }
 
 pub struct State {
     shown: Option<Shown>,
+    look: Look,
     /// The files above and below the shown one.
     beside: Vec<PathBuf>,
-    width_px: u32,
+    /// The ones to draw ahead, each with its page width, once the user rests on a file.
+    ahead: Vec<(Arc<FileVersion>, u32)>,
+    /// Files that can't be drawn, so they are not tried ahead again and again.
+    broken: Vec<Arc<FileVersion>>,
+    /// The pictures the column needs now, drawn or not, the most important first.
+    wanted: Vec<PictureKey>,
     cache: Cache,
     /// Each kind has its own thread, so a big photo never holds up a PDF.
     pdfs: Drawer,
@@ -80,8 +123,11 @@ impl State {
         let (done, results) = async_channel::unbounded();
         let state = State {
             shown: None,
+            look: Look::default(),
             beside: Vec::new(),
-            width_px: 0,
+            ahead: Vec::new(),
+            broken: Vec::new(),
+            wanted: Vec::new(),
             cache: Cache::new(CACHE_BYTES),
             pdfs: Drawer::start(done.clone()),
             photos: Drawer::start(done),
@@ -99,7 +145,24 @@ impl State {
             .map(|shown| shown.details.path.as_path())
     }
 
-    /// Shows a file, or nothing. Its picture is ready at once if it is in the cache.
+    /// The shown file's page sizes, once known.
+    pub fn sizes(&self) -> Option<Rc<[PageSize]>> {
+        match &self.shown.as_ref()?.content {
+            Content::Pages(sizes) => Some(sizes.clone()),
+            _ => None,
+        }
+    }
+
+    pub fn look(&self) -> &Look {
+        &self.look
+    }
+
+    pub fn beside(&self) -> &[PathBuf] {
+        &self.beside
+    }
+
+    /// Shows a file from its first page, or nothing. The list calls this many times a second
+    /// while indexing, so it doesn't look at the disk for the file already shown.
     pub fn show(
         &mut self,
         details: Option<Details>,
@@ -107,21 +170,19 @@ impl State {
         width_px: u32,
     ) -> Change {
         self.beside = beside;
-        self.set_width(width_px);
         let Some(details) = details else {
             let had_file = self.shown.take().is_some();
             if had_file {
-                self.stop_drawing();
+                self.ahead.clear();
+                self.ask();
             }
             return Change {
                 file: had_file,
                 details: false,
             };
         };
-        let key = PictureKey::first_page(&details.path, width_px);
         if let Some(shown) = &mut self.shown
             && shown.details.path == details.path
-            && shown.key == key
         {
             let changed = shown.details != details;
             shown.details = details;
@@ -130,127 +191,318 @@ impl State {
                 details: changed,
             };
         }
-
-        // Before anything else: what was asked for the last file no longer matters.
-        self.stop_drawing();
-        let picture = match &key {
-            None => Picture::Failed(PreviewError::CantShow),
-            Some(key) => match self.cache.get(key) {
-                Some(picture) => Picture::Ready(picture),
-                None => {
-                    self.drawer(&key.path).draw_only(Some(key.clone()));
-                    Picture::Drawing
-                }
-            },
+        let file = FileVersion::look_up(&details.path);
+        self.look = Look {
+            width_px,
+            ..Look::default()
         };
-        self.shown = Some(Shown {
-            details,
-            picture,
-            key,
-        });
+        self.start(details, file);
         Change {
             file: true,
             details: true,
         }
     }
 
-    /// The page has a new width. The old picture stays, stretched, until a sharp one is ready.
-    pub fn set_width(&mut self, width_px: u32) {
-        self.width_px = width_px;
-        let Some(shown) = &mut self.shown else {
-            return;
+    /// Looks at the shown file on disk again; true if it was edited, deleted or downloaded.
+    pub fn look_again(&mut self) -> bool {
+        let Some(shown) = &self.shown else {
+            return false;
         };
-        let Some(key) = shown.key.as_mut().filter(|key| key.width_px != width_px) else {
-            return;
-        };
-        key.width_px = width_px;
-        let key = key.clone();
-        self.stop_drawing();
-        match self.cache.get(&key) {
-            Some(picture) => {
-                if let Some(shown) = &mut self.shown {
-                    shown.picture = Picture::Ready(picture);
-                }
-            }
-            None => self.drawer(&key.path).draw_only(Some(key.clone())),
+        let file = FileVersion::look_up(&shown.details.path);
+        if shown.file == file {
+            return false;
         }
+        let details = shown.details.clone();
+        self.start(details, file);
+        true
     }
 
-    /// Draws the files beside the shown one ahead of time.
-    pub fn draw_beside(&self) {
-        for path in &self.beside {
-            if let Some(key) = PictureKey::first_page(path, self.width_px)
-                && key.size < BESIDE_MAX_BYTES
-                && !self.cache.contains(&key)
-            {
-                self.drawer(path).draw_also(key);
-            }
-        }
+    fn start(&mut self, details: Details, file: Option<Arc<FileVersion>>) {
+        let content = match &file {
+            None => Content::Failed(PreviewError::CantShow),
+            Some(file) => match self.cache.sizes(file) {
+                Some(sizes) => Content::Pages(sizes),
+                None => Content::Opening,
+            },
+        };
+        self.shown = Some(Shown {
+            details,
+            content,
+            file,
+            failed_pages: Vec::new(),
+        });
+        self.look = std::mem::take(&mut self.look).at_the_first_page();
+        self.ahead.clear();
+        self.ask();
     }
 
-    /// Takes a drawn picture; true if it is the one on screen. A picture of a file the user
+    /// Tells which pages are on screen; true if that changed.
+    pub fn look_at(&mut self, look: Look) -> bool {
+        if self.look == look {
+            return false;
+        }
+        self.look = look;
+        self.ask();
+        true
+    }
+
+    /// The same look, drawn narrower if the pages on screen would not fit in memory together.
+    pub fn fitted(&self, mut look: Look) -> Look {
+        let Some(sizes) = self.sizes() else {
+            return look;
+        };
+        let turns = look.turns;
+        let bytes = |pages: &Range<usize>, width_px| -> usize {
+            let sizes = pages.clone().filter_map(|page| sizes.get(page));
+            sizes
+                .map(|size| size.turned(turns).drawn_bytes(width_px))
+                .sum()
+        };
+        let room = CACHE_BYTES.saturating_sub(bytes(&look.thumbs, look.thumb_width_px));
+        while look.width_px > 1 && bytes(&look.on_screen, look.width_px) > room {
+            look.width_px = look.width_px * 9 / 10;
+        }
+        look
+    }
+
+    /// Draws the first page of the files beside the shown one ahead of time.
+    pub fn draw_ahead(&mut self, files: Vec<(Arc<FileVersion>, u32)>) {
+        self.ahead = files;
+        self.ahead.retain(|(file, _)| {
+            file.size < BESIDE_MAX_BYTES
+                && self.beside.contains(&file.path)
+                && !self.broken.contains(file)
+        });
+        self.ask();
+    }
+
+    /// Sends both threads what is missing, most important first. It replaces what they were
+    /// told before, so what was asked for the last file no longer matters.
+    fn ask(&mut self) {
+        let mut jobs = Vec::new();
+        if let Some(shown) = &self.shown
+            && let Some(file) = &shown.file
+            && !matches!(shown.content, Content::Failed(_))
+        {
+            if matches!(shown.content, Content::Opening) {
+                jobs.push(Job::Open(file.clone()));
+            }
+            let look = &self.look;
+            let key = |page, width_px| PictureKey {
+                page,
+                width_px,
+                turns: look.turns,
+                file: file.clone(),
+            };
+            let can_draw = |page: &usize| !shown.failed_pages.contains(page);
+            let beside = look
+                .around
+                .clone()
+                .filter(|page| !look.on_screen.contains(page));
+            let page = |page| key(page, look.width_px);
+            let thumb = |page| key(page, look.thumb_width_px);
+            let on_screen = look.on_screen.clone().filter(can_draw).map(page);
+            let thumbs = look.thumbs.clone().filter(can_draw).map(thumb);
+            let beside = beside.filter(can_draw).map(page);
+            jobs.extend(on_screen.chain(thumbs).chain(beside).map(Job::Draw));
+        }
+        for (file, width_px) in &self.ahead {
+            if self.cache.sizes(file).is_none() {
+                jobs.push(Job::Open(file.clone()));
+            }
+            jobs.push(Job::Draw(PictureKey {
+                page: 0,
+                width_px: *width_px,
+                turns: 0,
+                file: file.clone(),
+            }));
+        }
+        // What doesn't fit in memory with the more important ones is not drawn.
+        let mut room = CACHE_BYTES;
+        jobs.retain(|job| {
+            let Job::Draw(key) = job else { return true };
+            let bytes = self.cache.expected_bytes(key);
+            let fits = bytes <= room;
+            if fits {
+                room -= bytes;
+            }
+            fits
+        });
+        self.wanted = jobs
+            .iter()
+            .filter_map(|job| match job {
+                Job::Draw(key) => Some(key.clone()),
+                Job::Open(_) => None,
+            })
+            .collect();
+        jobs.retain(|job| match job {
+            Job::Open(_) => true,
+            Job::Draw(key) => !self.cache.contains(key),
+        });
+        let (pdfs, photos) = jobs.into_iter().partition(|job| is_pdf(&job.file().path));
+        self.pdfs.only(pdfs);
+        self.photos.only(photos);
+    }
+
+    /// Takes a finished job; true if it is about the shown file. One about a file the user
     /// has moved away from is dropped.
     pub fn drawn(&mut self, done: Done) -> bool {
-        let shown_key = self.shown.as_ref().and_then(|shown| shown.key.as_ref());
-        let on_screen = shown_key == Some(&done.key);
-        if !on_screen && !self.beside.contains(&done.key.path) {
-            return false;
-        }
-        // Drawn twice: asked for as a neighbour, then selected before it was ready.
-        if self.cache.contains(&done.key) {
-            return false;
-        }
-        if let Ok(picture) = &done.result {
-            // Marks the one on screen as just used, so its neighbours don't push it out.
-            if let Some(key) = shown_key {
-                self.cache.get(key);
+        match done {
+            Done::Opened { file, sizes } => {
+                let on_screen = self.is_shown(&file);
+                if !on_screen && !self.beside.contains(&file.path) {
+                    return false;
+                }
+                let content = match sizes {
+                    Ok(sizes) if !sizes.is_empty() => {
+                        let sizes: Rc<[PageSize]> = sizes.into();
+                        self.cache.insert_sizes(file, sizes.clone());
+                        Content::Pages(sizes)
+                    }
+                    Ok(_) => self.give_up(&file, PreviewError::CantShow),
+                    Err(err) => self.give_up(&file, err),
+                };
+                // It may come twice, and the second must not undo a failed drawing.
+                match &mut self.shown {
+                    Some(shown) if on_screen && matches!(shown.content, Content::Opening) => {
+                        shown.content = content;
+                        true
+                    }
+                    _ => false,
+                }
             }
-            self.cache.insert(done.key, picture.clone());
+            Done::Changed(file) => {
+                self.ahead.retain(|(ahead, _)| *ahead != file);
+                self.is_shown(&file) && self.look_again()
+            }
+            Done::Drawn { key, result } => {
+                let on_screen = self.is_shown(&key.file);
+                if !on_screen && !self.beside.contains(&key.file.path) {
+                    return false;
+                }
+                match result {
+                    // Drawn twice: as a neighbour, and again after the user got there.
+                    Ok(_) if self.cache.contains(&key) => return false,
+                    Ok(picture) => self.cache.insert(key, picture, &self.wanted),
+                    Err(err) => {
+                        let content = if key.page == 0 {
+                            self.give_up(&key.file, err)
+                        } else {
+                            Content::Failed(err)
+                        };
+                        if on_screen && let Some(shown) = &mut self.shown {
+                            match &shown.content {
+                                // Asked for before an edit made the file shorter.
+                                Content::Pages(sizes) if key.page >= sizes.len() => {}
+                                Content::Pages(sizes) if sizes.len() > 1 => {
+                                    shown.failed_pages.push(key.page)
+                                }
+                                Content::Failed(_) => {}
+                                _ => shown.content = content,
+                            }
+                        }
+                    }
+                }
+                on_screen
+            }
         }
-        if on_screen && let Some(shown) = &mut self.shown {
-            shown.picture = match done.result {
-                Ok(picture) => Picture::Ready(picture),
-                Err(err) => Picture::Failed(err),
-            };
+    }
+
+    /// Never draws this version of the file ahead again: it would fail each time.
+    fn give_up(&mut self, file: &Arc<FileVersion>, err: PreviewError) -> Content {
+        self.ahead.retain(|(ahead, _)| ahead != file);
+        if !self.broken.contains(file) {
+            self.broken.push(file.clone());
         }
-        on_screen
+        Content::Failed(err)
+    }
+
+    fn is_shown(&self, file: &Arc<FileVersion>) -> bool {
+        self.shown
+            .as_ref()
+            .is_some_and(|shown| shown.file.as_ref() == Some(file))
+    }
+
+    /// The picture of one of the shown file's pages, or a stand-in to stretch meanwhile.
+    pub fn picture(&mut self, page: usize, width_px: u32) -> Picture {
+        let Some(shown) = &self.shown else {
+            return Picture::Drawing;
+        };
+        if shown.failed_pages.contains(&page) {
+            return Picture::Failed;
+        }
+        let Some(file) = &shown.file else {
+            return Picture::Failed;
+        };
+        let key = PictureKey {
+            page,
+            width_px,
+            turns: self.look.turns,
+            file: file.clone(),
+        };
+        match self.cache.get(&key) {
+            Some(picture) => Picture::Ready(picture),
+            None => Picture::Drawing,
+        }
     }
 
     pub fn keep_only(&mut self, paths: &HashSet<&Path>) {
         self.cache.retain(|path| paths.contains(path));
         self.beside.retain(|path| paths.contains(path.as_path()));
+        self.ahead
+            .retain(|(file, _)| paths.contains(file.path.as_path()));
+        self.broken
+            .retain(|file| paths.contains(file.path.as_path()));
+    }
+
+    /// Pictures the column still waits for, and the memory the drawn ones take.
+    #[cfg(test)]
+    pub fn missing_and_bytes(&self) -> (usize, usize) {
+        let missing = match self.shown.as_ref().map(|shown| &shown.content) {
+            Some(Content::Opening) => 1,
+            _ => {
+                let wanted = self.wanted.iter();
+                wanted.filter(|key| !self.cache.contains(key)).count()
+            }
+        };
+        (missing, self.cache.bytes())
     }
 
     pub fn clear(&mut self) {
-        self.stop_drawing();
         self.shown = None;
         self.beside.clear();
+        self.ahead.clear();
+        self.broken.clear();
         self.cache.clear();
+        self.ask();
     }
+}
 
-    fn stop_drawing(&self) {
-        self.pdfs.draw_only(None);
-        self.photos.draw_only(None);
-    }
-
-    fn drawer(&self, path: &Path) -> &Drawer {
-        match FileKind::of(path) {
-            FileKind::Pdf => &self.pdfs,
-            _ => &self.photos,
-        }
-    }
+pub fn is_pdf(path: &Path) -> bool {
+    matches!(FileKind::of(path), FileKind::Pdf)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::preview::drawer::next_result;
+    use crate::preview::test_pdf::blank_pdf;
 
     const WIDTH: u32 = 300;
 
-    fn corpus(name: &str) -> PathBuf {
+    fn fixture(name: &str) -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../fixtures/corpus/v1/jordan")
+            .join("../../fixtures")
             .join(name)
+    }
+
+    fn corpus(name: &str) -> PathBuf {
+        fixture("corpus/v1/jordan").join(name)
+    }
+
+    /// Two pages, portrait then landscape.
+    fn two_pages() -> PathBuf {
+        fixture("scanned-pdf/sample-scanned.pdf")
     }
 
     fn details(path: PathBuf) -> Details {
@@ -262,12 +514,45 @@ mod tests {
         }
     }
 
-    fn select(state: &mut State, name: &str) -> Change {
-        state.show(Some(details(corpus(name))), Vec::new(), WIDTH)
+    fn show(state: &mut State, path: PathBuf) -> Change {
+        state.show(Some(details(path)), Vec::new(), WIDTH)
     }
 
-    fn is_ready(state: &State) -> bool {
-        matches!(state.shown().unwrap().picture, Picture::Ready(_))
+    fn select(state: &mut State, name: &str) -> Change {
+        show(state, corpus(name))
+    }
+
+    /// The first page's picture is there, at the asked width.
+    fn is_ready(state: &mut State) -> bool {
+        width_of(state, 0, WIDTH) == Some(WIDTH)
+    }
+
+    fn width_of(state: &mut State, page: usize, width_px: u32) -> Option<u32> {
+        match state.picture(page, width_px) {
+            Picture::Ready(picture) => Some(picture.size(0).width.0 as u32),
+            _ => None,
+        }
+    }
+
+    /// Takes results until `count` pages are drawn; false if any was about another file.
+    fn draw(state: &mut State, results: &Receiver<Done>, count: usize) -> bool {
+        let mut all_shown = true;
+        for _ in 0..count {
+            loop {
+                let done = next_result(results);
+                let is_page = matches!(done, Done::Drawn { .. });
+                all_shown &= state.drawn(done);
+                if is_page {
+                    break;
+                }
+            }
+        }
+        all_shown
+    }
+
+    /// The results for one page, not yet taken: its file opened, and the page drawn.
+    fn late(results: &Receiver<Done>) -> [Done; 2] {
+        [(); 2].map(|()| next_result(results))
     }
 
     #[test]
@@ -275,100 +560,66 @@ mod tests {
         let (mut state, results) = State::new();
         for name in ["passport.pdf", "passport-photo.jpg"] {
             assert!(select(&mut state, name).file);
-            assert!(!is_ready(&state));
-            assert!(state.drawn(results.recv_blocking().unwrap()));
-            let Picture::Ready(picture) = &state.shown().unwrap().picture else {
-                panic!("{name} was not drawn");
-            };
-            assert_eq!(picture.size(0).width.0, WIDTH as i32);
+            assert!(!is_ready(&mut state));
+            assert!(draw(&mut state, &results, 1));
+            assert!(is_ready(&mut state), "{name}");
+            assert_eq!(state.sizes().unwrap().len(), 1);
         }
     }
 
     #[test]
-    fn a_picture_that_comes_after_the_user_moved_on_is_not_shown() {
+    fn results_that_come_after_the_user_moved_on_are_dropped() {
         let (mut state, results) = State::new();
         select(&mut state, "passport.pdf");
-        let late = results.recv_blocking().unwrap();
+        let late = late(&results);
         select(&mut state, "passport-photo.jpg");
 
-        assert!(!state.drawn(late));
-        assert!(!is_ready(&state));
+        assert!(late.into_iter().all(|done| !state.drawn(done)));
+        assert!(!is_ready(&mut state));
+        assert!(state.sizes().is_none());
     }
 
     #[test]
     fn going_back_to_a_file_shows_it_at_once() {
         let (mut state, results) = State::new();
         select(&mut state, "passport.pdf");
-        state.drawn(results.recv_blocking().unwrap());
+        draw(&mut state, &results, 1);
         select(&mut state, "brp.pdf");
-        assert!(!is_ready(&state));
+        assert!(!is_ready(&mut state));
         select(&mut state, "passport.pdf");
-        assert!(is_ready(&state));
+        assert!(is_ready(&mut state));
+        assert!(state.sizes().is_some());
     }
 
     #[test]
     fn the_files_beside_are_ready_before_the_user_gets_there() {
         let (mut state, results) = State::new();
         let beside = vec![corpus("brp.pdf"), corpus("passport-photo.jpg")];
-        state.show(Some(details(corpus("passport.pdf"))), beside, WIDTH);
-        assert!(state.drawn(results.recv_blocking().unwrap()));
-        state.draw_beside();
-        for _ in 0..2 {
-            assert!(!state.drawn(results.recv_blocking().unwrap()));
-        }
+        state.show(Some(details(corpus("passport.pdf"))), beside.clone(), WIDTH);
+        assert!(draw(&mut state, &results, 1));
+        let ahead = beside.iter().filter_map(|path| FileVersion::look_up(path));
+        state.draw_ahead(ahead.map(|file| (file, WIDTH)).collect());
+        assert!(!draw(&mut state, &results, 2));
 
-        select(&mut state, "brp.pdf");
-        assert!(is_ready(&state));
-        select(&mut state, "passport-photo.jpg");
-        assert!(is_ready(&state));
+        for name in ["brp.pdf", "passport-photo.jpg"] {
+            select(&mut state, name);
+            assert!(is_ready(&mut state), "{name}");
+            assert!(state.sizes().is_some(), "{name}");
+        }
     }
 
     #[test]
     fn a_new_type_changes_the_strip_and_keeps_the_picture() {
         let (mut state, results) = State::new();
         select(&mut state, "passport.pdf");
-        state.drawn(results.recv_blocking().unwrap());
+        draw(&mut state, &results, 1);
         assert_eq!(select(&mut state, "passport.pdf"), Change::default());
 
         let mut renamed = details(corpus("passport.pdf"));
         renamed.doc_type = "evisa".into();
         let change = state.show(Some(renamed), Vec::new(), WIDTH);
         assert_eq!((change.file, change.details), (false, true));
-        assert!(is_ready(&state));
-    }
-
-    fn shown_width(state: &State) -> i32 {
-        match &state.shown().unwrap().picture {
-            Picture::Ready(picture) => picture.size(0).width.0,
-            _ => panic!("nothing is drawn"),
-        }
-    }
-
-    #[test]
-    fn a_new_width_keeps_the_old_picture_until_the_sharp_one_is_ready() {
-        let (mut state, results) = State::new();
-        select(&mut state, "passport.pdf");
-        state.drawn(results.recv_blocking().unwrap());
-
-        state.set_width(2 * WIDTH);
-        assert_eq!(shown_width(&state), WIDTH as i32);
-        assert!(state.drawn(results.recv_blocking().unwrap()));
-        assert_eq!(shown_width(&state), 2 * WIDTH as i32);
-
-        // Back to the first width: that picture is still in memory.
-        state.set_width(WIDTH);
-        assert_eq!(shown_width(&state), WIDTH as i32);
-    }
-
-    #[test]
-    fn a_picture_drawn_for_the_old_width_is_dropped() {
-        let (mut state, results) = State::new();
-        select(&mut state, "passport.pdf");
-        let old_width = results.recv_blocking().unwrap();
-        state.set_width(2 * WIDTH);
-        assert!(!state.drawn(old_width));
-        assert!(state.drawn(results.recv_blocking().unwrap()));
-        assert_eq!(shown_width(&state), 2 * WIDTH as i32);
+        assert!(is_ready(&mut state));
     }
 
     #[test]
@@ -376,12 +627,33 @@ mod tests {
         let (mut state, _results) = State::new();
         select(&mut state, "not-there.pdf");
         assert!(matches!(
-            state.shown().unwrap().picture,
-            Picture::Failed(PreviewError::CantShow)
+            state.shown().unwrap().content,
+            Content::Failed(PreviewError::CantShow)
         ));
         assert!(state.show(None, Vec::new(), WIDTH).file);
         assert!(state.shown().is_none());
         assert_eq!(state.show(None, Vec::new(), WIDTH), Change::default());
+    }
+
+    #[test]
+    fn a_broken_file_says_so_and_is_not_tried_again() {
+        let dir = tempfile::TempDir::new().unwrap();
+        for name in ["broken.pdf", "broken.jpg"] {
+            let path = dir.path().join(name);
+            std::fs::write(&path, "not a document").unwrap();
+            let (mut state, results) = State::new();
+            show(&mut state, path);
+            assert!(draw(&mut state, &results, 1));
+            assert!(matches!(
+                state.shown().unwrap().content,
+                Content::Failed(PreviewError::CantShow)
+            ));
+            state.look_at(Look {
+                width_px: 500,
+                ..state.look().clone()
+            });
+            assert!(state.wanted.is_empty(), "{name}");
+        }
     }
 
     #[test]
@@ -390,66 +662,284 @@ mod tests {
         let path = dir.path().join("passport.pdf");
         std::fs::copy(corpus("passport.pdf"), &path).unwrap();
         let (mut state, results) = State::new();
-        state.show(Some(details(path.clone())), Vec::new(), WIDTH);
-        let before_edit = results.recv_blocking().unwrap();
+        show(&mut state, path.clone());
+        let before_edit = late(&results);
+        assert!(!state.look_again());
 
         // Same path and size: only the change time tells the two versions apart.
         let file = std::fs::File::options().write(true).open(&path).unwrap();
         file.set_modified(std::time::SystemTime::UNIX_EPOCH)
             .unwrap();
-        let change = state.show(Some(details(path)), Vec::new(), WIDTH);
+        // The list's many calls while indexing never look at the disk.
+        assert_eq!(show(&mut state, path), Change::default());
+        assert!(state.look_again());
 
-        assert!(change.file);
-        assert!(!state.drawn(before_edit));
-        assert!(!is_ready(&state));
-        assert!(state.drawn(results.recv_blocking().unwrap()));
-        assert!(is_ready(&state));
+        assert!(before_edit.into_iter().all(|done| !state.drawn(done)));
+        assert!(!is_ready(&mut state));
+        assert!(draw(&mut state, &results, 1));
+        assert!(is_ready(&mut state));
+    }
+
+    #[test]
+    fn pages_of_two_versions_of_a_file_never_mix() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("a.pdf");
+        std::fs::write(&path, blank_pdf(2, (300, 300))).unwrap();
+        let (mut state, results) = State::new();
+        show(&mut state, path.clone());
+        draw(&mut state, &results, 1);
+
+        std::fs::write(&path, blank_pdf(2, (300, 600))).unwrap();
+        let both = Look {
+            on_screen: 0..2,
+            around: 0..2,
+            ..state.look().clone()
+        };
+        state.look_at(both.clone());
+        let done = next_result(&results);
+        assert!(matches!(done, Done::Changed(_)));
+        assert!(state.drawn(done));
+        // Nothing of the old version is left, and the new one opens.
+        assert!(!is_ready(&mut state));
+        assert!(draw(&mut state, &results, 1));
+        state.look_at(both);
+        assert!(draw(&mut state, &results, 1));
+        for page in 0..2 {
+            let Picture::Ready(picture) = state.picture(page, WIDTH) else {
+                panic!("page {page} is not drawn");
+            };
+            assert_eq!(picture.size(0).height.0 as u32, 2 * WIDTH);
+        }
+    }
+
+    #[test]
+    fn a_file_deleted_while_shown_says_so_on_the_next_page() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("a.pdf");
+        std::fs::write(&path, blank_pdf(2, (300, 300))).unwrap();
+        let (mut state, results) = State::new();
+        show(&mut state, path.clone());
+        draw(&mut state, &results, 1);
+        std::fs::remove_file(&path).unwrap();
+        state.look_at(Look {
+            on_screen: 1..2,
+            ..state.look().clone()
+        });
+        assert!(state.drawn(next_result(&results)));
+        assert!(matches!(
+            state.shown().unwrap().content,
+            Content::Failed(PreviewError::CantShow)
+        ));
+    }
+
+    #[test]
+    fn a_late_second_opening_does_not_undo_a_failed_drawing() {
+        let (mut state, results) = State::new();
+        select(&mut state, "passport.pdf");
+        let [opened, drawn] = late(&results);
+        let (Done::Opened { file, sizes }, Done::Drawn { key, .. }) = (opened, drawn) else {
+            panic!("asked for the file, then its page");
+        };
+        let opened = || Done::Opened {
+            file: file.clone(),
+            sizes: sizes.clone(),
+        };
+        assert!(state.drawn(opened()));
+        let result = Err(PreviewError::CantShow);
+        state.drawn(Done::Drawn { key, result });
+        assert!(!state.drawn(opened()));
+        assert!(matches!(state.shown().unwrap().content, Content::Failed(_)));
+    }
+
+    #[test]
+    fn a_broken_file_beside_is_tried_once() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("broken.pdf");
+        std::fs::write(&path, "not a document").unwrap();
+        let (mut state, results) = State::new();
+        let beside = vec![path.clone()];
+        state.show(Some(details(corpus("passport.pdf"))), beside, WIDTH);
+        draw(&mut state, &results, 1);
+
+        let ahead = || vec![(FileVersion::look_up(&path).unwrap(), WIDTH)];
+        state.draw_ahead(ahead());
+        state.drawn(next_result(&results));
+        // The user scrolls and rests again.
+        state.draw_ahead(ahead());
+        assert!(state.ahead.is_empty());
+        // Once edited it is another file.
+        std::fs::write(&path, "still not a document").unwrap();
+        state.draw_ahead(ahead());
+        assert_eq!(state.ahead.len(), 1);
+    }
+
+    #[test]
+    fn pages_that_do_not_fit_in_memory_together_are_drawn_narrower() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("a.pdf");
+        std::fs::write(&path, blank_pdf(12, (300, 300))).unwrap();
+        let (mut state, results) = State::new();
+        show(&mut state, path);
+        draw(&mut state, &results, 1);
+        let look = |on_screen: Range<usize>| Look {
+            around: on_screen.clone(),
+            on_screen,
+            width_px: 4000,
+            ..Look::default()
+        };
+        assert_eq!(state.fitted(look(0..2)), look(0..2)); // 2 of 64 MB
+        let fitted = state.fitted(look(0..4));
+        assert!((2500..4000).contains(&fitted.width_px), "{fitted:?}");
+        // All four are asked for, and the old ones make room.
+        state.look_at(fitted);
+        assert_eq!(state.wanted.len(), 4);
+        draw(&mut state, &results, 4);
+        let (missing, bytes) = state.missing_and_bytes();
+        assert!(missing == 0 && bytes <= CACHE_BYTES, "{missing} {bytes}");
     }
 
     #[test]
     fn a_file_that_arrives_from_icloud_is_drawn() {
         let (mut state, results) = State::new();
         select(&mut state, "passport.pdf");
-        results.recv_blocking().unwrap();
-        // As it was before the download: the message, and the key with the iCloud flag.
+        late(&results);
+        // As it was before the download: the message, and the file with the iCloud flag.
         let shown = state.shown.as_mut().unwrap();
-        shown.picture = Picture::Failed(PreviewError::CantShow);
-        shown.key.as_mut().unwrap().in_icloud_only = true;
+        shown.content = Content::Failed(PreviewError::CantShow);
+        Arc::make_mut(shown.file.as_mut().unwrap()).in_icloud_only = true;
 
-        assert!(select(&mut state, "passport.pdf").file);
-        assert!(state.drawn(results.recv_blocking().unwrap()));
-        assert!(is_ready(&state));
+        assert!(state.look_again());
+        assert!(draw(&mut state, &results, 1));
+        assert!(is_ready(&mut state));
+    }
+
+    #[test]
+    fn a_page_scrolled_into_view_and_its_thumbnail_are_drawn() {
+        let (mut state, results) = State::new();
+        show(&mut state, two_pages());
+        draw(&mut state, &results, 1);
+        assert_eq!(state.sizes().unwrap().len(), 2);
+        assert!(width_of(&mut state, 1, WIDTH).is_none());
+
+        let look = Look {
+            on_screen: 1..2,
+            around: 0..2,
+            width_px: WIDTH,
+            turns: 0,
+            thumbs: 0..2,
+            thumb_width_px: 50,
+        };
+        assert!(state.look_at(look.clone()));
+        assert!(!state.look_at(look));
+        draw(&mut state, &results, 3);
+        assert_eq!(width_of(&mut state, 1, WIDTH), Some(WIDTH));
+        assert_eq!(width_of(&mut state, 0, 50), Some(50));
+        assert_eq!(width_of(&mut state, 1, 50), Some(50));
+    }
+
+    #[test]
+    fn zooming_stretches_the_old_picture_until_the_sharp_one_is_there() {
+        let (mut state, results) = State::new();
+        select(&mut state, "passport.pdf");
+        draw(&mut state, &results, 1);
+        state.look_at(Look {
+            width_px: 600,
+            ..state.look().clone()
+        });
+        assert_eq!(width_of(&mut state, 0, 600), Some(WIDTH));
+        draw(&mut state, &results, 1);
+        assert_eq!(width_of(&mut state, 0, 600), Some(600));
+    }
+
+    #[test]
+    fn a_turned_page_never_shows_the_picture_from_before() {
+        let (mut state, results) = State::new();
+        select(&mut state, "passport.pdf");
+        draw(&mut state, &results, 1);
+        state.look_at(Look {
+            turns: 1,
+            ..state.look().clone()
+        });
+        assert!(!is_ready(&mut state));
+        draw(&mut state, &results, 1);
+        assert!(is_ready(&mut state));
+    }
+
+    #[test]
+    fn one_page_that_cannot_be_drawn_leaves_the_others() {
+        let (mut state, results) = State::new();
+        show(&mut state, two_pages());
+        draw(&mut state, &results, 1);
+        state.look_at(Look {
+            on_screen: 0..2,
+            around: 0..2,
+            ..state.look().clone()
+        });
+        let Done::Drawn { key, .. } = next_result(&results) else {
+            panic!("asked for a page");
+        };
+        state.drawn(Done::Drawn {
+            key,
+            result: Err(PreviewError::CantShow),
+        });
+        assert!(matches!(state.picture(1, WIDTH), Picture::Failed));
+        assert!(is_ready(&mut state));
+        // Not asked for again on the next scroll.
+        state.look_at(Look {
+            on_screen: 1..2,
+            ..state.look().clone()
+        });
+        assert!(state.wanted.iter().all(|key| key.page == 0));
+    }
+
+    #[test]
+    fn a_page_the_file_no_longer_has_is_not_an_error() {
+        let (mut state, results) = State::new();
+        select(&mut state, "passport.pdf"); // one page
+        draw(&mut state, &results, 1);
+        let file = state.shown().unwrap().file.clone().unwrap();
+        state.drawn(Done::Drawn {
+            key: PictureKey {
+                page: 4,
+                width_px: WIDTH,
+                turns: 0,
+                file,
+            },
+            result: Err(PreviewError::CantShow),
+        });
+        assert!(is_ready(&mut state));
+        assert!(state.sizes().is_some());
     }
 
     #[test]
     fn removing_a_folder_forgets_its_pictures() {
         let (mut state, results) = State::new();
         select(&mut state, "passport.pdf");
-        state.drawn(results.recv_blocking().unwrap());
+        draw(&mut state, &results, 1);
         state.keep_only(&HashSet::new());
-        let key = state.shown().unwrap().key.clone().unwrap();
-        assert!(!state.cache.contains(&key));
+        assert!(!is_ready(&mut state));
     }
 
     #[test]
     fn closing_forgets_the_pictures() {
         let (mut state, results) = State::new();
         select(&mut state, "passport.pdf");
-        state.drawn(results.recv_blocking().unwrap());
+        draw(&mut state, &results, 1);
         state.clear();
         select(&mut state, "passport.pdf");
-        assert!(!is_ready(&state));
+        assert!(!is_ready(&mut state));
+        assert!(state.sizes().is_none());
     }
 
     #[test]
     fn a_picture_that_comes_after_closing_is_dropped() {
         let (mut state, results) = State::new();
         select(&mut state, "passport.pdf");
-        let late = results.recv_blocking().unwrap();
+        let late = late(&results);
         state.clear();
-        assert!(!state.drawn(late));
+        assert!(late.into_iter().all(|done| !state.drawn(done)));
         select(&mut state, "passport.pdf");
-        assert!(!is_ready(&state));
+        assert!(!is_ready(&mut state));
     }
 
     #[test]
