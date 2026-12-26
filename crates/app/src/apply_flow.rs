@@ -8,12 +8,12 @@ use doc_packer_core::apply::{
     ApplyError, ApplyPlan, KeepReason, PlanItem, UndoReport, apply, undo,
 };
 use doc_packer_core::db::IndexDb;
-use doc_packer_core::index::hash_file;
+use doc_packer_core::index::{file_name, hash_file};
 use doc_packer_core::packs::Pack;
 use doc_packer_core::picker::preferred_file_paths;
 use doc_packer_core::verify::{ItemStatus, files_to_copy};
 
-use crate::user_actions::count_text;
+use crate::user_actions::{count_text, skip_text};
 
 /// What an apply did, for the panel.
 #[derive(Debug, Clone, PartialEq)]
@@ -71,12 +71,19 @@ pub fn apply_saved_plan(db_path: &Path, plan_id: i64, pack: &Pack, target: &Path
         Err(ApplyError::Incomplete {
             operation_id,
             cause,
-        }) => failed(
-            format!("The apply stopped part-way ({cause}). Undo (⌘Z) removes what it copied."),
-            Some(operation_id),
-        ),
+        }) => failed(stopped_text(&cause), Some(operation_id)),
         Err(err) => failed(format!("Nothing was copied: {err}"), None),
     }
+}
+
+fn stopped_text(cause: &ApplyError) -> String {
+    let why = match cause {
+        ApplyError::NotCopied { path, reason } => {
+            format!("{}: {}", file_name(path), skip_text("copied", reason))
+        }
+        other => other.to_string(),
+    };
+    format!("The apply stopped part-way. {why}. Undo (⌘Z) removes what was copied before that.")
 }
 
 /// Core's input for `plan_id`, and how many items are not ok. Fails before copying if a
@@ -150,7 +157,8 @@ pub fn build_apply_plan(
 #[derive(Debug, Clone, PartialEq)]
 pub struct UndoOutcome {
     pub lines: Vec<String>,
-    /// Some files were kept for a reason a second undo may clear (a failed delete), so
+    /// Some files were kept for a reason a second undo may clear (a failed delete, a disk
+    /// that is not connected), so
     /// Undo stays available.
     pub retry_possible: bool,
 }
@@ -202,10 +210,12 @@ pub fn undo_outcome(report: &UndoReport, readme: Option<&Path>) -> UndoOutcome {
             keep_reason_text(kept.reason)
         ));
     }
-    let retry_possible = report
-        .kept
-        .iter()
-        .any(|kept| kept.reason == KeepReason::CouldNotRemove);
+    let retry_possible = report.kept.iter().any(|kept| {
+        matches!(
+            kept.reason,
+            KeepReason::CouldNotRemove | KeepReason::SourceUnreadable | KeepReason::DriveMissing
+        )
+    });
     UndoOutcome {
         lines,
         retry_possible,
@@ -233,6 +243,12 @@ pub fn keep_reason_text(reason: KeepReason) -> &'static str {
         KeepReason::SourceGone => {
             "kept, its original is gone or changed, so this may be the last copy"
         }
+        KeepReason::SourceUnreadable => {
+            "kept, its original can't be read right now; connect its disk, or allow the app to \
+             read it in Finder (⌘I), then Undo again; to skip it, move this copy to the Trash, \
+             then Undo again"
+        }
+        KeepReason::DriveMissing => "kept, its disk is not connected; connect it, then Undo again",
         KeepReason::CouldNotRemove => "kept, deleting it failed; Undo again to retry",
         KeepReason::MovedByYou => "kept, you moved or renamed it, so it is yours now",
     }
@@ -241,6 +257,7 @@ pub fn keep_reason_text(reason: KeepReason) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use doc_packer_core::file_actions::SkipReason;
     use doc_packer_core::packs::parse_pack;
     use doc_packer_core::verify::{VerifiedItem, VerifiedPlan};
     use std::fs;
@@ -442,7 +459,7 @@ requirements:
 
         assert!(applied.failed);
         assert!(applied.operation_id.is_some(), "{:?}", applied.lines);
-        assert!(applied.lines[0].contains("Undo (⌘Z) removes what it copied"));
+        assert!(applied.lines[0].contains("Undo (⌘Z) removes what was copied before that"));
         let undone = undo_operation(&setup.db_path, applied.operation_id.unwrap()).unwrap();
         assert_eq!(undone.lines, vec!["Undo removed 0 files.".to_string()]);
     }
@@ -530,6 +547,54 @@ requirements:
             applied.lines
         );
         assert!(!target.exists());
+    }
+
+    #[test]
+    fn an_original_that_cannot_be_read_now_leaves_undo_available() {
+        use std::os::unix::fs::PermissionsExt;
+        let setup = setup(ItemStatus::Ok);
+        let target = setup.data.path().join("pack");
+        let applied = apply_saved_plan(&setup.db_path, setup.plan_id, &setup.pack, &target);
+        let operation_id = applied.operation_id.unwrap();
+        let passport = setup.docs.path().join("passport.pdf");
+        fs::set_permissions(&passport, fs::Permissions::from_mode(0o000)).unwrap();
+
+        let undone = undo_operation(&setup.db_path, operation_id).unwrap();
+        assert!(undone.retry_possible, "{:?}", undone.lines);
+        assert!(undone.lines[1].contains("its original can't be read right now"));
+        assert_eq!(files_in(&target), vec!["01-passport.pdf"]);
+
+        fs::set_permissions(&passport, fs::Permissions::from_mode(0o600)).unwrap();
+        let undone = undo_operation(&setup.db_path, operation_id).unwrap();
+        assert!(!undone.retry_possible);
+        assert!(files_in(&target).is_empty());
+    }
+
+    #[test]
+    fn a_disk_that_is_not_connected_leaves_undo_available() {
+        let report = UndoReport {
+            kept: vec![doc_packer_core::apply::KeptFile {
+                path: PathBuf::from("/Volumes/stick/01-passport.pdf"),
+                reason: KeepReason::DriveMissing,
+            }],
+            ..UndoReport::default()
+        };
+        let outcome = undo_outcome(&report, None);
+        assert!(outcome.retry_possible);
+        assert!(outcome.lines[1].contains("connect it, then Undo again"));
+    }
+
+    #[test]
+    fn an_apply_that_stops_says_which_file_and_what_to_do() {
+        let full = ApplyError::NotCopied {
+            path: PathBuf::from("/docs/p60.pdf"),
+            reason: SkipReason::DiskFull,
+        };
+        assert_eq!(
+            stopped_text(&full),
+            "The apply stopped part-way. p60.pdf: not copied, the disk is full; free some \
+             space, then try again. Undo (⌘Z) removes what was copied before that."
+        );
     }
 
     #[test]

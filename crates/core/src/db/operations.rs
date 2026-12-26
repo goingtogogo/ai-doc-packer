@@ -76,8 +76,8 @@ impl IndexDb {
         Ok(id)
     }
 
-    /// Log one file the apply has just created. Called right after each file is written,
-    /// so a run that fails part-way still leaves every file it made undoable.
+    /// Log one file of the apply, in the same step as it gets its name, so a run that fails
+    /// part-way still leaves every file it made undoable.
     pub(crate) fn log_created_file(
         &self,
         operation_id: i64,

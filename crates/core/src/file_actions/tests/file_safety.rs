@@ -14,7 +14,7 @@ pub(super) fn save_as_new(path: &Path, bytes: &[u8]) {
 }
 
 /// A database file, and a second connection that can keep it busy like another app's re-index.
-fn with_db_file(s: &mut Setup) -> Connection {
+pub(super) fn with_db_file(s: &mut Setup) -> Connection {
     let path = s.outside.join("index.sqlite");
     s.db = IndexDb::open(&path).unwrap();
     // The app waits 5 seconds; a test need not.
@@ -92,7 +92,7 @@ fn name_a_copy_while_the_log_is_busy(
             meanwhile(&copy);
         });
         if second_write {
-            copy_to_final_name(&job, &hidden.path, "letter", "pdf").unwrap_err()
+            copy_to_final_name(&job, &hidden.path).unwrap_err()
         } else {
             finish_copy(&job, &mut hidden).unwrap_err()
         }

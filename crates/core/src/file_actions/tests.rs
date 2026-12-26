@@ -1,9 +1,11 @@
-use super::copy::{Hidden, Job, start_copy};
+use super::copy::{Hidden, start_copy};
 use super::*;
 use crate::apply::{self, ApplyPlan, PlanItem};
+use crate::db::LoggedFileState;
 use std::cell::Cell;
 use tempfile::TempDir;
 
+mod apply_safety;
 mod file_safety;
 mod quit_half_way;
 
@@ -648,9 +650,13 @@ fn copy_job<'a>(s: &'a Setup, from: &'a str, folder: &'a Path) -> Job<'a> {
     Job {
         db: &s.db,
         operation_id: s.db.start_action(ActionKind::Copy, folder_text).unwrap(),
-        from,
+        content: Content::CopyOf(from),
         folder,
-        add_to_index: false,
+        stem: "letter",
+        ext: "pdf",
+        log_as: LogAs::UserCopy {
+            add_to_index: false,
+        },
     }
 }
 

@@ -1,5 +1,5 @@
 //! The user's own moves, renames and copies in the file list (ADR 0009). The agent and
-//! Apply never call these. Only inside added folders, nothing is overwritten, every file
+//! Apply never call these; Apply shares only `make_file` and `remove_copy`. Only inside added folders, nothing is overwritten, every file
 //! is logged, and undo acts only on a file that is still the one it left.
 
 use std::fs;
@@ -21,6 +21,7 @@ mod copy;
 
 use copy::copy_one;
 pub use copy::remove_unfinished_copies;
+pub(crate) use copy::{Content, Job, LogAs, make_file};
 
 /// What a move, rename or copy did.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,40 +45,57 @@ pub struct SkippedFile {
     pub reason: SkipReason,
 }
 
-/// Why one file was left where it was.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Why one file was left where it was. The short texts are for the command line; the app has
+/// its own, which also say what to do.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SkipReason {
     /// A folder. Only files are moved for now.
+    #[error("it is not a file")]
     NotAFile,
     /// A symlink: it could lead anywhere.
+    #[error("it is a link")]
     Link,
     /// Gone, or its disk is not connected.
+    #[error("it could not be found")]
     Missing,
     /// macOS does not let the app read it.
+    #[error("no permission to read it")]
     NoPermission,
     /// The target folder does not take new files.
+    #[error("files can't be saved in the target folder")]
     FolderRefused,
+    #[error("the disk is full")]
     DiskFull,
     /// The target folder was moved or renamed while the file was being copied.
+    #[error("the target folder was moved or renamed at the same time")]
     FolderMoved,
     /// Another app changed the file now at this path while it was being copied or moved. It
     /// was left as it is, and it is not logged.
+    #[error("another app changed {} at the same time, so it was left there and is not logged", .0.display())]
     ChangedMeanwhile(PathBuf),
     /// Not inside a folder the user added.
+    #[error("it is not in an added folder")]
     OutsideFolders,
     /// Dropped from Finder, but not a PDF or a photo, so the list would never show it.
+    #[error("it is not a PDF or a photo")]
     NotADocument,
     /// Dropped from Finder with a hidden name (`.scan.pdf`), so the list would never show it.
+    #[error("its name is hidden")]
     HiddenName,
     /// Paths are stored as text in the log.
+    #[error("its path is not plain text")]
     NotUtf8,
     /// It is already in that folder with that name.
+    #[error("it is already there")]
     AlreadyThere,
     /// A move to another disk would copy the bytes; the user can copy instead.
+    #[error("the target is on another disk")]
     OtherDisk,
     /// The disk cannot rename without the risk of overwriting (some exFAT or network disks).
+    #[error("this disk cannot rename files safely")]
     DiskCannotMove,
     /// Anything else, with the raw error: for the code, not for the user.
+    #[error("{0}")]
     Failed(String),
 }
 
@@ -345,7 +363,7 @@ fn move_one(
 }
 
 fn undo_move(db: &IndexDb, operation_id: i64, file: &LoggedAction) -> Result<(), UndoKeep> {
-    check_same(file)?;
+    check_same(&file.to, &file.hash, (file.dev, file.ino))?;
     let (Some(from), Some(to)) = (file.from.to_str(), file.to.to_str()) else {
         return Err(UndoKeep::Unreadable);
     };
@@ -368,35 +386,63 @@ fn undo_move(db: &IndexDb, operation_id: i64, file: &LoggedAction) -> Result<(),
 }
 
 fn undo_copy(db: &IndexDb, operation_id: i64, file: &LoggedAction) -> Result<(), UndoKeep> {
-    // The original first, since reading it can take long; the copy last, right before it goes.
-    let source = check_source(file);
-    let copy_stamp = check_same(file)?;
-    let source_stamp = source?;
     let to = file.to.to_str().ok_or(UndoKeep::Unreadable)?;
+    let copy = CopyToRemove {
+        path: &file.to,
+        source: Some(&file.from),
+        hash: &file.hash,
+        id: (file.dev, file.ino),
+    };
+    remove_copy(db, &copy, |conn| {
+        set_undone(conn, operation_id, to)?;
+        unindex(conn, to)
+    })
+}
+
+/// A file the app made, as the log describes it.
+pub(crate) struct CopyToRemove<'a> {
+    pub(crate) path: &'a Path,
+    /// The original; `None` for a file that is no copy, like Apply's `README.txt`.
+    pub(crate) source: Option<&'a Path>,
+    pub(crate) hash: &'a str,
+    pub(crate) id: (u64, u64),
+}
+
+/// Deletes `copy` and writes `log` in the same step, but only if it is unchanged and its
+/// original still holds the same bytes. Otherwise it stays, with the reason.
+pub(crate) fn remove_copy(
+    db: &IndexDb,
+    copy: &CopyToRemove,
+    log: impl FnOnce(&Connection) -> Result<(), DbError>,
+) -> Result<(), UndoKeep> {
+    // The original first, since reading it can take long; the copy last, right before it goes.
+    let source = copy
+        .source
+        .map(|path| Ok((path, check_source(path, copy.hash, copy.id)?)));
+    let copy_stamp = check_same(copy.path, copy.hash, copy.id)?;
+    let source = source.transpose()?;
     let as_failed = |err: DbError| UndoKeep::Failed(err.to_string());
     let tx = db.transaction().map_err(as_failed)?;
-    set_undone(&tx, operation_id, to).map_err(as_failed)?;
-    unindex(&tx, to).map_err(as_failed)?;
+    log(&tx).map_err(as_failed)?;
     // Either may have been saved again or deleted during the checks, or while the log waited.
-    if !source_stamp.still_at(&file.from) {
+    if source.is_some_and(|(path, stamp)| !stamp.still_at(path)) {
         return Err(UndoKeep::SourceGone);
     }
-    if !copy_stamp.still_at(&file.to) {
+    if !copy_stamp.still_at(copy.path) {
         return Err(UndoKeep::Changed);
     }
     // Dropping `tx` on an error rolls the log back, so the copy stays logged.
-    fs::remove_file(&file.to).map_err(|err| UndoKeep::Failed(err.to_string()))?;
+    fs::remove_file(copy.path).map_err(|err| UndoKeep::Failed(err.to_string()))?;
     tx.commit().map_err(|err| as_failed(err.into()))
 }
 
-/// Checks that the original still holds the copy's bytes. Like Apply's undo, undo never
-/// removes what may be the last copy of a document.
-fn check_source(file: &LoggedAction) -> Result<Stamp, UndoKeep> {
-    let source = &file.from;
+/// Checks that the original still holds the copy's bytes: undo never removes what may be
+/// the last copy of a document.
+fn check_source(source: &Path, hash: &str, copy_id: (u64, u64)) -> Result<Stamp, UndoKeep> {
     match identify(source) {
         // The original's path leads to the copy itself now, through a link for example.
-        Ok((stamp, _)) if stamp.id == (file.dev, file.ino) => Err(UndoKeep::SourceGone),
-        Ok((stamp, hash)) if hash == file.hash => Ok(stamp),
+        Ok((stamp, _)) if stamp.id == copy_id => Err(UndoKeep::SourceGone),
+        Ok((stamp, found)) if found == hash => Ok(stamp),
         Ok(_) => Err(UndoKeep::SourceGone),
         Err(err) if err.kind() == io::ErrorKind::NotFound && !on_missing_drive(source) => {
             Err(UndoKeep::SourceGone)
@@ -422,18 +468,18 @@ fn on_missing_drive(path: &Path) -> bool {
     drive.is_some_and(|name| !Path::new("/Volumes").join(name).exists())
 }
 
-/// Checks that the file at `file.to` is still the one the action left there.
-fn check_same(file: &LoggedAction) -> Result<Stamp, UndoKeep> {
-    let (stamp, hash) = identify(&file.to).map_err(|err| match err.kind() {
-        io::ErrorKind::NotFound if on_missing_drive(&file.to) => UndoKeep::DriveMissing,
+/// Checks that the file at `path` is still the one that was logged there.
+fn check_same(path: &Path, hash: &str, id: (u64, u64)) -> Result<Stamp, UndoKeep> {
+    let (stamp, found) = identify(path).map_err(|err| match err.kind() {
+        io::ErrorKind::NotFound if on_missing_drive(path) => UndoKeep::DriveMissing,
         io::ErrorKind::NotFound => UndoKeep::Gone,
         // `open_no_follow` refuses a symlink, so a file swapped for a link lands here.
         _ => UndoKeep::Unreadable,
     })?;
-    if stamp.id != (file.dev, file.ino) {
+    if stamp.id != id {
         return Err(UndoKeep::Replaced);
     }
-    if hash != file.hash {
+    if found != hash {
         return Err(UndoKeep::Changed);
     }
     Ok(stamp)

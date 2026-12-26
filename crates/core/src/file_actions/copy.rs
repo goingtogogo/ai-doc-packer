@@ -2,7 +2,7 @@
 //! and never costs the user a file. When it is not certain that a file is ours, it stays.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufRead, BufReader, Read, Seek};
+use std::io::{self, BufRead, BufReader, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 
 use rusqlite::Connection;
@@ -18,13 +18,39 @@ use crate::apply::{
 use crate::db::{DbError, IndexDb, forget_unfinished, index_copy, log_action};
 use crate::index::{self, IndexedFile, file_name};
 
-/// What is copied, and how the finished copy is logged.
-pub(super) struct Job<'a> {
-    pub(super) db: &'a IndexDb,
-    pub(super) operation_id: i64,
-    pub(super) from: &'a str,
-    pub(super) folder: &'a Path,
-    pub(super) add_to_index: bool,
+/// One new file: where its bytes come from, its name, and how it is logged once finished.
+pub(crate) struct Job<'a> {
+    pub(crate) db: &'a IndexDb,
+    pub(crate) operation_id: i64,
+    pub(crate) content: Content<'a>,
+    pub(crate) folder: &'a Path,
+    /// Its name; a taken one gets a suffix.
+    pub(crate) stem: &'a str,
+    pub(crate) ext: &'a str,
+    pub(crate) log_as: LogAs,
+}
+
+pub(crate) enum Content<'a> {
+    /// The path of the user's file to copy. Only read.
+    CopyOf(&'a str),
+    /// Bytes the app made itself, like Apply's `README.txt`.
+    Bytes(&'a [u8]),
+}
+
+impl Content<'_> {
+    fn source(&self) -> Option<&str> {
+        match self {
+            Content::CopyOf(source) => Some(source),
+            Content::Bytes(_) => None,
+        }
+    }
+}
+
+pub(crate) enum LogAs {
+    /// A copy the user made in the list.
+    UserCopy { add_to_index: bool },
+    /// A file of a pack Apply.
+    Apply,
 }
 
 pub(super) fn copy_one(
@@ -34,19 +60,31 @@ pub(super) fn copy_one(
     folder: &Path,
     add_to_index: bool,
 ) -> Result<DoneFile, SkipReason> {
-    let job = Job {
+    let name = file_name(&from);
+    let (stem, ext) = split_name(&name);
+    let made = make_file(&Job {
         db,
         operation_id,
-        from: from.to_str().ok_or(SkipReason::NotUtf8)?,
+        content: Content::CopyOf(from.to_str().ok_or(SkipReason::NotUtf8)?),
         folder,
-        add_to_index,
-    };
-    let mut hidden = start_copy(&job)?;
-    let copied = finish_copy(&job, &mut hidden);
+        stem,
+        ext,
+        log_as: LogAs::UserCopy { add_to_index },
+    })?;
+    Ok(DoneFile {
+        to: made.path,
+        from,
+    })
+}
+
+/// Makes and logs the new file. The folder must exist and be absolute.
+pub(crate) fn make_file(job: &Job) -> Result<IndexedFile, SkipReason> {
+    let mut hidden = start_copy(job)?;
+    let made = finish_copy(job, &mut hidden);
     // After a rename this only clears the log row. Without one (exFAT, FAT, or a failure) the
     // hidden file is still there and goes too.
-    discard_hidden(db, &hidden);
-    Ok(DoneFile { to: copied?, from })
+    discard_hidden(job.db, &hidden);
+    made
 }
 
 /// A copy being written under a hidden name, which the index skips, so quitting half-way
@@ -62,7 +100,11 @@ pub(super) fn start_copy(job: &Job) -> Result<Hidden, SkipReason> {
         .join(format!(".doc-packer-{}.part", Uuid::new_v4()));
     let path_text = path.to_str().ok_or(SkipReason::NotUtf8)?;
     job.db
-        .log_unfinished(job.operation_id, job.from, path_text)
+        .log_unfinished(
+            job.operation_id,
+            job.content.source().unwrap_or_default(),
+            path_text,
+        )
         .map_err(failed)?;
     match OpenOptions::new().write(true).create_new(true).open(&path) {
         Ok(file) => {
@@ -77,42 +119,45 @@ pub(super) fn start_copy(job: &Job) -> Result<Hidden, SkipReason> {
     }
 }
 
-/// Writes the bytes, then gives the copy its real name and logs it. Returns the new path.
-pub(super) fn finish_copy(job: &Job, hidden: &mut Hidden) -> Result<PathBuf, SkipReason> {
-    let hash = copy_and_hash(Path::new(job.from), &mut hidden.file).map_err(copy_reason)?;
+/// Writes the bytes, then gives the copy its real name and logs it.
+pub(super) fn finish_copy(job: &Job, hidden: &mut Hidden) -> Result<IndexedFile, SkipReason> {
+    let hash = match job.content {
+        Content::CopyOf(source) => {
+            copy_and_hash(Path::new(source), &mut hidden.file).map_err(copy_reason)?
+        }
+        Content::Bytes(bytes) => {
+            hidden.file.write_all(bytes).map_err(io_reason)?;
+            blake3::hash(bytes).to_hex().to_string()
+        }
+    };
     save_to_disk(&hidden.file).map_err(io_reason)?;
     let (mut copy, id) = describe(&hidden.file, hash).map_err(failed)?;
-    let name = file_name(Path::new(job.from));
-    let (stem, ext) = split_name(&name);
     for n in 1..=MAX_SUFFIX {
-        copy.path = job.folder.join(suffixed_name(stem, ext, n));
+        copy.path = job.folder.join(suffixed_name(job.stem, job.ext, n));
         let named = move_logged(job.db, &hidden.path, &copy.path, |conn| {
             log_copy(conn, job, &copy, id)
         });
         return match named {
-            Ok(()) => Ok(copy.path),
+            Ok(()) => Ok(copy),
             Err(MoveFail::Taken) => continue,
-            Err(MoveFail::Unsupported) => copy_to_final_name(job, &hidden.path, stem, ext),
+            Err(MoveFail::Unsupported) => copy_to_final_name(job, &hidden.path),
             Err(MoveFail::OtherDisk) => Err(SkipReason::OtherDisk),
             Err(MoveFail::Refused(err)) => Err(folder_reason(err)),
             Err(MoveFail::LeftAsIs) => Err(SkipReason::ChangedMeanwhile(copy.path)),
             Err(MoveFail::Failed(message)) => Err(SkipReason::Failed(message)),
         };
     }
-    Err(SkipReason::Failed(format!("no free name for {name}")))
+    Err(SkipReason::Failed(format!("no free name for {}", job.stem)))
 }
 
 /// For disks that cannot rename without the risk of overwriting (exFAT and FAT USB sticks):
 /// the complete hidden copy is copied once more, straight to its real name.
-pub(super) fn copy_to_final_name(
-    job: &Job,
-    hidden: &Path,
-    stem: &str,
-    ext: &str,
-) -> Result<PathBuf, SkipReason> {
-    let (to, mut file) = create_new_with_suffix(job.folder, stem, ext).map_err(create_reason)?;
-    let Err(reason) = write_final(job, hidden, &to, &mut file) else {
-        return Ok(to);
+pub(super) fn copy_to_final_name(job: &Job, hidden: &Path) -> Result<IndexedFile, SkipReason> {
+    let (to, mut file) =
+        create_new_with_suffix(job.folder, job.stem, job.ext).map_err(create_reason)?;
+    let reason = match write_final(job, hidden, &to, &mut file) {
+        Ok(copy) => return Ok(copy),
+        Err(reason) => reason,
     };
     let removed = match file_id(&file) {
         Ok((_, ino)) => remove_half_written(hidden, &to, ino),
@@ -134,7 +179,12 @@ pub(super) fn copy_to_final_name(
 }
 
 /// Writes and logs the copy at its real name `to`, marked as half-written until it is done.
-fn write_final(job: &Job, hidden: &Path, to: &Path, file: &mut File) -> Result<(), SkipReason> {
+fn write_final(
+    job: &Job,
+    hidden: &Path,
+    to: &Path,
+    file: &mut File,
+) -> Result<IndexedFile, SkipReason> {
     let _ = file.try_lock();
     // These disks give a file its lasting inode with its first byte, so that goes first.
     let mut first_byte = index::open_no_follow(hidden).map_err(io_reason)?.take(1);
@@ -154,7 +204,8 @@ fn write_final(job: &Job, hidden: &Path, to: &Path, file: &mut File) -> Result<(
     let tx = job.db.transaction().map_err(failed)?;
     forget_unfinished(&tx, &to_text).map_err(failed)?;
     log_copy(&tx, job, &copy, id).map_err(failed)?;
-    tx.commit().map_err(failed)
+    tx.commit().map_err(failed)?;
+    Ok(copy)
 }
 
 /// Waits until the bytes are on the disk, so a power cut never leaves a named but empty copy.
@@ -185,11 +236,21 @@ fn log_copy(
     id: (u64, u64),
 ) -> Result<(), DbError> {
     let to = copy.path.to_string_lossy();
-    log_action(conn, job.operation_id, job.from, &to, &copy.hash, id)?;
-    if job.add_to_index {
-        index_copy(conn, copy, &to)?;
+    let source = job.content.source();
+    match job.log_as {
+        // `conn` is this same connection, so the row is part of the caller's transaction.
+        LogAs::Apply => job
+            .db
+            .log_created_file(job.operation_id, &to, source, &copy.hash, id),
+        LogAs::UserCopy { add_to_index } => {
+            let from = source.unwrap_or_default();
+            log_action(conn, job.operation_id, from, &to, &copy.hash, id)?;
+            if add_to_index {
+                index_copy(conn, copy, &to)?;
+            }
+            Ok(())
+        }
     }
-    Ok(())
 }
 
 /// Why the finished hidden copy could not get its real name: the folder, not the original.

@@ -261,7 +261,7 @@ fn where_to(verb: &str, from: &Path, to: &Path) -> String {
     }
 }
 
-fn skip_text(verb: &str, reason: &SkipReason) -> String {
+pub(crate) fn skip_text(verb: &str, reason: &SkipReason) -> String {
     let verb = verb.to_lowercase();
     match reason {
         SkipReason::NotAFile => format!("not {verb}, only files can be {verb}"),

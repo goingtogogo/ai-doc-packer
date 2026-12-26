@@ -1,11 +1,15 @@
-//! Apply and undo (spec §7.7, ADR 0004). Sources are only read; new files use `create_new`
-//! so nothing is overwritten; undo deletes only unchanged files this apply logged.
+//! Apply and undo (spec §7.7, ADR 0004). Sources are only read, and nothing is overwritten;
+//! undo deletes only unchanged files this apply logged. Each file is made and removed the
+//! same safe way as a copy in the file list (ADR 0009).
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
-use crate::db::{DbError, IndexDb, LoggedFile, LoggedFileState};
+use crate::db::{DbError, IndexDb, LoggedFileState};
+use crate::file_actions::{
+    Content, CopyToRemove, Job, LogAs, SkipReason, UndoKeep, make_file, remove_copy,
+};
 use crate::index::{self, file_name};
 
 /// The documents to copy, in order. The planner (spec §7.4) will build this; until then
@@ -83,6 +87,11 @@ pub enum KeepReason {
     /// The file it was copied from is gone or has changed, so this copy may be the last
     /// one of that document. Undo never removes it (spec §7.7, ADR 0004).
     SourceGone,
+    /// Its original can't be read right now (its drive is ejected, or no permission). A later
+    /// undo tries again.
+    SourceUnreadable,
+    /// The copy itself is on a drive that is not connected. A later undo tries again.
+    DriveMissing,
     /// The user moved or renamed it in the file list, so it is theirs now (ADR 0009).
     MovedByYou,
     /// It matched, but deleting it failed (for example a read-only folder). Undo went on
@@ -102,6 +111,9 @@ pub enum ApplyError {
     BadSource { path: PathBuf },
     #[error("I/O error at {}: {source}", path.display())]
     Io { path: PathBuf, source: io::Error },
+    /// One file could not be made; `path` is its original, or `README.txt`.
+    #[error("{} was not copied: {reason}", path.display())]
+    NotCopied { path: PathBuf, reason: SkipReason },
     /// Every name from `-2` up to the limit was taken. Not expected in practice.
     #[error("no free name for {} in the target folder", name)]
     NoFreeName { name: String },
@@ -152,7 +164,7 @@ pub fn apply(db: &IndexDb, plan: &ApplyPlan, target_dir: &Path) -> Result<ApplyR
     }
 }
 
-/// The part of [`apply`] that creates files. Each file is logged as soon as it exists.
+/// The part of [`apply`] that creates files. Each file is logged as it gets its name.
 fn copy_all(
     db: &IndexDb,
     operation_id: i64,
@@ -164,73 +176,44 @@ fn copy_all(
     let mut checklist = Vec::new();
 
     for (index, item) in plan.items.iter().enumerate() {
-        let stem = format!("{:02}-{}", index + 1, slug(&item.name));
-        let ext = extension(&item.source);
-        let (path, mut dest) = create_new_with_suffix(target_dir, &stem, &ext)?;
-        let copied = copy_and_hash(&item.source, &mut dest).and_then(|hash| {
-            let id = file_id(&dest).map_err(|source| ApplyError::Io {
-                path: path.clone(),
-                source,
-            })?;
-            Ok((hash, id))
+        let made = make_file(&Job {
+            db,
+            operation_id,
+            content: Content::CopyOf(utf8(&item.source)?),
+            folder: target_dir,
+            stem: &format!("{:02}-{}", index + 1, slug(&item.name)),
+            ext: &extension(&item.source),
+            log_as: LogAs::Apply,
         });
-        let (hash, id) = match copied {
-            Ok(copied) => copied,
-            Err(err) => {
-                // A half-written copy we made a moment ago with `create_new`: it is ours,
-                // has no valid hash to log, and must not be left behind unlogged.
-                let _ = fs::remove_file(&path);
-                return Err(err);
-            }
-        };
-        record(db, operation_id, &path, Some(&item.source), hash, id, files)?;
-        checklist.push((file_name(&path), item.label.clone()));
+        let made = made.map_err(|reason| ApplyError::NotCopied {
+            path: item.source.clone(),
+            reason,
+        })?;
+        checklist.push((file_name(&made.path), item.label.clone()));
+        files.push(CreatedFile {
+            path: made.path,
+            source: Some(item.source.clone()),
+            hash: made.hash,
+        });
     }
 
-    let readme = readme_text(&plan.title, &checklist);
-    let (path, mut dest) = create_new_with_suffix(target_dir, "README", "txt")?;
-    let id = match dest
-        .write_all(readme.as_bytes())
-        .and_then(|()| file_id(&dest))
-    {
-        Ok(id) => id,
-        Err(source) => {
-            let _ = fs::remove_file(&path);
-            return Err(ApplyError::Io { path, source });
-        }
-    };
-    let hash = blake3::hash(readme.as_bytes()).to_hex().to_string();
-    record(db, operation_id, &path, None, hash, id, files)
-}
-
-/// Log a created file and add it to the report. If the log write fails the file is
-/// removed again, so no file we made is ever left unlogged.
-fn record(
-    db: &IndexDb,
-    operation_id: i64,
-    path: &Path,
-    source: Option<&Path>,
-    hash: String,
-    id: (u64, u64),
-    files: &mut Vec<CreatedFile>,
-) -> Result<(), ApplyError> {
-    // Both were checked for UTF-8 before the apply started.
-    let source_text = source.map(|s| s.to_string_lossy());
-    let logged = db.log_created_file(
+    let readme = make_file(&Job {
+        db,
         operation_id,
-        &path.to_string_lossy(),
-        source_text.as_deref(),
-        &hash,
-        id,
-    );
-    if let Err(err) = logged {
-        let _ = fs::remove_file(path);
-        return Err(err.into());
-    }
+        content: Content::Bytes(readme_text(&plan.title, &checklist).as_bytes()),
+        folder: target_dir,
+        stem: "README",
+        ext: "txt",
+        log_as: LogAs::Apply,
+    });
+    let readme = readme.map_err(|reason| ApplyError::NotCopied {
+        path: target_dir.join("README.txt"),
+        reason,
+    })?;
     files.push(CreatedFile {
-        path: path.to_path_buf(),
-        source: source.map(Path::to_path_buf),
-        hash,
+        path: readme.path,
+        source: None,
+        hash: readme.hash,
     });
     Ok(())
 }
@@ -263,62 +246,45 @@ pub fn undo(db: &IndexDb, operation_id: i64) -> Result<UndoReport, ApplyError> {
             });
             continue;
         }
-        let reason = match keep_reason(&file) {
-            Ok(reason) => reason,
-            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+        let copy = CopyToRemove {
+            path: &file.path,
+            source: file.source.as_deref(),
+            hash: &file.hash,
+            id: (file.dev, file.ino),
+        };
+        let removed = remove_copy(db, &copy, |_| {
+            db.set_file_state(operation_id, &path_text, LoggedFileState::Removed)
+        });
+        match removed {
+            Ok(()) => report.removed.push(file.path),
+            Err(UndoKeep::Gone) => {
                 db.set_file_state(operation_id, &path_text, LoggedFileState::Missing)?;
                 report.missing.push(file.path);
-                continue;
-            }
-            // `open_no_follow` refuses a symlink, so a file swapped for a link lands here
-            // and is kept, never followed.
-            Err(_) => Some(KeepReason::Unreadable),
-        };
-        if let Some(reason) = reason {
-            report.kept.push(KeptFile {
-                path: file.path,
-                reason,
-            });
-            continue;
-        }
-        // An edit between the check and this delete would be lost. Accepted in ADR 0004: closing
-        // the gap needs OS file locks, for a microsecond window on our own copy.
-        match fs::remove_file(&file.path) {
-            Ok(()) => {
-                db.set_file_state(operation_id, &path_text, LoggedFileState::Removed)?;
-                report.removed.push(file.path);
             }
             // One file that cannot be deleted must not stop the rest of the undo.
-            Err(_) => report.kept.push(KeptFile {
+            Err(reason) => report.kept.push(KeptFile {
                 path: file.path,
-                reason: KeepReason::CouldNotRemove,
+                reason: keep_reason(reason),
             }),
         }
     }
     Ok(report)
 }
 
-/// Why undo must keep `file`, or `None` if it may delete it. An error means the file
-/// could not be opened (`NotFound`: it is gone).
-fn keep_reason(file: &LoggedFile) -> io::Result<Option<KeepReason>> {
-    // Identity and hash come from one open handle, so they describe the same file.
-    let mut handle = index::open_no_follow(&file.path)?;
-    if file_id(&handle)? != (file.dev, file.ino) {
-        return Ok(Some(KeepReason::Replaced));
+fn keep_reason(reason: UndoKeep) -> KeepReason {
+    match reason {
+        UndoKeep::Changed => KeepReason::Changed,
+        UndoKeep::Replaced => KeepReason::Replaced,
+        UndoKeep::Unreadable => KeepReason::Unreadable,
+        UndoKeep::SourceGone => KeepReason::SourceGone,
+        UndoKeep::SourceUnreadable | UndoKeep::SourceNoPermission => KeepReason::SourceUnreadable,
+        UndoKeep::DriveMissing => KeepReason::DriveMissing,
+        // The last two are for moves only.
+        UndoKeep::Gone
+        | UndoKeep::Failed(_)
+        | UndoKeep::OldPlaceTaken
+        | UndoKeep::OutsideFolders => KeepReason::CouldNotRemove,
     }
-    let mut hasher = blake3::Hasher::new();
-    hasher.update_reader(&mut handle)?;
-    if hasher.finalize().to_hex().as_str() != file.hash {
-        return Ok(Some(KeepReason::Changed));
-    }
-    // A copy may be deleted only while its source still holds the same bytes, so undo
-    // never removes the last copy of a document. The README has no source.
-    if let Some(source) = &file.source
-        && !source_unchanged(source, &file.hash)
-    {
-        return Ok(Some(KeepReason::SourceGone));
-    }
-    Ok(None)
 }
 
 /// The device and inode of an open file: which file it is, not what it holds.
@@ -445,11 +411,6 @@ fn extension(source: &Path) -> String {
     } else {
         String::new()
     }
-}
-
-/// True while `source` still holds the bytes with `hash`, so a copy of it is not the last.
-pub(crate) fn source_unchanged(source: &Path, hash: &str) -> bool {
-    matches!(index::hash_file(source), Ok(found) if found.hash == hash)
 }
 
 /// The checklist written next to the copies.
