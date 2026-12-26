@@ -587,6 +587,8 @@ fn newest_is_action(action: Option<i64>, apply: Option<i64>) -> bool {
 }
 
 #[cfg(test)]
+mod drop_tests;
+#[cfg(test)]
 mod window_tests;
 
 #[cfg(test)]

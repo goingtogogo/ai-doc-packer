@@ -324,15 +324,24 @@ fn keep_reason(file: &LoggedFile) -> io::Result<Option<KeepReason>> {
 /// The device and inode of an open file: which file it is, not what it holds.
 #[cfg(unix)]
 pub(crate) fn file_id(file: &File) -> io::Result<(u64, u64)> {
+    Ok(meta_id(&file.metadata()?))
+}
+
+#[cfg(unix)]
+pub(crate) fn meta_id(meta: &fs::Metadata) -> (u64, u64) {
     use std::os::unix::fs::MetadataExt;
-    let meta = file.metadata()?;
-    Ok((meta.dev(), meta.ino()))
+    (meta.dev(), meta.ino())
 }
 
 /// Non-unix builds (none ship yet) have no inode; the hash check still applies.
 #[cfg(not(unix))]
 pub(crate) fn file_id(_file: &File) -> io::Result<(u64, u64)> {
     Ok((0, 0))
+}
+
+#[cfg(not(unix))]
+pub(crate) fn meta_id(_meta: &fs::Metadata) -> (u64, u64) {
+    (0, 0)
 }
 
 /// A source must be a plain file (not a folder or symlink) with a UTF-8 path.

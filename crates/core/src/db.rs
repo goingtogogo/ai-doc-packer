@@ -18,7 +18,7 @@ mod traces;
 
 pub use file_actions::{ActionKind, LoggedAction};
 pub(crate) use file_actions::{
-    follow_move, give_back_to_apply, index_copy, log_action, set_undone, unindex,
+    follow_move, forget_unfinished, give_back_to_apply, index_copy, log_action, set_undone, unindex,
 };
 pub use files::{DuplicateGroup, ReindexProgress, ReindexReport, ReindexStep};
 use migrations::migrate;
