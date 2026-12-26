@@ -1,5 +1,6 @@
-//! The user's own moves, renames and copies in the file list (ADR 0009). Pack Apply shares
-//! only `make_file` and `remove_copy`; the agent calls nothing here.
+//! The user's own moves, renames and copies in the file list (ADR 0009), and the filled copies
+//! of forms they save (ADR 0010). Pack Apply shares only `make_file` and `remove_copy`; the
+//! agent calls nothing here.
 
 use std::fs;
 use std::io;
@@ -15,6 +16,7 @@ use crate::db::{
     unindex,
 };
 use crate::index::{self, file_name, has_supported_extension, is_hidden_name};
+use crate::preview::{shortened, text_length};
 
 mod copy;
 
@@ -126,6 +128,8 @@ pub enum UndoKeep {
     Gone,
     /// Its content changed since the action.
     Changed,
+    /// A filled form. No other file holds what the user typed (ADR 0010).
+    OnlyCopy,
     /// Another file (another inode) now sits at the path.
     Replaced,
     /// It could not be opened to check it.
@@ -259,6 +263,58 @@ pub fn copy_dropped_files(
     )
 }
 
+/// Saves `pdf`, the form at `original` with the user's values in it, next to it as
+/// `form (filled).pdf`; a taken name gets a suffix. The original is not even opened.
+pub fn save_filled_copy(
+    db: &IndexDb,
+    roots: &[PathBuf],
+    original: &Path,
+    pdf: &[u8],
+) -> Result<ActionReport, ActionError> {
+    let folder = check_target(original.parent().unwrap_or(Path::new("")), roots)?;
+    let original_text = utf8(original)?;
+    let name = file_name(original);
+    let (stem, ext) = split_name(&name);
+    let save = |operation_id, _: &Path| {
+        let made = make_file(&Job {
+            db,
+            operation_id,
+            content: Content::Filled {
+                original: original_text,
+                pdf,
+            },
+            folder: &folder,
+            stem: &filled_name(stem, ext),
+            ext,
+            // Left out of the index, so the next re-index finds it as new and it gets a label.
+            log_as: LogAs::UserCopy {
+                add_to_index: false,
+            },
+        })?;
+        Ok(DoneFile {
+            from: original.to_path_buf(),
+            to: made.path,
+        })
+    };
+    run_each(
+        db,
+        ActionKind::Fill,
+        &folder,
+        &[original.to_path_buf()],
+        save,
+    )
+}
+
+/// The name of a filled copy, without its ending. Shortened if the form's own name is so long
+/// that no disk would take the new one.
+fn filled_name(stem: &str, ext: &str) -> String {
+    const LONGEST: usize = 255;
+    const ADDED: &str = " (filled)";
+    let after = format!("{ADDED}-{MAX_SUFFIX}.{ext}");
+    let room = LONGEST.saturating_sub(text_length(&after));
+    format!("{}{ADDED}", shortened(stem, room).trim_end())
+}
+
 /// Logs one operation of `kind` into `folder`, then runs `one` on each file. A file it
 /// refuses is skipped and reported; the others go on.
 fn run_each(
@@ -286,8 +342,9 @@ fn run_each(
     Ok(report)
 }
 
-/// Undo a move, rename or copy: put each moved file back, or remove each copy, if it is
-/// still the same file with the same bytes and inside the added `roots`. Safe to call again.
+/// Undo a move, rename or copy: put each moved file back, or remove each copy, if it is still the
+/// same file with the same bytes and inside the added `roots`. A filled copy always stays. Safe
+/// to call again.
 pub fn undo_action(
     db: &IndexDb,
     roots: &[PathBuf],
@@ -310,13 +367,16 @@ pub fn undo_action(
         }
         // A folder taken off the list, or swapped for a link to elsewhere, is not ours.
         let still_inside = |path: &Path| inside(&resolve_folder(path), roots);
-        let moved_back_outside = kind != ActionKind::Copy && !still_inside(&file.from);
-        let outcome = if !still_inside(&file.to) || moved_back_outside {
+        let is_move = matches!(kind, ActionKind::Move | ActionKind::Rename);
+        let moved_back_outside = is_move && !still_inside(&file.from);
+        let outcome = if kind == ActionKind::Fill {
+            Err(why_filled_copy_stays(&file.to))
+        } else if !still_inside(&file.to) || moved_back_outside {
             Err(UndoKeep::OutsideFolders)
         } else {
             match kind {
                 ActionKind::Copy => undo_copy(db, operation_id, file),
-                ActionKind::Move | ActionKind::Rename => undo_move(db, operation_id, file),
+                _ => undo_move(db, operation_id, file),
             }
         };
         match outcome {
@@ -389,6 +449,16 @@ fn undo_move(db: &IndexDb, operation_id: i64, file: &LoggedAction) -> Result<(),
         Err(MoveFail::Refused(err)) => Err(UndoKeep::Failed(err.to_string())),
         Err(MoveFail::LeftAsIs) => Err(UndoKeep::Changed),
         Err(MoveFail::Failed(err)) => Err(log_keep(err)),
+    }
+}
+
+/// It is only looked for, never opened or changed.
+fn why_filled_copy_stays(copy: &Path) -> UndoKeep {
+    match fs::symlink_metadata(copy) {
+        Err(err) if err.kind() == io::ErrorKind::NotFound && !on_missing_drive(copy) => {
+            UndoKeep::Gone
+        }
+        _ => UndoKeep::OnlyCopy,
     }
 }
 

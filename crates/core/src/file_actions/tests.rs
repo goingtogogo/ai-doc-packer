@@ -7,6 +7,7 @@ use tempfile::TempDir;
 
 mod apply_safety;
 mod file_safety;
+mod filled_copy;
 mod quit_half_way;
 
 thread_local! {

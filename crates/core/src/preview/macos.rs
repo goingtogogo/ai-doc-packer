@@ -13,7 +13,7 @@ use objc2_core_graphics::{
     CGBitmapContextCreate, CGColorSpace, CGContext, CGDataProvider, CGImage, CGImageAlphaInfo,
     CGImageByteOrderInfo, CGInterpolationQuality, kCGColorSpaceSRGB,
 };
-use objc2_foundation::{NSArray, NSURL};
+use objc2_foundation::{NSArray, NSData, NSURL};
 use objc2_image_io::{
     CGImageSource, kCGImagePropertyOrientation, kCGImagePropertyPixelHeight,
     kCGImagePropertyPixelWidth, kCGImageSourceCreateThumbnailFromImageAlways,
@@ -40,6 +40,20 @@ impl PreviewFile {
             Some(FileKind::Pdf) => open_pdf(path),
             Some(FileKind::Png | FileKind::Jpeg | FileKind::Heic) => open_image(path),
             None => Err(PreviewError::CantShow),
+        });
+        opened
+            .unwrap_or(Err(PreviewError::CantShow))
+            .map(PreviewFile)
+    }
+
+    /// A PDF already in memory, such as a filled form.
+    pub fn from_pdf(bytes: &[u8]) -> Result<PreviewFile, PreviewError> {
+        let opened = guarded(|| {
+            // SAFETY: plain data; PDFKit returns nothing if it can't read it.
+            let doc = unsafe {
+                PDFDocument::initWithData(PDFDocument::alloc(), &NSData::with_bytes(bytes))
+            };
+            unlocked(doc)
         });
         opened
             .unwrap_or(Err(PreviewError::CantShow))
@@ -106,8 +120,11 @@ pub fn guarded<T>(run: impl FnOnce() -> T) -> Option<T> {
 fn open_pdf(path: &Path) -> Result<Kind, PreviewError> {
     let url = NSURL::from_file_path(path).ok_or(PreviewError::CantShow)?;
     // SAFETY: a valid file URL; PDFKit returns nothing for a file it can't read.
-    let doc = unsafe { PDFDocument::initWithURL(PDFDocument::alloc(), &url) }
-        .ok_or(PreviewError::CantShow)?;
+    unlocked(unsafe { PDFDocument::initWithURL(PDFDocument::alloc(), &url) })
+}
+
+fn unlocked(doc: Option<Retained<PDFDocument>>) -> Result<Kind, PreviewError> {
+    let doc = doc.ok_or(PreviewError::CantShow)?;
     // SAFETY: plain reads. A locked PDF opens but draws blank pages, so ask first.
     if unsafe { doc.isLocked() } {
         return Err(PreviewError::Locked);

@@ -8,11 +8,12 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use async_channel::Receiver;
-use doc_packer_core::preview::{Area, PageSize, PreviewError};
+use doc_packer_core::preview::{Area, BoxId, PageSize, PreviewError, Value};
 use gpui_kit::{RenderImage, SharedString};
 
 use super::cache::{Cache, FileVersion, PictureKey};
 use super::drawer::{Done, Drawer, Job};
+use super::form::{Form, Made, ToFill, Values};
 use super::texts::Texts;
 use crate::file_kind::FileKind;
 use crate::rows::{Confidence, Row};
@@ -104,8 +105,11 @@ pub struct Change {
 
 pub struct State {
     shown: Option<Shown>,
-    /// Always about the shown file.
+    /// Always about the shown file, like `form`.
     texts: Texts,
+    form: Form,
+    /// A tick or a choice had to go back to what it was.
+    went_back: bool,
     look: Look,
     /// The files above and below the shown one.
     beside: Vec<PathBuf>,
@@ -127,6 +131,8 @@ impl State {
         let state = State {
             shown: None,
             texts: Texts::default(),
+            form: Form::default(),
+            went_back: false,
             look: Look::default(),
             beside: Vec::new(),
             ahead: Vec::new(),
@@ -181,6 +187,63 @@ impl State {
         changed
     }
 
+    pub fn form(&self) -> &Form {
+        &self.form
+    }
+
+    /// A tick or a choice the user made just now can't go into the PDF.
+    pub fn went_back(&self) -> bool {
+        self.went_back
+    }
+
+    /// The user went into a text box, or left the one they were in.
+    pub fn type_in(&mut self, id: Option<BoxId>) {
+        self.form.type_in(id);
+        self.ask();
+    }
+
+    pub fn fill_in(&mut self, id: BoxId, value: Value) {
+        self.went_back = false;
+        self.form.fill_in(id, value);
+        self.ask();
+    }
+
+    /// The path of the form and what the filled PDF is made from, if there is any.
+    pub fn to_fill(&self) -> Option<ToFill> {
+        self.form.to_fill(self.shown.as_ref()?.file.as_ref()?)
+    }
+
+    pub fn form_saved(&mut self, values: Arc<Values>) {
+        self.form.saved(values);
+        self.look_again(); // it may have been edited while it had unsaved values
+    }
+
+    /// Takes the PDF made from these values; false if the user has filled in more since.
+    pub fn form_made(&mut self, values: &Arc<Values>, made: Made) -> bool {
+        let Some(went_back) = self.form.take_made(values, made) else {
+            return false;
+        };
+        self.went_back |= went_back;
+        self.ask();
+        // It may have been edited while it had unsaved values, and now it has none.
+        self.look_again();
+        true
+    }
+
+    /// Back to the form as it is on disk.
+    pub fn discard_form(&mut self) {
+        self.forget_form();
+        if !self.look_again() {
+            self.ask();
+        }
+    }
+
+    fn forget_form(&mut self) {
+        self.form = Form::default();
+        self.went_back = false;
+        self.cache.keep_filled(&[]);
+    }
+
     /// Where the view should go to show a new match.
     pub fn match_to_show(&mut self) -> Option<(usize, Area)> {
         self.texts.go_to()
@@ -202,6 +265,7 @@ impl State {
         let Some(details) = details else {
             let had_file = self.shown.take().is_some();
             self.texts = Texts::default();
+            self.forget_form();
             if had_file {
                 self.ahead.clear();
                 self.ask();
@@ -223,6 +287,7 @@ impl State {
         }
         let file = FileVersion::look_up(&details.path);
         self.texts = Texts::default();
+        self.forget_form();
         self.look = Look {
             width_px,
             ..Look::default()
@@ -236,6 +301,10 @@ impl State {
 
     /// Looks at the shown file on disk again; true if it was edited, deleted or downloaded.
     pub fn look_again(&mut self) -> bool {
+        // The unsaved values belong to the version in memory, whatever happens to the file.
+        if self.form.is_unsaved() {
+            return false;
+        }
         let Some(shown) = &self.shown else {
             return false;
         };
@@ -245,6 +314,7 @@ impl State {
         }
         let details = shown.details.clone();
         self.texts.file_changed();
+        self.forget_form();
         self.start(details, file);
         true
     }
@@ -276,6 +346,7 @@ impl State {
         }
         self.look = look;
         self.ask();
+        self.show_filled_pages();
         true
     }
 
@@ -328,12 +399,14 @@ impl State {
             if matches!(shown.content, Content::Opening) {
                 jobs.push(Job::Open(file.clone()));
             }
+            jobs.extend(self.form.fill_job(file));
             let look = &self.look;
             let key = |page, width_px| PictureKey {
                 page,
                 width_px,
                 turns: look.turns,
                 file: file.clone(),
+                filled: self.form.filled().cloned(),
             };
             let can_draw = |page: &usize| !shown.failed_pages.contains(page);
             let beside = look
@@ -347,6 +420,8 @@ impl State {
             let beside = beside.filter(can_draw).map(page);
             jobs.extend(on_screen.map(Job::Draw));
             if is_pdf(&file.path) {
+                jobs.extend(self.form.box_jobs(file, look.on_screen.clone()));
+                jobs.extend(self.form.original_job(file));
                 jobs.extend(self.texts.selection_job(file));
                 jobs.extend(self.texts.link_jobs(file, look.on_screen.clone()));
             }
@@ -361,12 +436,14 @@ impl State {
                 width_px: *width_px,
                 turns: 0,
                 file: file.clone(),
+                filled: None,
             }));
         }
         // Searching a long file takes a while, so all drawing goes first.
         if let Some(shown) = &self.shown
             && let (Some(file), Content::Pages(sizes)) = (&shown.file, &shown.content)
         {
+            jobs.extend(self.form.other_box_jobs(file, sizes.len()));
             jobs.extend(self.texts.search_jobs(file, sizes.len()));
         }
         // What doesn't fit in memory with the more important ones is not drawn.
@@ -450,6 +527,33 @@ impl State {
                 }
                 taken
             }
+            Done::ReadOriginal { file, pdf } => {
+                let taken = self.is_shown(&file);
+                if taken {
+                    self.form.take_original(pdf);
+                    self.ask();
+                }
+                taken
+            }
+            Done::Filled { file, values, made } => {
+                self.is_shown(&file) && self.form_made(&values, made)
+            }
+            Done::Boxes {
+                file,
+                filled,
+                page,
+                boxes,
+            } => {
+                let taken = self.is_shown(&file);
+                if taken {
+                    self.form.take_boxes(page, filled, boxes);
+                    // The first boxes: the user can fill them in once the original is read.
+                    if self.form.original_job(&file).is_some() {
+                        self.ask();
+                    }
+                }
+                taken
+            }
             Done::Changed(file) => {
                 self.ahead.retain(|(ahead, _)| *ahead != file);
                 self.is_shown(&file) && self.look_again()
@@ -457,6 +561,11 @@ impl State {
             Done::Drawn { key, result } => {
                 let on_screen = self.is_shown(&key.file);
                 if !on_screen && !self.beside.contains(&key.file.path) {
+                    return false;
+                }
+                // Filled in with values the user has changed or discarded since.
+                let filled = key.filled.as_ref();
+                if filled.is_some() && filled != self.form.filled() {
                     return false;
                 }
                 match result {
@@ -483,8 +592,27 @@ impl State {
                         self.forget_text_if_failed();
                     }
                 }
+                self.show_filled_pages();
                 on_screen
             }
+        }
+    }
+
+    /// The pages with the newest values replace the ones before them all at once, when each
+    /// page and thumbnail on screen is drawn.
+    fn show_filled_pages(&mut self) {
+        let Some(shown) = &self.shown else { return };
+        let look = &self.look;
+        let is_on_screen = |key: &PictureKey| {
+            let is_thumb = key.width_px == look.thumb_width_px && look.thumbs.contains(&key.page);
+            shown.file.as_ref() == Some(&key.file)
+                && (is_thumb || look.on_screen.contains(&key.page))
+        };
+        let is_missing =
+            |key: &PictureKey| !self.cache.contains(key) && !shown.failed_pages.contains(&key.page);
+        let mut wanted = self.wanted.iter().filter(|key| is_on_screen(key));
+        if !wanted.any(is_missing) && self.form.put_on_screen() {
+            self.cache.keep_filled(&[self.form.filled()]);
         }
     }
 
@@ -527,6 +655,7 @@ impl State {
             width_px,
             turns: self.look.turns,
             file: file.clone(),
+            filled: self.form.on_screen().cloned(),
         };
         match self.cache.get(&key) {
             Some(picture) => Picture::Ready(picture),
@@ -535,7 +664,11 @@ impl State {
     }
 
     pub fn keep_only(&mut self, paths: &HashSet<&Path>) {
-        self.cache.retain(|path| paths.contains(path));
+        // A form with unsaved values stays until the user says what to do with them.
+        let form = self.path().filter(|_| self.form.is_unsaved());
+        let form = form.map(Path::to_path_buf);
+        self.cache
+            .retain(|path| paths.contains(path) || Some(path) == form.as_deref());
         self.beside.retain(|path| paths.contains(path.as_path()));
         self.ahead
             .retain(|(file, _)| paths.contains(file.path.as_path()));
@@ -559,6 +692,7 @@ impl State {
     pub fn clear(&mut self) {
         self.shown = None;
         self.texts = Texts::default();
+        self.forget_form();
         self.beside.clear();
         self.ahead.clear();
         self.broken.clear();
@@ -575,17 +709,17 @@ pub fn is_pdf(path: &Path) -> bool {
 mod tests {
     use super::*;
     use crate::preview::drawer;
-    use crate::preview::test_pdf::{blank_pdf, text_pdf};
+    use crate::preview::test_pdf::{blank_pdf, form_pdf, text_pdf};
     use crate::preview::texts::Count;
     use doc_packer_core::preview::{MAX_MATCHES, Spot};
 
     const WIDTH: u32 = 300;
 
-    /// The links of a page come after its picture, and most tests are not about them.
+    /// A page's links and form boxes come after its picture, and most tests are not about them.
     fn next_result(results: &Receiver<Done>) -> Done {
         loop {
             match drawer::next_result(results) {
-                Done::Links { .. } => {}
+                Done::Links { .. } | Done::Boxes { .. } => {}
                 done => return done,
             }
         }
@@ -1010,6 +1144,7 @@ mod tests {
                 width_px: WIDTH,
                 turns: 0,
                 file,
+                filled: None,
             },
             result: Err(PreviewError::CantShow),
         });
@@ -1257,5 +1392,144 @@ mod tests {
         assert_eq!(details.name, "scan.pdf");
         assert_eq!(details.doc_type, "Not classified yet");
         assert!(!details.unsure);
+    }
+
+    /// A form with both its pages and their thumbnails on screen, all drawn.
+    fn show_form(dir: &tempfile::TempDir) -> (State, Receiver<Done>) {
+        let path = dir.path().join("a.pdf");
+        std::fs::write(&path, form_pdf()).unwrap();
+        let (mut state, results) = State::new();
+        show(&mut state, path);
+        draw(&mut state, &results, 1);
+        state.look_at(Look {
+            on_screen: 0..2,
+            around: 0..2,
+            thumbs: 0..2,
+            thumb_width_px: 50,
+            ..state.look().clone()
+        });
+        take_until(&mut state, &results, |state| {
+            state.missing_and_bytes().0 == 0 && state.form().boxes(0).len() == 6
+        });
+        (state, results)
+    }
+
+    fn take_until(state: &mut State, results: &Receiver<Done>, ready: impl Fn(&State) -> bool) {
+        while !ready(state) {
+            state.drawn(drawer::next_result(results));
+        }
+    }
+
+    fn picture_of(state: &mut State, page: usize, width_px: u32) -> Arc<RenderImage> {
+        match state.picture(page, width_px) {
+            Picture::Ready(picture) => picture,
+            _ => panic!("page {page} is not drawn"),
+        }
+    }
+
+    const TICK: BoxId = BoxId { page: 0, index: 1 };
+
+    #[test]
+    fn the_pages_change_together_once_the_new_values_are_drawn() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let (mut state, results) = show_form(&dir);
+        let all = [(0, WIDTH), (1, WIDTH), (0, 50), (1, 50)];
+        let pictures = |state: &mut State| all.map(|(page, px)| picture_of(state, page, px).id);
+        let before = pictures(&mut state);
+        let bytes = state.missing_and_bytes().1;
+        for on in [true, false, true] {
+            state.fill_in(TICK, Value::Tick(on));
+            let old = pictures(&mut state);
+            while !state.form().is_shown() {
+                assert_eq!(pictures(&mut state), old);
+                state.drawn(drawer::next_result(&results));
+            }
+            let new = pictures(&mut state);
+            assert!(new.iter().all(|picture| !old.contains(picture)));
+            // The ones with older values don't pile up in memory.
+            assert_eq!(state.missing_and_bytes(), (0, 2 * bytes));
+        }
+        state.discard_form();
+        assert_eq!(pictures(&mut state), before);
+        assert!(!state.form().is_unsaved());
+    }
+
+    #[test]
+    fn what_was_discarded_never_comes_back() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let (mut state, results) = show_form(&dir);
+        state.fill_in(TICK, Value::Tick(true));
+        let bytes = state.missing_and_bytes().1;
+        // One page is drawn with the new values, but not looked at yet.
+        let late = loop {
+            let done = drawer::next_result(&results);
+            if matches!(&done, Done::Drawn { key, .. } if key.filled.is_some()) {
+                break done;
+            }
+            state.drawn(done);
+        };
+        state.discard_form();
+        assert!(!state.drawn(late));
+        assert_eq!(state.missing_and_bytes().1, bytes);
+        assert!(state.form().filled().is_none());
+        assert!(!state.form().is_unsaved());
+    }
+
+    #[test]
+    fn a_tick_that_goes_back_says_so_until_the_next_one() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let (mut state, results) = show_form(&dir);
+        state.fill_in(TICK, Value::Tick(true));
+        state.fill_in(BoxId { page: 0, index: 99 }, Value::Tick(true));
+        take_until(&mut state, &results, State::went_back);
+        assert!(state.to_fill().unwrap().values.list() == [(TICK, Value::Tick(true))]);
+        state.fill_in(TICK, Value::Tick(false));
+        assert!(!state.went_back());
+    }
+
+    /// Tab goes to boxes on pages the user has not seen yet.
+    #[test]
+    fn the_boxes_of_all_pages_are_read() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("a.pdf");
+        std::fs::write(&path, form_pdf()).unwrap();
+        let (mut state, results) = State::new();
+        show(&mut state, path);
+        assert_eq!(state.look().on_screen, 0..1);
+        take_until(&mut state, &results, |state| {
+            !state.form().boxes(1).is_empty()
+        });
+    }
+
+    #[test]
+    fn a_signed_form_is_found_when_its_original_is_read() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("a.pdf");
+        // As long as before, so the PDF stays whole.
+        let signed = form_pdf().replace("/FT /Tx /T (second)", "/FT /Sig /V <<>>   ");
+        std::fs::write(&path, signed).unwrap();
+        let (mut state, results) = State::new();
+        show(&mut state, path);
+        loop {
+            let done = drawer::next_result(&results);
+            if let Done::ReadOriginal { pdf, .. } = &done {
+                assert!(pdf.is_err());
+                break;
+            }
+            state.drawn(done);
+        }
+    }
+
+    #[test]
+    fn a_signed_form_shows_no_boxes() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let (mut state, _results) = show_form(&dir);
+        let file = state.shown().unwrap().file.clone().unwrap();
+        assert!(!state.form().boxes(0).is_empty());
+        state.drawn(Done::ReadOriginal {
+            file,
+            pdf: Err(doc_packer_core::preview::CantFill),
+        });
+        assert!(state.form().boxes(0).is_empty());
     }
 }

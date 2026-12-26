@@ -15,6 +15,8 @@ pub enum ActionKind {
     Move,
     Rename,
     Copy,
+    /// A filled form saved as a new file (ADR 0010).
+    Fill,
 }
 
 impl ActionKind {
@@ -23,6 +25,7 @@ impl ActionKind {
             ActionKind::Move => "move",
             ActionKind::Rename => "rename",
             ActionKind::Copy => "copy",
+            ActionKind::Fill => "fill",
         }
     }
 
@@ -31,13 +34,14 @@ impl ActionKind {
             "move" => Some(ActionKind::Move),
             "rename" => Some(ActionKind::Rename),
             "copy" => Some(ActionKind::Copy),
+            "fill" => Some(ActionKind::Fill),
             _ => None,
         }
     }
 }
 
 /// One file of an action, as logged. For a move or rename `from` is where it was; for a
-/// copy it is the file copied, which stays.
+/// copy it is the file copied, and for a filled copy the empty form; both stay.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoggedAction {
     pub from: PathBuf,
@@ -46,7 +50,8 @@ pub struct LoggedAction {
     pub hash: String,
     pub dev: u64,
     pub ino: u64,
-    /// False once an undo has put it back (move) or removed it (copy).
+    /// False once an undo has put it back (move) or removed it (copy). Undo never touches a
+    /// filled copy.
     pub done: bool,
 }
 
@@ -104,17 +109,20 @@ impl IndexDb {
     }
 
     /// Note the hidden file a copy is about to be written to, before it exists, so whatever
-    /// a quit leaves there is known to be ours.
+    /// a quit leaves there is known to be ours. `form` is the finished file if it is a filled
+    /// form. Its size goes into `dev`, as a file that is not there yet is on no disk.
     pub(crate) fn log_unfinished(
         &self,
         operation_id: i64,
         from: &str,
         unfinished: &str,
+        form: Option<&Finished>,
     ) -> Result<(), DbError> {
+        let (hash, size) = form.map_or(("", 0), |form| (form.hash.as_str(), form.size));
         self.conn.execute(
             "INSERT INTO file_actions (operation_id, from_path, to_path, hash, dev, ino, state)
-             VALUES (?1, ?2, ?3, '', 0, 0, 'copying')",
-            params![operation_id, from, unfinished],
+             VALUES (?1, ?2, ?3, ?4, ?5, 0, 'copying')",
+            params![operation_id, from, unfinished, hash, size as i64],
         )?;
         Ok(())
     }
@@ -166,6 +174,26 @@ impl IndexDb {
         Ok(original.map(PathBuf::from))
     }
 
+    /// The filled form that was being written to the hidden `path`, or `None` if something else
+    /// was.
+    pub(crate) fn finished_form_at(&self, path: &str) -> Result<Option<Finished>, DbError> {
+        let form = self
+            .conn
+            .query_row(
+                "SELECT hash, dev FROM file_actions
+                 WHERE to_path = ?1 AND state = 'copying' AND hash != ''",
+                params![path],
+                |row| {
+                    Ok(Finished {
+                        hash: row.get(0)?,
+                        size: row.get::<_, i64>(1)? as u64,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(form)
+    }
+
     /// The folder the user picked for the pack Apply that was writing the unfinished `path`,
     /// or `None` if a copy in the list was.
     pub(crate) fn apply_folder_of(&self, path: &str) -> Result<Option<PathBuf>, DbError> {
@@ -184,6 +212,13 @@ impl IndexDb {
     pub(crate) fn forget_unfinished(&self, path: &str) -> Result<(), DbError> {
         forget_unfinished(&self.conn, path)
     }
+}
+
+/// What a file will be once all its bytes are there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Finished {
+    pub hash: String,
+    pub size: u64,
 }
 
 /// A copy that was at its real name `path` before all its bytes were.

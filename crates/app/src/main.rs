@@ -24,6 +24,7 @@ mod meter;
 mod pipeline;
 mod plan_card;
 mod preview;
+mod quit_event;
 mod rows;
 mod selection;
 mod settings;
@@ -58,6 +59,7 @@ fn main() {
             dock_icon::set();
             keymap::bind_keys(cx);
             cx.on_action(|_: &keymap::Quit, cx| cx.quit());
+            quit_event::listen(cx);
             cx.set_menus(keymap::menus());
 
             // macOS keeps an app alive with no windows; for a one-window app, quit instead.

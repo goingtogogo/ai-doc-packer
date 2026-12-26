@@ -21,14 +21,19 @@ const WINDOW_CONTEXT: &str = "Root";
 /// Around the preview's buttons, so Space presses the one with the keyboard.
 pub const PREVIEW_BUTTONS_CONTEXT: &str = "PreviewButtons";
 
-/// The preview's key context while its search box has the keyboard, so Space, `/` and ⌘C go
-/// to the box, not to the preview or the list.
-pub const PREVIEW_SEARCH_CONTEXT: &str = "PreviewSearch";
+/// The preview's key context while its search box or a form box has the keyboard, so Space, `/`
+/// and ⌘C go to the box, not to the preview or the list.
+pub const PREVIEW_TYPING_CONTEXT: &str = "PreviewTyping";
+
+/// Around a form's text box, so Tab goes from box to box.
+pub const FORM_BOX_CONTEXT: &str = "FormBox";
 
 gpui_kit::actions!(
     preview,
     [
         CopyText,
+        NextBox,
+        PreviousBox,
         FindInFile,
         ZoomIn,
         ZoomOut,
@@ -118,8 +123,11 @@ fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-y", OpenInQuickLook, Some(PREVIEW_CONTEXT)),
         KeyBinding::new("escape", ClosePreview, Some(PREVIEW_CONTEXT)),
         // The text box passes Esc on when it has nothing to clear.
-        KeyBinding::new("escape", ClosePreview, Some(PREVIEW_SEARCH_CONTEXT)),
+        KeyBinding::new("escape", ClosePreview, Some(PREVIEW_TYPING_CONTEXT)),
         KeyBinding::new("cmd-c", CopyText, Some(PREVIEW_CONTEXT)),
+        // As deep as the text box's own Tab, and bound later, so these win.
+        KeyBinding::new("tab", NextBox, Some("FormBox > Input")),
+        KeyBinding::new("shift-tab", PreviousBox, Some("FormBox > Input")),
         KeyBinding::new("pageup", PageUp, Some(PREVIEW_CONTEXT)),
         KeyBinding::new("pagedown", PageDown, Some(PREVIEW_CONTEXT)),
         KeyBinding::new("home", ScrollToTop, Some(PREVIEW_CONTEXT)),
@@ -142,11 +150,10 @@ fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-o", AddFolder, None),
         KeyBinding::new("cmd-n", NewChat, None),
         KeyBinding::new("cmd-,", ToggleSettings, None),
-        // ⌘Z undoes the newest Apply, move, rename or copy. A text box keeps ⌘Z for its
-        // own undo and turns ⌘↩ into an event the view turns back into `ApplyPlan`.
         KeyBinding::new("cmd-enter", ApplyPlan, None),
-        KeyBinding::new("cmd-z", UndoApply, None),
-        // With no context, GPUI would run this before the preview's and the rename's Esc.
+        // With no context, GPUI would run these two before a text box's own undo, and before
+        // the preview's and the rename's Esc. ⌘Z undoes the newest Apply, move, rename or copy.
+        KeyBinding::new("cmd-z", UndoApply, Some(WINDOW_CONTEXT)),
         KeyBinding::new("escape", CloseSettings, Some(WINDOW_CONTEXT)),
         // The standard Mac keys; they also show next to their menu items.
         KeyBinding::new("cmd-q", Quit, None),
@@ -198,7 +205,7 @@ mod tests {
 
     #[test]
     fn esc_closes_the_preview_or_the_rename_before_settings() {
-        for context in [LIST_CONTEXT, PREVIEW_CONTEXT, PREVIEW_SEARCH_CONTEXT] {
+        for context in [LIST_CONTEXT, PREVIEW_CONTEXT, PREVIEW_TYPING_CONTEXT] {
             assert_eq!(
                 actions("escape", context),
                 ["file_list::ClosePreview", "app::CloseSettings"]
@@ -226,10 +233,24 @@ mod tests {
     }
 
     #[test]
+    fn cmd_z_in_a_text_box_is_for_the_box_first() {
+        let contexts = [WINDOW_CONTEXT, "Input"].map(|name| KeyContext::parse(name).unwrap());
+        // As the app starts: the text box's own keys first, then ours.
+        let own = KeyBinding::new("cmd-z", CopyText, Some("Input"));
+        let keymap = Keymap::new([vec![own], bindings()].concat());
+        let (found, _) =
+            keymap.bindings_for_input(&[Keystroke::parse("cmd-z").unwrap()], &contexts);
+        assert_eq!(found[0].action().name(), "preview::CopyText");
+        for context in [LIST_CONTEXT, PREVIEW_CONTEXT] {
+            assert_eq!(actions("cmd-z", context), ["app::UndoApply"]);
+        }
+    }
+
+    #[test]
     fn cmd_c_copies_text_on_the_page_and_files_in_the_list() {
         assert_eq!(actions("cmd-c", LIST_CONTEXT), ["file_list::CopyFiles"]);
         assert_eq!(actions("cmd-c", PREVIEW_CONTEXT), ["preview::CopyText"]);
-        assert!(actions("cmd-c", PREVIEW_SEARCH_CONTEXT).is_empty());
+        assert!(actions("cmd-c", PREVIEW_TYPING_CONTEXT).is_empty());
     }
 
     fn item_names(menu: &Menu) -> Vec<String> {

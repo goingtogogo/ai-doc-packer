@@ -5,12 +5,20 @@ use std::fs::Metadata;
 use std::path::Path;
 
 #[cfg(target_os = "macos")]
+mod forms;
+#[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
 mod text;
 #[cfg(target_os = "macos")]
+mod tick;
+#[cfg(target_os = "macos")]
+pub use forms::{fill, may_change};
+#[cfg(target_os = "macos")]
 pub use macos::{PreviewFile, guarded};
 
+#[cfg(all(test, target_os = "macos"))]
+mod form_tests;
 #[cfg(all(test, target_os = "macos"))]
 mod tests;
 #[cfg(all(test, target_os = "macos"))]
@@ -105,7 +113,7 @@ impl Spot {
     }
 }
 
-/// A box on a page, in the same shares as [`Spot`].
+/// A rectangle on a page, in the same shares as [`Spot`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Area {
     pub left: f64,
@@ -127,7 +135,62 @@ impl Area {
             height: (a.y - b.y).abs(),
         }
     }
+
+    #[cfg(target_os = "macos")]
+    fn is_usable(self) -> bool {
+        let Area { left, top, .. } = self;
+        let has_size = PageSize {
+            width: self.width,
+            height: self.height,
+        };
+        left.is_finite() && top.is_finite() && has_size.is_usable()
+    }
 }
+
+/// A form box: its page and its place among the page's form boxes, both from 0.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct BoxId {
+    pub page: usize,
+    pub index: usize,
+}
+
+/// A form box the user can fill in. No `Debug` here and below, as it holds what the user typed.
+#[derive(Clone, PartialEq)]
+pub struct FormBox {
+    pub id: BoxId,
+    /// Boxes with the same one share a value, or are the answers of one question.
+    pub field: String,
+    pub area: Area,
+    pub kind: BoxKind,
+}
+
+#[derive(Clone, PartialEq)]
+pub enum BoxKind {
+    Text {
+        value: String,
+        many_lines: bool,
+        max_length: Option<usize>,
+    },
+    /// A tick box, or one of several answers where only one can be on.
+    Tick { on: bool, can_untick: bool },
+    Choice {
+        options: Vec<String>,
+        chosen: Option<usize>,
+    },
+}
+
+/// What the user put in a box.
+#[derive(Clone, PartialEq, Eq)]
+pub enum Value {
+    Text(String),
+    Tick(bool),
+    /// The number of the option, from 0.
+    Choice(usize),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the form can't be filled in")]
+pub struct CantFill;
 
 /// Selected text and where it is, one area per line. It holds the document's words, so it is
 /// never logged and has no `Debug`.
@@ -189,6 +252,56 @@ impl PreviewFile {
     pub fn links(&self, _page: usize) -> Vec<Link> {
         Vec::new()
     }
+
+    pub fn from_pdf(_bytes: &[u8]) -> Result<PreviewFile, PreviewError> {
+        Err(PreviewError::CantShow)
+    }
+
+    pub fn form_boxes(&self, _page: usize) -> Vec<FormBox> {
+        Vec::new()
+    }
+
+    pub fn can_fill(&self) -> bool {
+        false
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn may_change(_original: &[u8]) -> bool {
+    false
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn fill(_original: &[u8], _values: &[(BoxId, Value)]) -> Result<Vec<u8>, CantFill> {
+    Err(CantFill)
+}
+
+/// A text's length as PDF and macOS count it: an emoji is two.
+pub fn text_length(text: &str) -> usize {
+    text.encode_utf16().count()
+}
+
+/// As much of the start of `text` as fits.
+pub fn shortened(text: &str, max_length: usize) -> String {
+    let mut left = max_length;
+    let fits = |letter: &char| {
+        let fits = letter.len_utf16() <= left;
+        left -= if fits { letter.len_utf16() } else { left };
+        fits
+    };
+    text.chars().take_while(fits).collect()
+}
+
+/// The bytes of a PDF the preview may open, for [`fill`].
+#[cfg(target_os = "macos")]
+pub fn read_pdf(path: &Path) -> Result<Vec<u8>, PreviewError> {
+    check_readable(path)?;
+    std::fs::read(path).map_err(|_| PreviewError::CantShow)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn read_pdf(_path: &Path) -> Result<Vec<u8>, PreviewError> {
+    Err(PreviewError::CantShow)
 }
 
 /// Refuses links, empty files and iCloud files that are not on this Mac: opening one of

@@ -15,7 +15,7 @@ use super::{
 use crate::apply::{
     ApplyError, MAX_SUFFIX, copy_and_hash, create_new_with_suffix, file_id, suffixed_name,
 };
-use crate::db::{DbError, IndexDb, forget_unfinished, index_copy, log_action};
+use crate::db::{DbError, Finished, IndexDb, forget_unfinished, index_copy, log_action};
 use crate::index::{self, IndexedFile, file_name};
 
 /// One new file: where its bytes come from, its name, and how it is logged once finished.
@@ -35,13 +35,27 @@ pub(crate) enum Content<'a> {
     CopyOf(&'a str),
     /// Bytes the app made itself, like Apply's `README.txt`.
     Bytes(&'a [u8]),
+    /// The user's form at `original`, filled in. No other file holds what the user typed.
+    Filled { original: &'a str, pdf: &'a [u8] },
 }
 
 impl Content<'_> {
     fn source(&self) -> Option<&str> {
         match self {
             Content::CopyOf(source) => Some(source),
+            Content::Filled { original, .. } => Some(original),
             Content::Bytes(_) => None,
+        }
+    }
+
+    /// What tells a whole filled form from a cut-off one after a quit.
+    fn finished_if_filled(&self) -> Option<Finished> {
+        match self {
+            Content::Filled { pdf, .. } => Some(Finished {
+                hash: blake3::hash(pdf).to_hex().to_string(),
+                size: pdf.len() as u64,
+            }),
+            Content::CopyOf(_) | Content::Bytes(_) => None,
         }
     }
 }
@@ -104,6 +118,7 @@ pub(super) fn start_copy(job: &Job) -> Result<Hidden, SkipReason> {
             job.operation_id,
             job.content.source().unwrap_or_default(),
             path_text,
+            job.content.finished_if_filled().as_ref(),
         )
         .map_err(log_reason)?;
     match OpenOptions::new().write(true).create_new(true).open(&path) {
@@ -125,7 +140,7 @@ pub(super) fn finish_copy(job: &Job, hidden: &mut Hidden) -> Result<IndexedFile,
         Content::CopyOf(source) => {
             copy_and_hash(Path::new(source), &mut hidden.file).map_err(copy_reason)?
         }
-        Content::Bytes(bytes) => {
+        Content::Bytes(bytes) | Content::Filled { pdf: bytes, .. } => {
             hidden.file.write_all(bytes).map_err(io_reason)?;
             blake3::hash(bytes).to_hex().to_string()
         }
@@ -271,12 +286,17 @@ pub struct KeptCopy {
     pub hidden: PathBuf,
     /// The cut-off file at the copy's real name (exFAT and FAT disks only).
     pub cut_off: Option<PathBuf>,
+    /// The hidden file is a filled form (ADR 0010), and `original` the empty one.
+    pub filled: bool,
 }
 
 /// Removes what a quit left of the copies in the log, where [`may_clean`] allows it and the
-/// original still holds the same bytes. Returns what it kept because of the original.
+/// original still holds the same bytes. A filled form stays unless it was cut off, as no other
+/// file holds what the user typed. Returns what it kept.
 pub fn remove_unfinished_copies(db: &IndexDb, roots: &[PathBuf]) -> Result<Vec<KeptCopy>, DbError> {
     let mut kept = Vec::new();
+    // Filled forms that are also there, whole, under their real name.
+    let mut saved_forms = Vec::new();
     // Before the hidden copies, which show whether these are ours.
     for half in db.half_written_copies()? {
         if !may_clean(db, &half.path, roots)? {
@@ -291,7 +311,11 @@ pub fn remove_unfinished_copies(db: &IndexDb, roots: &[PathBuf]) -> Result<Vec<K
             (Ok(half), Ok(hidden)) => half.size == hidden.size,
             _ => false,
         };
+        let filled = db.finished_form_at(&half.hidden.to_string_lossy())?;
         let checked = if whole {
+            if filled.as_ref().is_some_and(|form| form.is_at(&half.path)) {
+                saved_forms.push(half.hidden.clone());
+            }
             Err(Removal::NotOurs)
         } else {
             check_half_written(&half.hidden, &half.path, half.ino)
@@ -306,6 +330,7 @@ pub fn remove_unfinished_copies(db: &IndexDb, roots: &[PathBuf]) -> Result<Vec<K
                         original,
                         hidden: half.hidden,
                         cut_off: Some(half.path),
+                        filled: filled.is_some(),
                     });
                     continue;
                 }
@@ -330,12 +355,23 @@ pub fn remove_unfinished_copies(db: &IndexDb, roots: &[PathBuf]) -> Result<Vec<K
                 if !is_file || file.try_lock().is_err() {
                     continue;
                 }
-                match db.original_of(&path.to_string_lossy())? {
-                    Some(original) if !original_has(&original, &path, false) => {
+                let path_text = path.to_string_lossy();
+                let filled = db.finished_form_at(&path_text)?;
+                let not_needed = |original: &Path| match &filled {
+                    // The user may have edited it since: the footer told them where it is.
+                    Some(form) => {
+                        let is_saved = saved_forms.contains(&path) && form.is_at(&path);
+                        is_saved || form.is_cut_off_at(&path)
+                    }
+                    None => original_has(original, &path, false),
+                };
+                match db.original_of(&path_text)? {
+                    Some(original) if !not_needed(&original) => {
                         kept.push(KeptCopy {
                             original,
                             hidden: path,
                             cut_off: None,
+                            filled: filled.is_some(),
                         });
                     }
                     _ => discard_hidden(db, &Hidden { path, file }),
@@ -346,6 +382,27 @@ pub fn remove_unfinished_copies(db: &IndexDb, roots: &[PathBuf]) -> Result<Vec<K
         }
     }
     Ok(kept)
+}
+
+impl Finished {
+    fn is_at(&self, path: &Path) -> bool {
+        index::hash_file(path).is_ok_and(|file| file.hash == self.hash)
+    }
+
+    /// Only true if it is certain: shorter than it should be, and without the end of a PDF.
+    fn is_cut_off_at(&self, path: &Path) -> bool {
+        const END: &[u8] = b"%%EOF";
+        let last_kilobyte = || -> io::Result<Vec<u8>> {
+            let mut file = index::open_no_follow(path)?;
+            let start = file.metadata()?.len().saturating_sub(1024);
+            file.seek(io::SeekFrom::Start(start))?;
+            let mut bytes = Vec::new();
+            file.read_to_end(&mut bytes)?;
+            Ok(bytes)
+        };
+        Stamp::at(path).is_ok_and(|now| now.size < self.size)
+            && last_kilobyte().is_ok_and(|end| !end.windows(END.len()).any(|bytes| bytes == END))
+    }
 }
 
 /// True if nothing is lost without `hidden`: `original` still holds all its bytes, and no

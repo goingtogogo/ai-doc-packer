@@ -1,15 +1,18 @@
-//! The user's own moves, renames, copies (ADR 0009) and hand-set types (#156) from the
-//! file list: run on a background thread through core, and put into words for the status.
+//! The user's own moves, renames, copies (ADR 0009), filled copies of forms (ADR 0010) and
+//! hand-set types (#156): run on a background thread through core, and put into words for the
+//! status.
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::Context as _;
 use doc_packer_core::apply::ApplyError;
 use doc_packer_core::db::{DbError, IndexDb};
 use doc_packer_core::file_actions::{
     ActionError, ActionKind, ActionReport, ActionUndoReport, KeptCopy, SkipReason, UndoKeep,
-    copy_dropped_files, copy_files, move_files, remove_unfinished_copies, rename_file, undo_action,
+    copy_dropped_files, copy_files, move_files, remove_unfinished_copies, rename_file,
+    save_filled_copy, undo_action,
 };
 use doc_packer_core::index::{file_name, hash_file};
 use doc_packer_core::types::DocType;
@@ -36,6 +39,19 @@ pub enum FileAction {
     Rename { file: PathBuf, new_name: String },
     /// A type picked from the tag's menu. Only the index changes, never the file.
     SetType { file: PathBuf, doc_type: DocType },
+    /// "Save a filled copy" in the preview.
+    SaveFilled { original: PathBuf, pdf: PdfBytes },
+}
+
+/// A PDF in memory: a form, empty or filled in.
+#[derive(Clone, PartialEq, Eq)]
+pub struct PdfBytes(pub Arc<Vec<u8>>);
+
+/// What the user typed must never end up in a log.
+impl std::fmt::Debug for PdfBytes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PdfBytes")
+    }
 }
 
 impl FileAction {
@@ -113,11 +129,50 @@ pub fn run_action(
         FileAction::CopyDropped { files, target } => {
             return Ok(run_drop(db_path, roots, files, target));
         }
+        FileAction::SaveFilled { original, pdf } => {
+            let saved = open()
+                .map_err(ActionError::from)
+                .and_then(|db| save_filled(&db, roots, original, &pdf.0));
+            return Ok(saved.unwrap_or_else(|err| ActionOutcome {
+                operation_id: None,
+                paths: Vec::new(),
+                message: format!("The filled copy was not saved: {}", save_error_text(&err)),
+            }));
+        }
         FileAction::Rename { file, new_name } => {
             ("Renamed", rename_file(&open()?, roots, file, new_name)?)
         }
     };
     Ok(outcome(verb, &report))
+}
+
+fn save_filled(
+    db: &IndexDb,
+    roots: &[PathBuf],
+    original: &Path,
+    pdf: &[u8],
+) -> Result<ActionOutcome, ActionError> {
+    let report = save_filled_copy(db, roots, original, pdf)?;
+    let mut outcome = outcome("Saved", &report);
+    let name = file_name(original);
+    if let [saved] = report.done.as_slice() {
+        let copy = file_name(&saved.to);
+        outcome.message = format!("Saved {copy} next to {name}");
+    }
+    if let [skipped] = report.skipped.as_slice() {
+        // The copy always goes next to the form, so there is no other folder to choose.
+        let why = match skipped.reason {
+            SkipReason::FolderRefused => "not saved, files can't be saved in its folder; change \
+                the folder's permissions in Finder (⌘I), then try again"
+                .to_string(),
+            SkipReason::FolderMoved => "not saved, its folder is no longer there; check that its \
+                disk is connected, then try again"
+                .to_string(),
+            _ => skip_text("Saved", &skipped.reason),
+        };
+        outcome.message = format!("The filled copy of {name}: {why}");
+    }
+    Ok(outcome)
 }
 
 /// Removes what a copy left behind if the app quit half-way, and says what it kept because
@@ -131,6 +186,20 @@ pub fn clean_up(db_path: &Path, roots: &[PathBuf]) -> anyhow::Result<Option<Stri
 fn kept_copy_text(kept: &KeptCopy) -> String {
     let name = file_name(&kept.original);
     let hidden = kept.hidden.display();
+    if kept.filled {
+        let delete = match &kept.cut_off {
+            Some(cut_off) => format!(
+                "delete the cut-off {} next to it, then ",
+                file_name(cut_off)
+            ),
+            None => String::new(),
+        };
+        return format!(
+            "The filled copy of {name} is in the hidden file {hidden}; the app quit while saving \
+             it; to keep it, show hidden files in Finder (⌘⇧.), {delete}rename it to a name that \
+             ends in .pdf; if you don't need it, delete it"
+        );
+    }
     let why = "the app quit while copying it, and its original can't be read or has changed";
     match &kept.cut_off {
         Some(cut_off) => format!(
@@ -183,6 +252,17 @@ pub(crate) fn error_text(err: &anyhow::Error) -> String {
         INDEX_BUSY.into()
     } else {
         format!("{err:#}")
+    }
+}
+
+fn save_error_text(err: &ActionError) -> &'static str {
+    match err {
+        ActionError::TargetOutside { .. } | ActionError::TargetNotFolder { .. } => {
+            "the form's folder is gone or no longer added; bring it back or add it again (⌘O), \
+             then save again"
+        }
+        ActionError::Db(err) if err.is_busy() => INDEX_BUSY,
+        _ => "something went wrong in the app; save it again",
     }
 }
 
@@ -359,17 +439,20 @@ pub(crate) fn skip_text(verb: &str, reason: &SkipReason) -> String {
 }
 
 fn undo_message(report: &ActionUndoReport) -> String {
-    let verb = match report.kind {
-        ActionKind::Copy => "removed the copy of",
-        ActionKind::Move | ActionKind::Rename => "put back",
+    let count = count_text(report.undone.len());
+    let did = match report.kind {
+        ActionKind::Copy => format!("removed the copy of {count}"),
+        ActionKind::Fill => "removed nothing".to_string(),
+        ActionKind::Move | ActionKind::Rename => format!("put back {count}"),
     };
-    let mut parts = vec![format!("Undo {verb} {}", count_text(report.undone.len()))];
+    let mut parts = vec![format!("Undo {did}")];
     for kept in &report.kept {
-        parts.push(format!(
-            "{}: kept, {}",
-            file_name(&kept.path),
-            keep_text(&kept.reason)
-        ));
+        let name = file_name(&kept.path);
+        let why = keep_text(&kept.reason);
+        parts.push(match kept.reason {
+            UndoKeep::Gone => format!("{name}: {why}"),
+            _ => format!("{name}: kept, {why}"),
+        });
     }
     parts.join(" · ")
 }
@@ -384,6 +467,9 @@ const SKIP_BY_RESTART: &str = "earlier steps wait for this one; to skip it, rest
 fn keep_text(reason: &UndoKeep) -> String {
     match reason {
         UndoKeep::Gone => "it is no longer there".into(),
+        UndoKeep::OnlyCopy => {
+            "what you typed is only there; if you don't need it, delete it in Finder".into()
+        }
         UndoKeep::Changed => "it was edited after".into(),
         UndoKeep::Replaced => "another file is there now".into(),
         UndoKeep::Unreadable => format!(
@@ -689,11 +775,77 @@ mod tests {
     }
 
     #[test]
+    fn a_filled_copy_is_saved_and_undone_in_plain_words() {
+        let (_dir, root, db) = setup();
+        let roots = std::slice::from_ref(&root);
+        let save = FileAction::SaveFilled {
+            original: root.join("passport.pdf"),
+            pdf: PdfBytes(Arc::new(b"filled".to_vec())),
+        };
+        assert!(
+            !format!("{save:?}").contains("102"),
+            "f is byte 102: {save:?}"
+        );
+        let done = run_action(&db, roots, &save).unwrap();
+        assert_eq!(
+            done.message,
+            "Saved passport (filled).pdf next to passport.pdf"
+        );
+        let copy = root.join("passport (filled).pdf");
+        assert_eq!(fs::read(&copy).unwrap(), b"filled");
+        let operation = done.operation_id.unwrap();
+        let undone = undo(&db, roots, operation).unwrap();
+        assert_eq!(
+            undone.message,
+            "Undo removed nothing · passport (filled).pdf: kept, what you typed is only there; \
+             if you don't need it, delete it in Finder"
+        );
+        assert!(!undone.retry_possible && copy.exists());
+        fs::remove_file(&copy).unwrap();
+        assert_eq!(
+            undo(&db, roots, operation).unwrap().message,
+            "Undo removed nothing · passport (filled).pdf: it is no longer there"
+        );
+    }
+
+    #[test]
+    fn a_filled_copy_that_cannot_be_saved_says_what_to_do() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_dir, root, db) = setup();
+        let set_mode = |mode| fs::set_permissions(&root, fs::Permissions::from_mode(mode)).unwrap();
+        let save = FileAction::SaveFilled {
+            original: root.join("passport.pdf"),
+            pdf: PdfBytes(Arc::default()),
+        };
+        set_mode(0o555);
+        let failed = run_action(&db, std::slice::from_ref(&root), &save).unwrap();
+        set_mode(0o755);
+        assert_eq!(failed.operation_id, None);
+        assert_eq!(
+            failed.message,
+            "The filled copy of passport.pdf: not saved, files can't be saved in its folder; \
+             change the folder's permissions in Finder (⌘I), then try again"
+        );
+
+        let gone = FileAction::SaveFilled {
+            original: root.join("old/passport.pdf"),
+            pdf: PdfBytes(Arc::default()),
+        };
+        let failed = run_action(&db, std::slice::from_ref(&root), &gone).unwrap();
+        assert_eq!(
+            failed.message,
+            "The filled copy was not saved: the form's folder is gone or no longer added; bring \
+             it back or add it again (⌘O), then save again"
+        );
+    }
+
+    #[test]
     fn a_kept_last_copy_is_named_with_what_to_do() {
         let mut kept = KeptCopy {
             original: "/docs/letter.pdf".into(),
             hidden: "/stick/.doc-packer-1.part".into(),
             cut_off: Some("/stick/01-letter.pdf".into()),
+            filled: false,
         };
         let whole = kept_copy_text(&kept);
         assert!(
@@ -709,7 +861,14 @@ mod tests {
         let unsure = kept_copy_text(&kept);
         assert!(unsure.starts_with("What was copied of letter.pdf is in the hidden file"));
         assert!(unsure.contains("check that it opens"));
-        for text in [whole, unsure] {
+        kept.filled = true;
+        let filled = kept_copy_text(&kept);
+        assert!(filled.starts_with("The filled copy of letter.pdf is in the hidden file"));
+        assert!(!filled.contains("cut-off"));
+        kept.cut_off = Some("/stick/letter (filled).pdf".into());
+        let both = kept_copy_text(&kept);
+        assert!(both.contains("delete the cut-off letter (filled).pdf next to it, then rename"));
+        for text in [whole, unsure, filled, both] {
             assert!(!text.contains(". "), "the footer would cut it: {text}");
         }
     }

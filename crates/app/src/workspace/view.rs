@@ -123,10 +123,20 @@ impl Render for Workspace {
                 cx.listener(|this, _: &CloseSettings, window, cx| this.close_settings(window, cx)),
             )
             .on_action(cx.listener(|this, _: &ApplyPlan, window, cx| {
+                if this.preview.read(cx).is_filling_in(window, cx) {
+                    return;
+                }
                 this.leave_expanded(window, cx);
                 this.request_file_op(FileOp::Apply, cx)
             }))
             .on_action(cx.listener(|this, _: &UndoApply, window, cx| {
+                // A form's text box has nothing left to undo. That must not reach the files.
+                // Nor may ⌘Z after a tick, which the user would expect to take back the tick.
+                let preview = this.preview.read(cx);
+                let is_in_form = preview.has_unsaved_values() && preview.has_keyboard(window, cx);
+                if is_in_form || preview.is_typing(window, cx) {
+                    return;
+                }
                 this.leave_expanded(window, cx);
                 this.undo(cx)
             }))
