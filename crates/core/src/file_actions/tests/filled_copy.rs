@@ -165,11 +165,14 @@ fn a_hidden_filled_copy_that_was_edited_is_never_removed() {
     }
 
     // Also if the disk made a second write of it necessary, and that one is whole.
-    let s = Setup::new();
-    let (hidden, _) = quit_in_the_second_write(&s, FILLED);
-    fs::write(&hidden, b"signed %%EOF").unwrap();
-    remove_unfinished_copies(&s.db, &s.roots()).unwrap();
-    assert_eq!(fs::read(&hidden).unwrap(), b"signed %%EOF");
+    let same_size = [b'x'; FILLED.len()];
+    for edited in [b"signed %%EOF".as_slice(), &same_size] {
+        let s = Setup::new();
+        let (hidden, _) = quit_in_the_second_write(&s, FILLED);
+        fs::write(&hidden, edited).unwrap();
+        remove_unfinished_copies(&s.db, &s.roots()).unwrap();
+        assert_eq!(fs::read(&hidden).unwrap(), edited);
+    }
 }
 
 /// A quit on an exFAT disk, where the whole hidden copy is copied once more to its real name.

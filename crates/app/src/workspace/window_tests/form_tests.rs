@@ -1,9 +1,9 @@
 //! Filling in a form in the preview and saving a copy, with the real keys, mouse and PDFKit.
 
-use doc_packer_core::preview::{BoxKind, PreviewFile};
+use doc_packer_core::preview::{BoxId, BoxKind, PreviewFile};
 
 use super::*;
-use crate::preview::form::BoxNow;
+use crate::preview::form::{BoxNow, Made};
 use crate::preview::print::fake_panel;
 use crate::preview::test_pdf::{form_pdf, long_form_pdf};
 
@@ -531,6 +531,8 @@ fn a_box_scrolled_out_of_view_keeps_the_keyboard(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn tab_goes_from_box_to_box(cx: &mut TestAppContext) {
     let mut window = TestWindow::with_form(cx, WIDE);
+    window.click("expand-preview"); // large pages, so the next one is out of view
+    assert!(!window.is_in_view("box-1-0"));
     window.type_name("ab");
     window.press("tab");
     window.type_text("cd");
@@ -538,13 +540,13 @@ fn tab_goes_from_box_to_box(cx: &mut TestAppContext) {
     window.type_text("ef");
     // The last one is on the next page. After it Tab does nothing, and it is no text.
     window.press("tab");
+    assert!(window.is_in_view("box-1-0"));
     window.type_text("g");
     window.press("tab");
     window.type_text("h");
     let boxes = window.boxes();
     assert_eq!([&*boxes[0], &*boxes[3], &*boxes[4]], ["ab", "cd", "ef"]);
     assert_eq!(window.boxes_on(1), ["gh"]);
-    assert!(window.is_in_view("box-1-0") && !window.is_in_view(NAME));
     window.press("shift-tab");
     window.press("shift-tab");
     window.press("shift-tab");
@@ -634,6 +636,33 @@ fn an_edit_on_disk_right_before_the_first_value_loses_nothing(cx: &mut TestAppCo
     window.save();
     let copy = fs::read(window.path_of("a (filled).pdf")).unwrap();
     assert_eq!(PreviewFile::from_pdf(&copy).unwrap().form_boxes(0).len(), 6);
+}
+
+#[gpui_kit::test]
+fn a_text_that_cannot_go_in_stays_and_is_never_left_out_of_a_copy(cx: &mut TestAppContext) {
+    let mut window = TestWindow::with_form(cx, WIDE);
+    window.type_name("Jordan");
+    window.cx.update(|window_, cx| {
+        let preview = window.workspace.read(cx).preview.clone();
+        preview.update(cx, |preview, cx| {
+            let (_, form) = preview.filled_copy(window_, cx).unwrap();
+            let made = Made {
+                filled: None,
+                refused: vec![BoxId { page: 0, index: 0 }],
+            };
+            preview.form_made(&form.values, made, cx);
+        });
+    });
+    assert_eq!(window.boxes()[0], "Jordan");
+    window.press("cmd-q");
+    window.answer("Save a copy");
+    assert!(window.status().contains("the text in the red box"));
+    assert_eq!(window.files(), ONLY_THE_FILES);
+    assert_eq!(window.quits(), 0);
+    window.type_name(" B");
+    window.press("escape");
+    window.save();
+    assert_eq!(window.saved_name("a (filled).pdf"), "Jordan B");
 }
 
 #[gpui_kit::test]

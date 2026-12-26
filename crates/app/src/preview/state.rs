@@ -1487,6 +1487,39 @@ mod tests {
         assert!(!state.went_back());
     }
 
+    /// Tab goes to boxes on pages the user has not seen yet.
+    #[test]
+    fn the_boxes_of_all_pages_are_read() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("a.pdf");
+        std::fs::write(&path, form_pdf()).unwrap();
+        let (mut state, results) = State::new();
+        show(&mut state, path);
+        assert_eq!(state.look().on_screen, 0..1);
+        take_until(&mut state, &results, |state| {
+            !state.form().boxes(1).is_empty()
+        });
+    }
+
+    #[test]
+    fn a_signed_form_is_found_when_its_original_is_read() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("a.pdf");
+        // As long as before, so the PDF stays whole.
+        let signed = form_pdf().replace("/FT /Tx /T (second)", "/FT /Sig /V <<>>   ");
+        std::fs::write(&path, signed).unwrap();
+        let (mut state, results) = State::new();
+        show(&mut state, path);
+        loop {
+            let done = drawer::next_result(&results);
+            if let Done::ReadOriginal { pdf, .. } = &done {
+                assert!(pdf.is_err());
+                break;
+            }
+            state.drawn(done);
+        }
+    }
+
     #[test]
     fn a_signed_form_shows_no_boxes() {
         let dir = tempfile::TempDir::new().unwrap();

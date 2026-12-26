@@ -29,7 +29,7 @@ a pack folder, and copies the files after you approve — with undo.
 - G2b. Answer questions about the user's documents in chat, with the file linked (Flow B).
 - G3. Never modify user files without explicit approval; Apply only copies; every apply is undoable.
   The user may move, rename and paste their own files in the list (ADR 0009) and save a filled
-  copy of a form (ADR 0010), each undoable.
+  copy of a form (ADR 0010). Each is undoable, but a filled copy is only ever deleted by the user.
 - G4. Versioned eval set + scoring; at least one documented before/after improvement.
 - G5. Per-request trace: provider, model, tokens, cost, latency, status, fallback level.
 - G6. Public repo with README story, demo video, downloadable macOS build.
@@ -156,7 +156,7 @@ Principles: minimal chrome, keyboard-first, instant. No branding work in MVP bey
   Progress (with Cancel) while indexing or classifying, and messages worth reading (an
   empty folder, an error).
 - **Keyboard:** `⌘K` focus agent input, `⌘O` add folder, `⌘↩` apply plan, `⌘Z` undo the last
-  apply, move, rename, paste or filled copy (in a text box, typing first), `↑/↓` list nav, `/` filter,
+  apply, move, rename or paste (in a text box, typing first), `↑/↓` list nav, `/` filter,
   `Space` preview, `⌘Y` Quick Look. In the preview: `Page Up`/`Page Down`, `Home`/`End` scroll,
   `⌘+`/`⌘−`/`⌘0` zoom, `⌘L`/`⌘R` rotate the view, `⌘F` search the file, `⌘C` copy selected
   text, `⌘P` print.
@@ -444,7 +444,7 @@ direct image classify; small vs large model for classify).
 - API keys in Keychain, never in plain files or logs.
 - File operations: Apply and the agent copy only; the user may move, rename and paste in the
   list and drag files in from Finder, only into added folders (ADR 0009), and save a filled copy
-  of a form next to it (ADR 0010). No overwrite,
+  of a form next to it, which undo keeps (ADR 0010). No overwrite,
   operations log, hash-checked undo.
 - Repo contains synthetic data only.
 

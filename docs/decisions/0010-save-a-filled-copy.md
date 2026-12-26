@@ -19,16 +19,27 @@ document with new bytes, so it needs its own decision.
   chat, logs or telemetry. Leaving a file, closing the window or quitting with unsaved values
   asks first.
 - **The copy is checked before it is written.** The app reads the filled PDF back in memory. If
-  a value is missing, nothing is written and the user is told.
-- **Undo:** ⌘Z removes the filled copy only if it is still the same, unchanged file, inside an
-  added folder. The original does not have to be there, as its bytes are different anyway.
-- **Clean-up at the next start** never deletes a whole filled copy. The log holds the hash of
-  the finished bytes before the file exists. A hidden file with that hash stays, and the footer
-  says where it is. Only a cut-off one is removed.
+  a value is missing, or any other box reads differently than before, nothing is written and the
+  user is told.
+- **A form that already holds a signature can't be filled in,** as a change would break the
+  signature. An empty signature box is fine.
+- **Undo never removes a filled copy.** It is the only place that holds what the user typed, also
+  when the file is unchanged. When ⌘Z reaches it, nothing is deleted and that step is used up. The
+  footer names the copy and says it can be deleted in Finder. The next ⌘Z goes on to the step
+  before it.
+- **Clean-up at the next start** never deletes a filled copy that may be whole. The log holds the
+  hash and size of the finished bytes before the file exists. A hidden file is removed only if it
+  is shorter than that and has no end of a PDF (`%%EOF`), or if the same copy is there under its
+  real name. Any other one stays, also if the user edited it, and the footer says where it is.
 
 ## Consequences
 - The app can now make a document that did not exist before, but only when the user asks.
-- The copy is an ordinary file in the user's folder: it is found and labelled like any other.
+- The copy is an ordinary file in the user's folder: it is listed and labelled like any other.
+  Labelling and the chat read a PDF's printed text, and **typed values are not part of it**, so
+  they don't know what was filled in.
+- **Text longer than its box** is all in the file, but only the part that fits is seen and printed.
+- **Letters outside the form's own font,** such as Chinese ones, are saved, but the copy holds no
+  font for them. Another computer may not show them.
 - A PDF's scripts never run and its forms are never submitted, so totals a form would work out
   by itself are not worked out.
 - Password boxes, signature boxes and read-only boxes stay as they are.
