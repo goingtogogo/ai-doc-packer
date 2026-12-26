@@ -21,8 +21,8 @@ use super::{BoxId, BoxKind, CantFill, FormBox, Value, tick};
 const MAX_BOXES: usize = 1_000;
 
 impl PreviewFile {
-    /// The boxes on `page` the user may fill in. Password boxes, signatures, buttons and
-    /// read-only boxes are left out, and so is everything in a file that can't be filled in.
+    /// The boxes on `page` the user may fill in, if the file [can be](Self::can_fill). Password
+    /// boxes, signatures, buttons and read-only boxes are left out.
     pub fn form_boxes(&self, page: usize) -> Vec<FormBox> {
         let boxes = self.on_page(page, |pdf_page, frame| {
             let boxes = widgets(notes(pdf_page)).into_iter().enumerate();
@@ -36,16 +36,12 @@ impl PreviewFile {
             });
             boxes.take(MAX_BOXES).collect::<Vec<_>>()
         });
-        let boxes = boxes.unwrap_or_default();
-        // Asked last, as it draws every page that has notes.
-        if boxes.is_empty() || !self.can_fill() {
-            return Vec::new();
-        }
-        boxes
+        boxes.unwrap_or_default()
     }
 
-    /// False if the PDF's own rules forbid it, or if macOS can't draw one of its notes.
-    fn can_fill(&self) -> bool {
+    /// False if the PDF's own rules forbid it, or if macOS can't draw one of its notes. Takes a
+    /// while in a long file, as it draws every page that has notes.
+    pub fn can_fill(&self) -> bool {
         // SAFETY: a plain read.
         let allowed = |doc| guarded(|| unsafe { PDFDocument::allowsFormFieldEntry(doc) });
         self.pdf().and_then(allowed) == Some(true) && self.can_draw_notes()

@@ -12,6 +12,7 @@ use doc_packer_core::preview::{PreviewFile, guarded};
 
 use super::Preview;
 use super::cache::FileVersion;
+use super::form::ToFill;
 #[cfg(not(test))]
 use super::print_panel::show;
 use super::state::is_pdf;
@@ -53,6 +54,13 @@ pub struct PrintCopy(Retained<PDFDocument>);
 unsafe impl Send for PrintCopy {}
 
 impl PrintCopy {
+    /// The form with what the user filled in. As slow as `read`.
+    fn filled(form: &ToFill) -> Result<PrintCopy, PrintError> {
+        let filled = form.make().map_err(|_| PrintError::CantPrint)?;
+        // The notes were all drawn when it was filled in.
+        PrintCopy::ready(guarded(|| from_data(&NSData::with_bytes(&filled.pdf.0))).flatten())
+    }
+
     /// Reads the file. Slow for a large one, so never on the main thread.
     fn read(file: &FileVersion) -> Result<PrintCopy, PrintError> {
         // Refuses what the preview can't show, such as a file that is only in iCloud.
@@ -68,18 +76,21 @@ impl PrintCopy {
             let url = NSURL::from_file_path(&file.path)?;
             let data = NSData::dataWithContentsOfURL(&url)?;
             if is_pdf(&file.path) {
-                // SAFETY: plain data; PDFKit returns nothing if it can't read it.
-                unsafe { PDFDocument::initWithData(PDFDocument::alloc(), &data) }
+                from_data(&data)
             } else {
                 photo_page(&data)
             }
         })
-        .flatten()
-        .ok_or(PrintError::CantPrint)?;
+        .flatten();
         // Looked up last, so an edit while it was being read is noticed.
         if FileVersion::look_up(&file.path).as_deref() != Some(file) {
             return Err(PrintError::CantPrint);
         }
+        PrintCopy::ready(copy)
+    }
+
+    fn ready(copy: Option<Retained<PDFDocument>>) -> Result<PrintCopy, PrintError> {
+        let copy = copy.ok_or(PrintError::CantPrint)?;
         // SAFETY: a plain read.
         let allowed = guarded(|| unsafe { copy.allowsPrinting() });
         if !allowed.ok_or(PrintError::CantPrint)? {
@@ -92,6 +103,11 @@ impl PrintCopy {
     pub fn document(&self) -> &PDFDocument {
         &self.0
     }
+}
+
+fn from_data(data: &NSData) -> Option<Retained<PDFDocument>> {
+    // SAFETY: plain data; PDFKit returns nothing if it can't read it.
+    unsafe { PDFDocument::initWithData(PDFDocument::alloc(), data) }
 }
 
 /// AppKit turns a phone photo the right way up.
@@ -137,10 +153,16 @@ impl Preview {
         let Some(file) = self.state.file_to_print() else {
             return;
         };
+        let form = self.state.to_fill();
         let title = self.state.shown().map(|shown| shown.details.name.clone());
         let title = title.unwrap_or_default();
         self._print = cx.spawn_in(window, async move |this, cx| {
-            let reading = cx.background_spawn(async move { PrintCopy::read(&file) });
+            let reading = cx.background_spawn(async move {
+                match form {
+                    Some(form) => PrintCopy::filled(&form),
+                    None => PrintCopy::read(&file),
+                }
+            });
             let result = reading.await.and_then(|copy| show(copy, &title));
             if let Err(err) = result {
                 let _ = this.update_in(cx, |_, window, cx| {
@@ -162,13 +184,22 @@ pub mod fake_panel {
 
     thread_local! {
         static SHOWN: RefCell<Vec<(String, usize)>> = const { RefCell::new(Vec::new()) };
+        static LAST: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
     }
 
     pub fn show(copy: PrintCopy, title: &str) -> Result<(), PrintError> {
         // SAFETY: a plain read.
         let pages = unsafe { copy.document().pageCount() };
+        // SAFETY: as above.
+        let pdf = unsafe { copy.document().dataRepresentation() };
+        LAST.set(pdf.map(|pdf| pdf.to_vec()).unwrap_or_default());
         SHOWN.with_borrow_mut(|shown| shown.push((title.to_string(), pages)));
         Ok(())
+    }
+
+    /// The PDF in the last panel.
+    pub fn last_pdf() -> Vec<u8> {
+        LAST.take()
     }
 
     /// The title and the number of pages of every panel since the last call.

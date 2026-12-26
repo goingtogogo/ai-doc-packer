@@ -28,7 +28,7 @@ impl TestWindow {
 
     /// Where a place on the first page is in the window: `x` and `y` are in points from the
     /// top left of the upright page.
-    fn place(&mut self, x: f32, y: f32) -> Point<Pixels> {
+    pub(super) fn place(&mut self, x: f32, y: f32) -> Point<Pixels> {
         let turned = self.on_screen().turns == 1;
         let page = self.bounds("page-0");
         let (width, height) = (A4.0 as f32, A4.1 as f32);
@@ -120,7 +120,7 @@ impl TestWindow {
         self.wait_for_text("the search", |_, count| count == wanted);
     }
 
-    fn type_text(&mut self, text: &str) {
+    pub(super) fn type_text(&mut self, text: &str) {
         for key in text.chars() {
             let key = if key == ' ' {
                 "space".into()

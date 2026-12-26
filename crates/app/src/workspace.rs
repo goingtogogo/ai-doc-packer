@@ -23,10 +23,12 @@ use crate::watch;
 
 mod columns;
 mod disk;
+mod unsaved_form;
 mod view;
 mod window_size;
 
 use columns::{Columns, Mode};
+use unsaved_form::{Leave, Unsaved};
 use window_size::Widened;
 
 /// Which of the Plan card's file actions was asked for.
@@ -51,6 +53,7 @@ pub struct Workspace {
     started: Option<Instant>,
     follower: Follower,
     waiting_drops: WaitingDrops,
+    unsaved: Unsaved,
     /// Wakes the follower; the watcher holds a copy.
     changed: Sender<()>,
     /// `None` until the first one is up, and with no folders added.
@@ -81,7 +84,7 @@ impl Workspace {
         let settings = cx.new(|cx| SettingsView::new(library.clone(), window, cx));
         let subscriptions = vec![
             cx.subscribe_in(&panel, window, Self::on_panel_event),
-            cx.subscribe(&library, Self::on_library_event),
+            cx.subscribe_in(&library, window, Self::on_library_event),
             cx.subscribe_in(&file_list, window, Self::on_file_list_event),
             cx.subscribe_in(&settings, window, Self::on_settings_event),
             cx.subscribe_in(&preview, window, Self::on_preview_event),
@@ -95,10 +98,8 @@ impl Workspace {
                 workspace.check_waiting_drops(window, cx);
                 cx.notify()
             }),
-            cx.observe(&file_list, |workspace, list, cx| {
-                workspace
-                    .preview
-                    .update(cx, |preview, cx| preview.follow(&list, cx));
+            cx.observe_in(&file_list, window, |workspace, _, window, cx| {
+                workspace.follow_list(window, cx);
                 cx.notify()
             }),
             cx.observe_in(&panel, window, |workspace, _, window, cx| {
@@ -135,6 +136,7 @@ impl Workspace {
             started: Some(started),
             follower: Follower::default(),
             waiting_drops: WaitingDrops::default(),
+            unsaved: Unsaved::default(),
             changed,
             watcher: None,
             _follow: Self::follow_disk(on_change, cx),
@@ -144,6 +146,7 @@ impl Workspace {
             _subscriptions: subscriptions,
         };
         workspace.watch_folders(cx);
+        Self::guard_unsaved_form(window, cx);
         workspace
     }
 
@@ -211,14 +214,15 @@ impl Workspace {
     /// never waits for them (spec §7, steps 1–3).
     fn on_library_event(
         &mut self,
-        library: Entity<Library>,
+        library: &Entity<Library>,
         event: &LibraryEvent,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match event {
             LibraryEvent::Indexed { agreed } => {
                 self.follower.agree(agreed.clone());
-                self.classify_within_limit(&library, cx);
+                self.classify_within_limit(library, cx);
                 self.watch_folders(cx);
             }
             LibraryEvent::Synced { new_files } => self
@@ -231,6 +235,12 @@ impl Workspace {
                     preview.look_again(cx);
                 });
             }
+            LibraryEvent::FilledCopySaved { operation } => {
+                self.filled_copy_saved(*operation, window, cx)
+            }
+            LibraryEvent::Undone { operation } => self
+                .preview
+                .update(cx, |preview, cx| preview.form_copy_removed(*operation, cx)),
         }
     }
 
@@ -377,6 +387,9 @@ impl Workspace {
     /// The keyboard stays where it is, as the user may be typing in the chat; only the
     /// preview's own goes back to the list.
     fn close_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.has_unsaved_form(cx) {
+            return self.ask_about_form(Leave::Close, window, cx);
+        }
         if self.preview.read(cx).has_keyboard(window, cx) {
             self.file_list.update(cx, |list, cx| list.focus(window, cx));
         }
@@ -397,14 +410,14 @@ impl Workspace {
         }
     }
 
-    /// Esc in the list or the preview: closes the search box, then goes back from the whole
-    /// window, then closes the column.
+    /// Esc in the list or the preview: leaves a form's text box, closes the search box, then goes
+    /// back from the whole window, then closes the column.
     /// With the column closed the key goes on, so it still shuts Settings.
     fn escape_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let closed_search = self
-            .preview
-            .update(cx, |preview, cx| preview.close_search(window, cx));
-        if closed_search || self.leave_expanded(window, cx) {
+        let closed_a_box = self.preview.update(cx, |preview, cx| {
+            preview.close_box(window, cx) || preview.close_search(window, cx)
+        });
+        if closed_a_box || self.leave_expanded(window, cx) {
             return;
         }
         if self.preview.read(cx).is_open() {
@@ -425,6 +438,7 @@ impl Workspace {
             PreviewEvent::ToggleExpanded => self.toggle_expanded(window, cx),
             PreviewEvent::Close => self.close_preview(window, cx),
             PreviewEvent::OpenInQuickLook(path) => window.preview_file(path, &OpenInQuickLook),
+            PreviewEvent::SaveFilled => self.save_filled_copy(None, window, cx),
         }
     }
 

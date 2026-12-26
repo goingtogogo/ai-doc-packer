@@ -258,11 +258,27 @@ impl PreviewFile {
     pub fn form_boxes(&self, _page: usize) -> Vec<FormBox> {
         Vec::new()
     }
+
+    pub fn can_fill(&self) -> bool {
+        false
+    }
 }
 
 #[cfg(not(target_os = "macos"))]
 pub fn fill(_original: &[u8], _values: &[(BoxId, Value)]) -> Result<Vec<u8>, CantFill> {
     Err(CantFill)
+}
+
+/// The bytes of a PDF the preview may open, for [`fill`].
+#[cfg(target_os = "macos")]
+pub fn read_pdf(path: &Path) -> Result<Vec<u8>, PreviewError> {
+    check_readable(path)?;
+    std::fs::read(path).map_err(|_| PreviewError::CantShow)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn read_pdf(_path: &Path) -> Result<Vec<u8>, PreviewError> {
+    Err(PreviewError::CantShow)
 }
 
 /// Refuses links, empty files and iCloud files that are not on this Mac: opening one of

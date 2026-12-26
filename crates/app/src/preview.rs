@@ -22,6 +22,8 @@ use crate::theme::tokens;
 mod bar;
 mod cache;
 mod drawer;
+pub mod form;
+mod form_layer;
 mod page_area;
 mod pages;
 pub mod print;
@@ -38,6 +40,8 @@ mod view;
 
 use cache::FileVersion;
 use drawer::Done;
+#[cfg(test)]
+pub use form_layer::in_words;
 use pages::{EDGE, Hold, LastTurn, Pages, page_fit, pinch, zoom_in, zoom_out};
 use state::{Details, Look, State, is_pdf};
 
@@ -50,6 +54,7 @@ pub enum PreviewEvent {
     ToggleExpanded,
     Close,
     OpenInQuickLook(PathBuf),
+    SaveFilled,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -112,6 +117,7 @@ pub struct Preview {
     pages_origin: Rc<Cell<Point<Pixels>>>,
     /// The words in the search box.
     search_input: Entity<InputState>,
+    open_box: Option<form_layer::OpenBox>,
     focus: FocusHandle,
     /// Nothing has changed for [`REST`].
     rested: bool,
@@ -147,6 +153,7 @@ impl Preview {
             thumb_scroll: VirtualListScrollHandle::new(),
             pages_origin: Rc::default(),
             search_input,
+            open_box: None,
             focus: cx.focus_handle(),
             rested: false,
             _rest: Task::ready(()),
@@ -204,6 +211,20 @@ impl Preview {
         (selected, texts.count(pages))
     }
 
+    /// What is in the boxes of a page, in words.
+    #[cfg(test)]
+    pub fn boxes_on(&self, page: usize) -> Vec<String> {
+        let boxes = self.state.form().boxes(page);
+        boxes.map(form_layer::in_words).collect()
+    }
+
+    /// The pages on screen have everything the user filled in.
+    #[cfg(test)]
+    pub fn is_drawn_filled(&self) -> bool {
+        let form = self.state.form();
+        form.on_screen().is_some() && form.fill_job_is_done()
+    }
+
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
         self.focus.focus(window, cx);
     }
@@ -247,14 +268,23 @@ impl Preview {
             return;
         }
         let list = list.read(cx);
-        let row = match list.picked() {
+        let details = self.picked_row(list).map(Details::of);
+        let beside = list.files_beside();
+        self.show(details, beside, cx);
+    }
+
+    fn picked_row<'a>(&self, list: &'a FileList) -> Option<&'a Row> {
+        match list.picked() {
             Picked::File(row) => Some(row),
             Picked::Nothing => None,
             Picked::SearchTyped => self.state.path().and_then(|path| list.row(path)),
-        };
-        let details = row.map(Details::of);
-        let beside = list.files_beside();
-        self.show(details, beside, cx);
+        }
+    }
+
+    /// Following the list would leave a form with unsaved values.
+    pub fn would_leave_form(&self, list: &FileList) -> bool {
+        let next = self.picked_row(list).map(|row| row.path.as_path());
+        self.open && self.has_unsaved_values() && next != self.path()
     }
 
     fn show(&mut self, details: Option<Details>, beside: Vec<PathBuf>, cx: &mut Context<Self>) {
@@ -276,10 +306,14 @@ impl Preview {
     /// iCloud, which changes nothing in the list.
     pub fn look_again(&mut self, cx: &mut Context<Self>) {
         if self.open && self.state.look_again() {
-            self.lay_out(Hold::Top);
-            self.wait_for_rest(cx);
-            cx.notify();
+            self.file_may_have_changed(cx);
         }
+    }
+
+    fn file_may_have_changed(&mut self, cx: &mut Context<Self>) {
+        self.lay_out(Hold::Top);
+        self.wait_for_rest(cx);
+        cx.notify();
     }
 
     /// Every file starts at 100%, upright, on page 1.

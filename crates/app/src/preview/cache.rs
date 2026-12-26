@@ -9,6 +9,8 @@ use std::time::SystemTime;
 use doc_packer_core::preview::{FALLBACK_SIZE, PageSize, in_icloud_only};
 use gpui_kit::RenderImage;
 
+use super::form::Filled;
+
 /// A file as it was on disk when looked up. Size and change time are in it, so an edited
 /// file is drawn again.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,11 +44,16 @@ pub struct PictureKey {
     /// Quarter turns clockwise.
     pub turns: u8,
     pub file: Arc<FileVersion>,
+    /// The filled form it is drawn from; `None` for the file itself.
+    pub filled: Option<Filled>,
 }
 
 impl PictureKey {
     fn same_page(&self, other: &PictureKey) -> bool {
-        self.page == other.page && self.turns == other.turns && self.file == other.file
+        self.page == other.page
+            && self.turns == other.turns
+            && self.file == other.file
+            && self.filled == other.filled
     }
 }
 
@@ -125,6 +132,12 @@ impl Cache {
         self.sizes.retain(|(file, _)| keep(&file.path));
     }
 
+    /// Drops the pictures of filled forms, except of the ones in `keep`.
+    pub fn keep_filled(&mut self, keep: &[Option<&Filled>]) {
+        self.pictures
+            .retain(|(key, _)| key.filled.is_none() || keep.contains(&key.filled.as_ref()));
+    }
+
     pub fn clear(&mut self) {
         self.pictures.clear();
         self.sizes.clear();
@@ -175,6 +188,7 @@ mod tests {
                 modified: SystemTime::UNIX_EPOCH,
                 in_icloud_only: false,
             }),
+            filled: None,
         }
     }
 

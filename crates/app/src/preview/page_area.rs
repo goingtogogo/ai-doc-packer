@@ -5,7 +5,7 @@ use gpui_kit::component::{ActiveTheme as _, ElementExt as _, h_flex, v_flex, v_v
 use gpui_kit::{
     AnyElement, Context, Div, InteractiveElement as _, IntoElement as _, ObjectFit,
     ParentElement as _, RenderImage, StatefulInteractiveElement as _, Styled as _,
-    StyledImage as _, div, img, px,
+    StyledImage as _, div, img, px, size,
 };
 
 use super::Preview;
@@ -69,6 +69,8 @@ impl Preview {
             .overflow_hidden()
             .children(inside);
         let sheet = self.with_text(sheet, page, cx);
+        let page_size = size(px(width), row.height - px(2.0 * EDGE));
+        let sheet = self.with_boxes(sheet, page, page_size, cx);
         Some(
             h_flex()
                 .flex_shrink_0()

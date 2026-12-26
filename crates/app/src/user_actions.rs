@@ -40,17 +40,17 @@ pub enum FileAction {
     /// A type picked from the tag's menu. Only the index changes, never the file.
     SetType { file: PathBuf, doc_type: DocType },
     /// "Save a filled copy" in the preview.
-    SaveFilled { original: PathBuf, pdf: FilledPdf },
+    SaveFilled { original: PathBuf, pdf: PdfBytes },
 }
 
-/// A filled form in memory.
+/// A PDF in memory: a form, empty or filled in.
 #[derive(Clone, PartialEq, Eq)]
-pub struct FilledPdf(pub Arc<Vec<u8>>);
+pub struct PdfBytes(pub Arc<Vec<u8>>);
 
 /// What the user typed must never end up in a log.
-impl std::fmt::Debug for FilledPdf {
+impl std::fmt::Debug for PdfBytes {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("FilledPdf")
+        f.write_str("PdfBytes")
     }
 }
 
@@ -294,6 +294,8 @@ fn set_type(db: &IndexDb, file: &Path, doc_type: DocType) -> anyhow::Result<Acti
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UndoOutcome {
     pub message: String,
+    /// At least one file was put back, or its copy removed.
+    pub undone: bool,
     /// A file was kept only because the OS refused or its original can't be read right now,
     /// so ⌘Z may try again.
     pub retry_possible: bool,
@@ -305,6 +307,7 @@ pub fn undo(db_path: &Path, roots: &[PathBuf], operation_id: i64) -> anyhow::Res
     let report = undo_action(&db, roots, operation_id)?;
     Ok(UndoOutcome {
         message: undo_message(&report),
+        undone: !report.undone.is_empty(),
         retry_possible: report.kept.iter().any(|kept| {
             matches!(
                 kept.reason,
@@ -759,7 +762,7 @@ mod tests {
         let roots = std::slice::from_ref(&root);
         let save = FileAction::SaveFilled {
             original: root.join("passport.pdf"),
-            pdf: FilledPdf(Arc::new(b"filled".to_vec())),
+            pdf: PdfBytes(Arc::new(b"filled".to_vec())),
         };
         assert!(
             !format!("{save:?}").contains("102"),
@@ -791,7 +794,7 @@ mod tests {
         let set_mode = |mode| fs::set_permissions(&root, fs::Permissions::from_mode(mode)).unwrap();
         let save = FileAction::SaveFilled {
             original: root.join("passport.pdf"),
-            pdf: FilledPdf(Arc::default()),
+            pdf: PdfBytes(Arc::default()),
         };
         set_mode(0o555);
         let failed = run_action(&db, std::slice::from_ref(&root), &save).unwrap();

@@ -6,12 +6,14 @@ use std::sync::Arc;
 
 use async_channel::{Receiver, Sender};
 use doc_packer_core::preview::{
-    Area, Link, PageSize, PageText, Pixels, PreviewError, PreviewFile, Spot,
+    Area, CantFill, FormBox, Link, PageSize, PageText, Pixels, PreviewError, PreviewFile, Spot,
 };
 use gpui_kit::{RenderImage, SharedString};
 use image::{Frame, RgbaImage};
 
 use super::cache::{FileVersion, PictureKey};
+use super::form::{Filled, ToFill, Values, read_original};
+use crate::user_actions::PdfBytes;
 
 /// How much text to select.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -33,6 +35,18 @@ pub enum Job {
     /// Read the size of every page.
     Open(Arc<FileVersion>),
     Draw(PictureKey),
+    /// Read a form's bytes, to fill it in later.
+    ReadOriginal(Arc<FileVersion>),
+    /// Put the user's values into the form.
+    Fill(ToFill),
+    /// Read the form boxes of a page.
+    Boxes {
+        file: Arc<FileVersion>,
+        filled: Option<Filled>,
+        page: usize,
+        /// Finding out takes a while, so it is done once.
+        can_fill: Option<bool>,
+    },
     Select {
         file: Arc<FileVersion>,
         page: usize,
@@ -53,11 +67,29 @@ impl Job {
     pub fn file(&self) -> &Arc<FileVersion> {
         match self {
             Job::Open(file)
+            | Job::ReadOriginal(file)
+            | Job::Fill(ToFill { file, .. })
+            | Job::Boxes { file, .. }
             | Job::Select { file, .. }
             | Job::Links { file, .. }
             | Job::Find { file, .. } => file,
             Job::Draw(key) => &key.file,
         }
+    }
+
+    /// The document it needs: a filled form, or `None` for the file itself. Text and links are
+    /// the same in both, so those jobs take whichever is open.
+    fn document(&self) -> Option<Option<&Filled>> {
+        match self {
+            Job::Draw(key) => Some(key.filled.as_ref()),
+            Job::Boxes { filled, .. } => Some(filled.as_ref()),
+            _ => None,
+        }
+    }
+
+    /// The file on disk doesn't matter to it.
+    fn is_from_memory(&self) -> bool {
+        matches!(self, Job::Fill(_)) || matches!(self.document(), Some(Some(_)))
     }
 }
 
@@ -69,6 +101,21 @@ pub enum Done {
     Drawn {
         key: PictureKey,
         result: Result<Arc<RenderImage>, PreviewError>,
+    },
+    ReadOriginal {
+        file: Arc<FileVersion>,
+        pdf: PdfBytes,
+    },
+    Filled {
+        file: Arc<FileVersion>,
+        values: Arc<Values>,
+        result: Result<Filled, CantFill>,
+    },
+    Boxes {
+        file: Arc<FileVersion>,
+        filled: Option<Filled>,
+        page: usize,
+        boxes: Result<Vec<FormBox>, CantFill>,
     },
     Selected {
         file: Arc<FileVersion>,
@@ -110,8 +157,51 @@ impl Drawer {
     }
 }
 
-/// A file kept open between its pages, or why it can't be.
-type OpenFile = (Arc<FileVersion>, Result<PreviewFile, PreviewError>);
+/// A file, or the filled form made from it, kept open between its pages.
+struct OpenFile {
+    file: Arc<FileVersion>,
+    filled: Option<Filled>,
+    /// Or why it can't be opened.
+    opened: Result<PreviewFile, PreviewError>,
+    can_fill: Option<bool>,
+}
+
+impl OpenFile {
+    fn new(file: &Arc<FileVersion>, filled: Option<&Filled>) -> OpenFile {
+        OpenFile {
+            file: file.clone(),
+            filled: filled.cloned(),
+            opened: match filled {
+                Some(filled) => PreviewFile::from_pdf(&filled.pdf.0),
+                None => PreviewFile::open(&file.path),
+            },
+            can_fill: None,
+        }
+    }
+
+    fn is_for(&self, job: &Job) -> bool {
+        let same_document = |document| document == self.filled.as_ref();
+        self.file == *job.file() && job.document().is_none_or(same_document)
+    }
+
+    fn opened(&self) -> Result<&PreviewFile, PreviewError> {
+        self.opened.as_ref().map_err(|err| *err)
+    }
+
+    fn boxes(&mut self, page: usize, can_fill: Option<bool>) -> Result<Vec<FormBox>, CantFill> {
+        let opened = self.opened.as_ref().map_err(|_| CantFill)?;
+        let boxes = opened.form_boxes(page);
+        let known = can_fill.or(self.can_fill);
+        // Asked only once there are boxes, as most files are no forms.
+        if boxes.is_empty() || known.unwrap_or_else(|| opened.can_fill()) {
+            self.can_fill = known.or((!boxes.is_empty()).then_some(true));
+            Ok(boxes)
+        } else {
+            self.can_fill = Some(false);
+            Err(CantFill)
+        }
+    }
+}
 
 fn run(
     incoming: &Receiver<Vec<Job>>,
@@ -148,27 +238,42 @@ fn newest(incoming: &Receiver<Vec<Job>>) -> Option<Vec<Job>> {
 }
 
 fn work(job: &Job, open: &mut Option<OpenFile>) -> Done {
-    let file = job.file();
-    if open.as_ref().is_none_or(|(have, _)| have != file) {
-        *open = Some((file.clone(), PreviewFile::open(&file.path)));
-    }
-    let opened = match open {
-        Some((_, Ok(opened))) => Ok(&*opened),
-        Some((_, Err(err))) => Err(*err),
-        None => Err(PreviewError::CantShow),
-    };
     let done = match job {
         Job::Open(file) => Done::Opened {
             file: file.clone(),
-            sizes: opened.map(PreviewFile::page_sizes),
+            sizes: document(job, open).opened().map(PreviewFile::page_sizes),
         },
         Job::Draw(key) => Done::Drawn {
             key: key.clone(),
-            result: opened
+            result: document(job, open)
+                .opened()
                 .and_then(|opened| opened.draw(key.page, key.width_px, key.turns))
                 .and_then(|pixels| into_image(pixels).ok_or(PreviewError::CantShow)),
         },
-        Job::Select { file, page, reach } => match opened {
+        Job::ReadOriginal(file) => match read_original(file) {
+            Some(pdf) => Done::ReadOriginal {
+                file: file.clone(),
+                pdf,
+            },
+            None => Done::Changed(file.clone()),
+        },
+        Job::Fill(to_fill) => Done::Filled {
+            file: to_fill.file.clone(),
+            values: to_fill.values.clone(),
+            result: to_fill.make(),
+        },
+        Job::Boxes {
+            file,
+            filled,
+            page,
+            can_fill,
+        } => Done::Boxes {
+            file: file.clone(),
+            filled: filled.clone(),
+            page: *page,
+            boxes: document(job, open).boxes(*page, *can_fill),
+        },
+        Job::Select { file, page, reach } => match document(job, open).opened() {
             Ok(opened) => Done::Selected {
                 file: file.clone(),
                 page: *page,
@@ -180,7 +285,7 @@ fn work(job: &Job, open: &mut Option<OpenFile>) -> Done {
             },
             Err(err) => unreadable(file, err),
         },
-        Job::Links { file, page } => match opened {
+        Job::Links { file, page } => match document(job, open).opened() {
             Ok(opened) => Done::Links {
                 file: file.clone(),
                 page: *page,
@@ -188,7 +293,7 @@ fn work(job: &Job, open: &mut Option<OpenFile>) -> Done {
             },
             Err(err) => unreadable(file, err),
         },
-        Job::Find { file, page, words } => match opened {
+        Job::Find { file, page, words } => match document(job, open).opened() {
             Ok(opened) => Done::Found {
                 file: file.clone(),
                 page: *page,
@@ -198,12 +303,22 @@ fn work(job: &Job, open: &mut Option<OpenFile>) -> Done {
             Err(err) => unreadable(file, err),
         },
     };
+    let file = job.file();
     // Looked up last, so an edit at any moment before this is noticed.
-    if FileVersion::look_up(&file.path).as_ref() != Some(file) {
+    if job.is_from_memory() || FileVersion::look_up(&file.path).as_ref() == Some(file) {
+        done
+    } else {
         *open = None;
-        return Done::Changed(file.clone());
+        Done::Changed(file.clone())
     }
-    done
+}
+
+/// The document this job is about: the one already open, if it is that one.
+fn document<'a>(job: &Job, open: &'a mut Option<OpenFile>) -> &'a mut OpenFile {
+    if !open.as_ref().is_some_and(|open| open.is_for(job)) {
+        *open = None;
+    }
+    open.get_or_insert_with(|| OpenFile::new(job.file(), job.document().flatten()))
 }
 
 /// The file could be opened before and can't be now. "No matches" would be wrong then.
@@ -248,6 +363,7 @@ mod tests {
             width_px: 10,
             turns: 0,
             file: FileVersion::look_up(&path).unwrap(),
+            filled: None,
         })
     }
 

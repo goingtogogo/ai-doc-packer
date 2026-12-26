@@ -15,7 +15,7 @@ use gpui_kit::{
 use super::pages::EDGE;
 use super::state::{Content, Details};
 use super::{Preview, PreviewEvent};
-use crate::keymap::{CopyText, PREVIEW_BUTTONS_CONTEXT, PREVIEW_CONTEXT, PREVIEW_SEARCH_CONTEXT};
+use crate::keymap::{CopyText, PREVIEW_BUTTONS_CONTEXT, PREVIEW_CONTEXT, PREVIEW_TYPING_CONTEXT};
 use crate::theme::{color, tokens};
 use crate::ui::hint;
 
@@ -32,6 +32,7 @@ impl Render for Preview {
         self.scale = window.scale_factor();
         self.draw_what_is_on_screen(cx);
         self.take_keyboard_from_closed_search(window, cx);
+        self.close_box_without_form(window, cx);
 
         let shown = self.state.shown();
         let content = shown.map(|shown| &shown.content);
@@ -52,6 +53,7 @@ impl Render for Preview {
         let has_pages = matches!(content, Some(Content::Pages(_) | Content::Opening));
         let bar = has_pages.then(|| self.render_bar(cx));
         let search = self.render_search_box(cx);
+        let form_bar = self.render_form_bar(cx);
         let typing = self.is_typing(window, cx);
         let view = cx.entity();
         let body = v_flex()
@@ -73,7 +75,7 @@ impl Render for Preview {
             .child(inside);
         v_flex()
             .key_context(if typing {
-                PREVIEW_SEARCH_CONTEXT
+                PREVIEW_TYPING_CONTEXT
             } else {
                 PREVIEW_CONTEXT
             })
@@ -88,6 +90,7 @@ impl Render for Preview {
             .child(strip(shown.map(|shown| &shown.details), self.expanded, cx))
             .children(search)
             .child(body)
+            .children(form_bar)
             .children(bar)
     }
 }

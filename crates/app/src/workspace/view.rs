@@ -127,6 +127,10 @@ impl Render for Workspace {
                 this.request_file_op(FileOp::Apply, cx)
             }))
             .on_action(cx.listener(|this, _: &UndoApply, window, cx| {
+                // A form's text box has nothing left to undo. That must not reach the files.
+                if this.preview.read(cx).is_typing(window, cx) {
+                    return;
+                }
                 this.leave_expanded(window, cx);
                 this.undo(cx)
             }))

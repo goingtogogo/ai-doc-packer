@@ -81,6 +81,10 @@ fn boxes(pdf: &[u8], page: usize) -> Vec<FormBox> {
     PreviewFile::from_pdf(pdf).unwrap().form_boxes(page)
 }
 
+fn can_fill(pdf: &[u8]) -> bool {
+    PreviewFile::from_pdf(pdf).unwrap().can_fill()
+}
+
 fn holds(pdf: &[u8], id: BoxId, value: &Value) -> bool {
     let boxes = boxes(pdf, id.page);
     let found = boxes.iter().find(|form_box| form_box.id == id).unwrap();
@@ -307,7 +311,7 @@ fn a_protected_form_stays_protected_or_is_not_filled_at_all() {
         assert!(holds(&filled, *id, value));
     }
     let may_not = protected(&pdf, Permissions::PRINTABLE);
-    assert!(boxes(&may_not, 0).is_empty());
+    assert!(!can_fill(&may_not) && can_fill(&may_fill));
     assert_eq!(fill(&may_not, &values), Err(CantFill));
 }
 
@@ -317,7 +321,7 @@ fn a_file_with_a_note_that_cannot_be_drawn_is_not_filled() {
     let name = at(0, "/FT /Tx /T (name)");
     let note = "/Subtype /Ink /Rect [0 0 50 50] /InkList 7";
     let pdf = form_pdf(&[&name], &[note]);
-    assert!(boxes(&pdf, 0).is_empty());
+    assert!(!can_fill(&pdf));
     assert_eq!(fill(&pdf, &[(id(0), text("x"))]), Err(CantFill));
 }
 
