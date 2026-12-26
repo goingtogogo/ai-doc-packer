@@ -1591,4 +1591,24 @@ mod tests {
             state.drawn(next_result(&results));
         }
     }
+
+    /// The new name is on disk before the list says so.
+    #[test]
+    fn a_file_found_gone_comes_back_when_the_list_has_its_new_path() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let [old, new] = ["a.pdf", "z.pdf"].map(|name| dir.path().join(name));
+        std::fs::write(&old, blank_pdf(2, (300, 600))).unwrap();
+        let (mut state, results) = State::new();
+        show(&mut state, old.clone());
+        let before = FileVersion::look_up(&old).unwrap();
+        std::fs::rename(&old, &new).unwrap();
+        state.drawn(Done::Changed(before));
+        assert!(matches!(state.shown().unwrap().content, Content::Failed(_)));
+
+        state.file_moved(&new);
+        assert!(state.look_again());
+        while !is_ready(&mut state) {
+            state.drawn(next_result(&results));
+        }
+    }
 }

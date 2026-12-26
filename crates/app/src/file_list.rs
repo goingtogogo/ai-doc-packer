@@ -136,9 +136,8 @@ impl FileList {
         self.focus.focus(window, cx);
     }
 
-    /// The rows are read again after every run, index and file action, so the selection
-    /// (and the breadcrumb that follows it) is found again by path, not reset. It goes along
-    /// with the files the user `moved`.
+    /// The rows are read again after every run, index and file action, so the selection is
+    /// found again by path, not reset. It goes along with the files the user `moved`.
     fn rows_changed(&mut self, keep_scroll: bool, moved: &[Moved], cx: &mut Context<Self>) {
         let old_head = self.selection.head().and_then(|ix| self.path_of(ix));
         let head = old_head.clone().map(|path| new_path(path, moved));

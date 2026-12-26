@@ -392,6 +392,8 @@ mod tests {
         assert_eq!(large.current(-(large.tops[1] - 201.0)), 0);
         assert_eq!(large.current(-(large.tops[1] - 199.0)), 1);
         assert_eq!(large.current(-1e9), 11);
+        // A turn keeps the page the count names, not the one in the middle.
+        assert_eq!(small.page_to_turn(0.0, None), 0);
         // All pages fit, so the top is also the bottom.
         assert_eq!(portrait(2, 50.0).current(0.0), 0);
     }
