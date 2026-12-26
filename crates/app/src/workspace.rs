@@ -76,7 +76,7 @@ impl Workspace {
             .with_saved(saved.background_colour, saved.background_grain);
         cx.set_global(appearance);
         let file_list = cx.new(|cx| FileList::new(library.clone(), window, cx));
-        let preview = cx.new(Preview::new);
+        let preview = cx.new(|cx| Preview::new(window, cx));
         let panel = cx.new(|cx| AgentPanel::new(window, cx));
         let settings = cx.new(|cx| SettingsView::new(library.clone(), window, cx));
         let subscriptions = vec![
@@ -337,10 +337,11 @@ impl Workspace {
     /// ⤢: the document fills the window, or goes back to its column.
     fn toggle_expanded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.leave_expanded(window, cx) {
-            self.preview
-                .update(cx, |preview, cx| preview.set_expanded(true, cx));
-            // The chat may have had the keyboard, and it is hidden now.
-            self.file_list.update(cx, |list, cx| list.focus(window, cx));
+            // The list and the chat are hidden now, so the keys are for the document.
+            self.preview.update(cx, |preview, cx| {
+                preview.set_expanded(true, cx);
+                preview.focus(window, cx);
+            });
             cx.notify();
         }
     }
@@ -396,10 +397,14 @@ impl Workspace {
         }
     }
 
-    /// Esc in the list or the preview: back from the whole window, then closes the column.
+    /// Esc in the list or the preview: closes the search box, then goes back from the whole
+    /// window, then closes the column.
     /// With the column closed the key goes on, so it still shuts Settings.
     fn escape_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.leave_expanded(window, cx) {
+        let closed_search = self
+            .preview
+            .update(cx, |preview, cx| preview.close_search(window, cx));
+        if closed_search || self.leave_expanded(window, cx) {
             return;
         }
         if self.preview.read(cx).is_open() {

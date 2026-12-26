@@ -1,15 +1,18 @@
 //! The preview column (docs/specs/preview.md): shows the file selected in the list. All
 //! reading and drawing is on background threads; pictures live in memory only.
 
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::Duration;
 
 use async_channel::Receiver;
 use gpui_kit::component::VirtualListScrollHandle;
+use gpui_kit::component::input::InputState;
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Pixels, Size, Task, Window,
-    point, px, size,
+    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Pixels, Point, Size,
+    Subscription, Task, Window, point, px, size,
 };
 
 use crate::file_list::{FileList, Picked};
@@ -22,12 +25,15 @@ mod drawer;
 mod page_area;
 mod pages;
 pub mod print;
+mod search_box;
 // Not even built for tests, so none can open the panel or reach a printer.
 #[cfg(not(test))]
 mod print_panel;
 mod state;
 #[cfg(test)]
 pub mod test_pdf;
+mod text_layer;
+pub mod texts;
 mod view;
 
 use cache::FileVersion;
@@ -102,12 +108,17 @@ pub struct Preview {
     thumbs: Option<Pages>,
     scroll: VirtualListScrollHandle,
     thumb_scroll: VirtualListScrollHandle,
+    /// The top left corner of the space the pages scroll in, as last laid out.
+    pages_origin: Rc<Cell<Point<Pixels>>>,
+    /// The words in the search box.
+    search_input: Entity<InputState>,
     focus: FocusHandle,
     /// Nothing has changed for [`REST`].
     rested: bool,
     // GPUI cancels a task when it is dropped, so running tasks are kept here.
     _rest: Task<()>,
     _results: Task<()>,
+    _search: Subscription,
     /// Reads the file to print; dropped when the user moves on, so its panel never opens.
     _print: Task<()>,
 }
@@ -115,8 +126,10 @@ pub struct Preview {
 impl EventEmitter<PreviewEvent> for Preview {}
 
 impl Preview {
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (state, results) = State::new();
+        let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("Search this file"));
+        let search = cx.subscribe_in(&search_input, window, Self::on_search_event);
         Self {
             open: false,
             expanded: false,
@@ -132,10 +145,13 @@ impl Preview {
             thumbs: None,
             scroll: VirtualListScrollHandle::new(),
             thumb_scroll: VirtualListScrollHandle::new(),
+            pages_origin: Rc::default(),
+            search_input,
             focus: cx.focus_handle(),
             rested: false,
             _rest: Task::ready(()),
             _results: Self::take_results(results, cx),
+            _search: search,
             _print: Task::ready(()),
         }
     }
@@ -177,6 +193,19 @@ impl Preview {
             bytes,
             failed: matches!(content, Some(state::Content::Failed(_))),
         }
+    }
+
+    /// The text that ⌘C would copy, and what the search box says.
+    #[cfg(test)]
+    pub fn text_on_screen(&self) -> (Option<String>, Option<texts::Count>) {
+        let texts = self.state.texts();
+        let pages = self.state.sizes().map(|sizes| sizes.len());
+        let selected = texts.selected_text().map(str::to_string);
+        (selected, texts.count(pages))
+    }
+
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        self.focus.focus(window, cx);
     }
 
     /// The keyboard is on the pages or on one of the buttons.
@@ -394,12 +423,13 @@ impl Preview {
         cx.spawn(async move |this, cx| {
             while let Ok(done) = results.recv().await {
                 let updated = this.update(cx, |preview, cx| {
-                    let is_picture = matches!(done, Done::Drawn { .. });
+                    let opened = matches!(done, Done::Opened { .. } | Done::Changed(_));
                     let changed = matches!(done, Done::Changed(_));
                     if preview.state.drawn(done) {
-                        if !is_picture {
+                        if opened {
                             preview.lay_out(Hold::Top);
                         }
+                        preview.show_new_match();
                         if changed {
                             preview.wait_for_rest(cx);
                         }

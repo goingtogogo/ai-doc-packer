@@ -21,9 +21,15 @@ const WINDOW_CONTEXT: &str = "Root";
 /// Around the preview's buttons, so Space presses the one with the keyboard.
 pub const PREVIEW_BUTTONS_CONTEXT: &str = "PreviewButtons";
 
+/// The preview's key context while its search box has the keyboard, so Space, `/` and ⌘C go
+/// to the box, not to the preview or the list.
+pub const PREVIEW_SEARCH_CONTEXT: &str = "PreviewSearch";
+
 gpui_kit::actions!(
     preview,
     [
+        CopyText,
+        FindInFile,
         ZoomIn,
         ZoomOut,
         ZoomReset,
@@ -111,6 +117,9 @@ fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("space", TogglePreview, Some(PREVIEW_CONTEXT)),
         KeyBinding::new("cmd-y", OpenInQuickLook, Some(PREVIEW_CONTEXT)),
         KeyBinding::new("escape", ClosePreview, Some(PREVIEW_CONTEXT)),
+        // The text box passes Esc on when it has nothing to clear.
+        KeyBinding::new("escape", ClosePreview, Some(PREVIEW_SEARCH_CONTEXT)),
+        KeyBinding::new("cmd-c", CopyText, Some(PREVIEW_CONTEXT)),
         KeyBinding::new("pageup", PageUp, Some(PREVIEW_CONTEXT)),
         KeyBinding::new("pagedown", PageDown, Some(PREVIEW_CONTEXT)),
         KeyBinding::new("home", ScrollToTop, Some(PREVIEW_CONTEXT)),
@@ -120,13 +129,14 @@ fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("home", ScrollToTop, Some(LIST_CONTEXT)),
         KeyBinding::new("end", ScrollToBottom, Some(LIST_CONTEXT)),
         // No context: these work whatever has focus (spec §6). With the preview shut the
-        // first seven do nothing. ⌘= is ⌘+ without Shift.
+        // first eight do nothing. ⌘= is ⌘+ without Shift.
         KeyBinding::new("cmd-=", ZoomIn, None),
         KeyBinding::new("cmd-+", ZoomIn, None),
         KeyBinding::new("cmd--", ZoomOut, None),
         KeyBinding::new("cmd-0", ZoomReset, None),
         KeyBinding::new("cmd-l", RotateLeft, None),
         KeyBinding::new("cmd-r", RotateRight, None),
+        KeyBinding::new("cmd-f", FindInFile, None),
         KeyBinding::new("cmd-p", Print, None),
         KeyBinding::new("cmd-k", FocusAgentInput, None),
         KeyBinding::new("cmd-o", AddFolder, None),
@@ -188,7 +198,7 @@ mod tests {
 
     #[test]
     fn esc_closes_the_preview_or_the_rename_before_settings() {
-        for context in [LIST_CONTEXT, PREVIEW_CONTEXT] {
+        for context in [LIST_CONTEXT, PREVIEW_CONTEXT, PREVIEW_SEARCH_CONTEXT] {
             assert_eq!(
                 actions("escape", context),
                 ["file_list::ClosePreview", "app::CloseSettings"]
@@ -213,6 +223,13 @@ mod tests {
                 "{key} must type in a text box"
             );
         }
+    }
+
+    #[test]
+    fn cmd_c_copies_text_on_the_page_and_files_in_the_list() {
+        assert_eq!(actions("cmd-c", LIST_CONTEXT), ["file_list::CopyFiles"]);
+        assert_eq!(actions("cmd-c", PREVIEW_CONTEXT), ["preview::CopyText"]);
+        assert!(actions("cmd-c", PREVIEW_SEARCH_CONTEXT).is_empty());
     }
 
     fn item_names(menu: &Menu) -> Vec<String> {

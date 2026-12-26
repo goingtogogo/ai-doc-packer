@@ -1,10 +1,11 @@
 //! Drawing with macOS's own PDFKit and ImageIO.
 
 use std::f64::consts::FRAC_PI_2;
+use std::panic::AssertUnwindSafe;
 use std::path::Path;
 
-use objc2::AnyThread as _;
 use objc2::rc::{Retained, autoreleasepool};
+use objc2::{AnyThread as _, msg_send};
 use objc2_core_foundation::{
     CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType, CFURL, CGPoint, CGRect, CGSize,
 };
@@ -12,14 +13,14 @@ use objc2_core_graphics::{
     CGBitmapContextCreate, CGColorSpace, CGContext, CGDataProvider, CGImage, CGImageAlphaInfo,
     CGImageByteOrderInfo, CGInterpolationQuality, kCGColorSpaceSRGB,
 };
-use objc2_foundation::NSURL;
+use objc2_foundation::{NSArray, NSURL};
 use objc2_image_io::{
     CGImageSource, kCGImagePropertyOrientation, kCGImagePropertyPixelHeight,
     kCGImagePropertyPixelWidth, kCGImageSourceCreateThumbnailFromImageAlways,
     kCGImageSourceCreateThumbnailWithTransform, kCGImageSourceShouldCache,
     kCGImageSourceThumbnailMaxPixelSize,
 };
-use objc2_pdf_kit::{PDFDisplayBox, PDFDocument, PDFPage};
+use objc2_pdf_kit::{PDFAnnotation, PDFDisplayBox, PDFDocument, PDFPage};
 
 use super::{FALLBACK_SIZE, PageSize, Pixels, PreviewError, check_readable, size_in_pixels};
 use crate::extract::FileKind;
@@ -35,19 +36,20 @@ enum Kind {
 impl PreviewFile {
     pub fn open(path: &Path) -> Result<PreviewFile, PreviewError> {
         check_readable(path)?;
-        // Our threads have no pool of their own, so without one PDFKit's temporaries leak.
-        autoreleasepool(|_| match FileKind::of(path) {
+        let opened = guarded(|| match FileKind::of(path) {
             Some(FileKind::Pdf) => open_pdf(path),
             Some(FileKind::Png | FileKind::Jpeg | FileKind::Heic) => open_image(path),
             None => Err(PreviewError::CantShow),
-        })
-        .map(PreviewFile)
+        });
+        opened
+            .unwrap_or(Err(PreviewError::CantShow))
+            .map(PreviewFile)
     }
 
     /// Every page's size, first page first; never one fewer than the file has. An image is
     /// one page.
     pub fn page_sizes(&self) -> Vec<PageSize> {
-        autoreleasepool(|_| match &self.0 {
+        let sizes = guarded(|| match &self.0 {
             // SAFETY: plain PDFKit reads on the thread that owns the document.
             Kind::Pdf(doc) => (0..unsafe { doc.pageCount() })
                 .map(|page| {
@@ -58,18 +60,47 @@ impl PreviewFile {
                 })
                 .collect(),
             Kind::Image(_, size) => vec![*size],
-        })
+        });
+        sizes.unwrap_or_default()
     }
 
     /// Draws `page` (from 0) on white, turned clockwise by `turns` quarters and then
     /// `width_px` wide. An image is never drawn larger than it is.
     pub fn draw(&self, page: usize, width_px: u32, turns: u8) -> Result<Pixels, PreviewError> {
-        autoreleasepool(|_| match &self.0 {
+        let drawn = guarded(|| match &self.0 {
             Kind::Pdf(doc) => draw_pdf_page(doc, page, width_px, turns),
             Kind::Image(source, size) if page == 0 => draw_image(source, *size, width_px, turns),
             Kind::Image(..) => Err(PreviewError::CantShow),
-        })
+        });
+        drawn.unwrap_or(Err(PreviewError::CantShow))
     }
+
+    /// False if drawing a page with notes raises an exception. macOS prints on a thread of its
+    /// own, where nothing catches it and the app would close.
+    pub fn can_draw_notes(&self) -> bool {
+        let Some(doc) = self.pdf() else { return true };
+        let has_notes = |page: &usize| {
+            let count = guarded(|| Some(notes(&*pdf_page(doc, *page)?)?.count()));
+            count.flatten() != Some(0)
+        };
+        let mut pages = (0..self.page_sizes().len()).filter(has_notes);
+        // A page that just can't be read is no danger, so the others can still be printed.
+        pages.all(|page| guarded(|| draw_pdf_page(doc, page, 50, 0)).is_some())
+    }
+
+    pub(super) fn pdf(&self) -> Option<&PDFDocument> {
+        match &self.0 {
+            Kind::Pdf(doc) => Some(doc),
+            Kind::Image(..) => None,
+        }
+    }
+}
+
+/// Runs PDFKit code; `None` if it raised an Objective-C exception, as it does for some damaged
+/// notes. Rust can't catch those by itself, so the whole app would close.
+pub fn guarded<T>(run: impl FnOnce() -> T) -> Option<T> {
+    // Our threads have no pool of their own, so without one PDFKit's temporaries leak.
+    autoreleasepool(|_| objc2::exception::catch(AssertUnwindSafe(run)).ok())
 }
 
 fn open_pdf(path: &Path) -> Result<Kind, PreviewError> {
@@ -82,6 +113,22 @@ fn open_pdf(path: &Path) -> Result<Kind, PreviewError> {
         return Err(PreviewError::Locked);
     }
     Ok(Kind::Pdf(doc))
+}
+
+pub(super) fn pdf_page(doc: &PDFDocument, page: usize) -> Option<Retained<PDFPage>> {
+    // SAFETY: a plain read. PDFKit may raise an exception for a page past the end.
+    if page >= unsafe { doc.pageCount() } {
+        return None;
+    }
+    // SAFETY: the page is inside the document.
+    unsafe { doc.pageAtIndex(page) }
+}
+
+/// A page's notes, form boxes and links. Asked this way as a damaged page has no list at all,
+/// and the crate's own method panics on that.
+pub(super) fn notes(page: &PDFPage) -> Option<Retained<NSArray<PDFAnnotation>>> {
+    // SAFETY: a plain read, and the type is PDFKit's own.
+    unsafe { msg_send![page, annotations] }
 }
 
 fn pdf_page_size(page: &PDFPage) -> PageSize {
@@ -105,12 +152,7 @@ fn draw_pdf_page(
     width_px: u32,
     turns: u8,
 ) -> Result<Pixels, PreviewError> {
-    // SAFETY: a plain read. PDFKit may raise an exception for a page past the end.
-    if page >= unsafe { doc.pageCount() } {
-        return Err(PreviewError::CantShow);
-    }
-    // SAFETY: the page is inside the document.
-    let page = unsafe { doc.pageAtIndex(page) }.ok_or(PreviewError::CantShow)?;
+    let page = pdf_page(doc, page).ok_or(PreviewError::CantShow)?;
     let size = pdf_page_size(&page);
     let turned = size_in_pixels(size.turned(turns), width_px)?;
     draw_on_white(turned, turns, |context, area| {

@@ -16,16 +16,17 @@ use gpui_kit::{
 };
 
 use gpui_kit::assets::IconName as AssetIcon;
+use gpui_kit::prelude::FluentBuilder as _;
 
 use crate::agent_panel::AgentPanel;
 use crate::agent_panel::view::BUTTON_PADDING;
 use crate::assets::{BACKGROUND, GRAIN};
 use crate::file_list::FileList;
 use crate::keymap::{
-    AddFolder, ApplyPlan, ClosePreview, CloseSettings, FocusAgentInput, LIST_CONTEXT, NewChat,
-    OpenInQuickLook, PageDown, PageUp, Print, RotateLeft, RotateRight, ScrollToBottom, ScrollToTop,
-    SelectNext, SelectPrev, ToggleFullScreen, TogglePreview, ToggleSettings, UndoApply, ZoomIn,
-    ZoomOut, ZoomReset, is_key_repeat,
+    AddFolder, ApplyPlan, ClosePreview, CloseSettings, FindInFile, FocusAgentInput, LIST_CONTEXT,
+    NewChat, OpenInQuickLook, PageDown, PageUp, Print, RotateLeft, RotateRight, ScrollToBottom,
+    ScrollToTop, SelectNext, SelectPrev, ToggleFullScreen, TogglePreview, ToggleSettings,
+    UndoApply, ZoomIn, ZoomOut, ZoomReset, is_key_repeat,
 };
 use crate::library::Library;
 use crate::meter::{cost_text, details_text};
@@ -56,7 +57,7 @@ impl Render for Workspace {
         }
         let preview = columns
             .preview
-            .map(|width| self.preview_column(width, columns.list.is_some(), cx));
+            .map(|width| self.preview_column(width, columns.list.is_some(), window, cx));
         v_flex()
             .size_full()
             .relative()
@@ -95,6 +96,10 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ZoomReset, _, cx| this.zoom_preview(Zoom::Reset, cx)))
             .on_action(cx.listener(|this, _: &RotateLeft, _, cx| this.rotate_preview(false, cx)))
             .on_action(cx.listener(|this, _: &RotateRight, _, cx| this.rotate_preview(true, cx)))
+            .on_action(cx.listener(|this, _: &FindInFile, window, cx| {
+                this.preview
+                    .update(cx, |preview, cx| preview.open_search(window, cx))
+            }))
             .on_action(cx.listener(|this, _: &Print, window, cx| this.print_preview(window, cx)))
             .on_action(
                 cx.listener(|this, _: &PageUp, _, cx| this.scroll_preview(Scroll::PageUp, cx)),
@@ -214,7 +219,13 @@ impl Workspace {
     }
 
     /// The preview, with an edge to drag while the list is beside it.
-    fn preview_column(&self, width: f32, list_shown: bool, cx: &mut Context<Self>) -> Div {
+    fn preview_column(
+        &self,
+        width: f32,
+        list_shown: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let column = div()
             .relative()
             .w(px(width))
@@ -223,9 +234,11 @@ impl Workspace {
             .child(self.preview.clone());
         if !list_shown {
             // The hidden list's keyboard focus and keys, so ↑/↓, Space and Esc go on working.
+            // Not its keys while the user types in the preview's search box.
+            let typing = self.preview.read(cx).is_typing(window, cx);
             return column
                 .track_focus(&self.file_list.read(cx).focus_handle())
-                .key_context(LIST_CONTEXT);
+                .when(!typing, |column| column.key_context(LIST_CONTEXT));
         }
         let handle = resize_handle("preview-edge", Axis::Horizontal)
             .on_drag(PreviewEdge, |_, _, _, cx| cx.new(|_| Empty));
