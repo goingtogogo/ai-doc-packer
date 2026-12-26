@@ -1,6 +1,16 @@
+use super::copy::{Hidden, Job, start_copy};
 use super::*;
 use crate::apply::{self, ApplyPlan, PlanItem};
+use std::cell::Cell;
 use tempfile::TempDir;
+
+mod file_safety;
+mod quit_half_way;
+
+thread_local! {
+    /// Makes this test's disk act like exFAT, which has no rename that never overwrites.
+    pub(super) static NO_SAFE_RENAME: Cell<bool> = const { Cell::new(false) };
+}
 
 /// An added folder `docs/` holding `passport.pdf` and an empty `visa/`, indexed.
 struct Setup {
@@ -609,4 +619,192 @@ fn a_file_dropped_on_its_own_folder_is_left_alone() {
     // Another added folder is a normal copy.
     let report = copy_dropped_files(&s.db, &s.roots(), &passport, &s.path("visa")).unwrap();
     assert_eq!(report.done[0].to, s.path("visa/passport.pdf"));
+}
+
+fn drop_into(s: &Setup, files: &[PathBuf], target: &Path) -> ActionReport {
+    copy_dropped_files(&s.db, &s.roots(), files, target).unwrap()
+}
+
+/// A copy cut short in `visa/`: half the bytes are written and the app is gone.
+fn cut_off_copy(s: &Setup) -> PathBuf {
+    use std::io::Write;
+    let mut copy = running_copy(s);
+    copy.file.write_all(b"half of the by").unwrap();
+    app_is_gone(copy)
+}
+
+/// Closing the file is not enough: a process another test is just starting may share its lock.
+fn app_is_gone(copy: Hidden) -> PathBuf {
+    copy.file.unlock().unwrap();
+    copy.path
+}
+
+fn running_copy(s: &Setup) -> Hidden {
+    start_copy(&copy_job(s, "/usb/letter.pdf", &s.path("visa"))).unwrap()
+}
+
+fn copy_job<'a>(s: &'a Setup, from: &'a str, folder: &'a Path) -> Job<'a> {
+    let folder_text = folder.to_str().unwrap();
+    Job {
+        db: &s.db,
+        operation_id: s.db.start_action(ActionKind::Copy, folder_text).unwrap(),
+        from,
+        folder,
+        add_to_index: false,
+    }
+}
+
+#[test]
+fn a_cut_off_copy_is_never_a_document_and_the_next_start_removes_only_it() {
+    let mut s = Setup::new();
+    let cut_off = cut_off_copy(&s);
+    // Looks like ours, but no copy logged it.
+    let stranger = s.path("visa/.doc-packer-notes.part");
+    fs::write(&stranger, b"mine").unwrap();
+
+    let root = s.root.clone();
+    s.db.reindex(&[&root]).unwrap();
+    assert_eq!(s.indexed_paths(), vec![s.path("passport.pdf")]);
+    assert!(cut_off.exists());
+
+    remove_unfinished_copies(&s.db, &s.roots()).unwrap();
+    assert!(!cut_off.exists());
+    assert!(s.db.unfinished_copies().unwrap().is_empty());
+    assert_eq!(fs::read(&stranger).unwrap(), b"mine");
+    assert_eq!(names(&s.root), vec!["passport.pdf", "visa"]);
+}
+
+#[test]
+fn a_copy_still_being_written_is_not_a_leftover() {
+    let s = Setup::new();
+    let running = running_copy(&s);
+    remove_unfinished_copies(&s.db, &s.roots()).unwrap();
+    assert!(running.path.exists());
+    assert_eq!(s.db.unfinished_copies().unwrap(), vec![running.path]);
+
+    // Nor is it a file undo could act on: this is the first action in the log.
+    let (_, files) = s.db.action_files(1).unwrap().unwrap();
+    assert!(files.is_empty(), "{files:?}");
+}
+
+#[test]
+fn a_leftover_waits_until_its_folder_is_added_and_its_drive_is_back() {
+    let s = Setup::new();
+    let cut_off = cut_off_copy(&s);
+    remove_unfinished_copies(&s.db, std::slice::from_ref(&s.outside)).unwrap();
+    assert!(cut_off.exists());
+
+    let ejected = s.outside.join("visa");
+    fs::rename(s.path("visa"), &ejected).unwrap();
+    remove_unfinished_copies(&s.db, &s.roots()).unwrap();
+    fs::rename(&ejected, s.path("visa")).unwrap();
+    assert!(cut_off.exists());
+
+    remove_unfinished_copies(&s.db, &s.roots()).unwrap();
+    assert!(!cut_off.exists());
+}
+
+#[test]
+fn a_leftover_swapped_for_a_link_or_reached_through_one_is_left_alone() {
+    let s = Setup::new();
+    let cut_off = cut_off_copy(&s);
+    fs::remove_file(&cut_off).unwrap();
+    std::os::unix::fs::symlink(s.path("passport.pdf"), &cut_off).unwrap();
+    remove_unfinished_copies(&s.db, &s.roots()).unwrap();
+    assert!(fs::symlink_metadata(&cut_off).unwrap().is_symlink());
+
+    let s = Setup::new();
+    let cut_off = cut_off_copy(&s);
+    let moved_out = swap_visa_for_a_link_outside(&s);
+    remove_unfinished_copies(&s.db, &s.roots()).unwrap();
+    assert!(moved_out.join(cut_off.file_name().unwrap()).exists());
+}
+
+#[test]
+fn a_finished_or_failed_copy_leaves_no_hidden_file_and_no_log_of_one() {
+    let s = Setup::new();
+    let letter = outside_letter(&s);
+    let report = drop_into(&s, std::slice::from_ref(&letter), &s.path("visa"));
+    assert_eq!(report.done.len(), 1);
+    assert_eq!(names(&s.path("visa")), vec!["letter.pdf"]);
+    assert!(s.db.unfinished_copies().unwrap().is_empty());
+
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&letter, fs::Permissions::from_mode(0o000)).unwrap();
+    let report = drop_into(&s, &[letter], &s.path("visa"));
+    assert_eq!(report.skipped[0].reason, SkipReason::NoPermission);
+    assert_eq!(names(&s.path("visa")), vec!["letter.pdf"]);
+    assert!(s.db.unfinished_copies().unwrap().is_empty());
+}
+
+#[test]
+fn undo_keeps_the_copy_while_the_originals_drive_is_ejected() {
+    let s = Setup::new();
+    let letter = outside_letter(&s);
+    let report = drop_into(&s, std::slice::from_ref(&letter), &s.path("visa"));
+    let copy = s.path("visa/letter.pdf");
+    let original_is_now_at = |old: &str, new: &str| {
+        let tx = s.db.transaction().unwrap();
+        follow_move(&tx, old, new).unwrap();
+        tx.commit().unwrap();
+    };
+    let on_a_stick = "/Volumes/doc-packer test drive that is not there/letter.pdf";
+
+    original_is_now_at(letter.to_str().unwrap(), on_a_stick);
+    let undone = undo_action(&s.db, &s.roots(), report.operation_id).unwrap();
+    assert_eq!(undone.kept[0].reason, UndoKeep::SourceUnreadable);
+    assert!(copy.exists());
+
+    // The drive is back.
+    original_is_now_at(on_a_stick, letter.to_str().unwrap());
+    let undone = undo_action(&s.db, &s.roots(), report.operation_id).unwrap();
+    assert_eq!(undone.undone, vec![copy.clone()]);
+    assert!(!copy.exists());
+}
+
+#[test]
+fn undo_tells_an_original_it_may_not_read_from_one_that_is_gone() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = Setup::new();
+    let letter = outside_letter(&s);
+    let report = drop_into(&s, std::slice::from_ref(&letter), &s.path("visa"));
+    let keep_reason = || {
+        let undone = undo_action(&s.db, &s.roots(), report.operation_id).unwrap();
+        undone.kept[0].reason.clone()
+    };
+
+    fs::set_permissions(&letter, fs::Permissions::from_mode(0o000)).unwrap();
+    assert_eq!(keep_reason(), UndoKeep::SourceNoPermission);
+
+    fs::remove_file(&letter).unwrap();
+    std::os::unix::fs::symlink(s.path("passport.pdf"), &letter).unwrap();
+    assert_eq!(keep_reason(), UndoKeep::SourceGone);
+
+    // Its whole folder is deleted: nothing to wait for, so older steps are not blocked.
+    fs::remove_dir_all(&s.outside).unwrap();
+    assert_eq!(keep_reason(), UndoKeep::SourceGone);
+    assert!(s.path("visa/letter.pdf").exists());
+}
+
+#[test]
+fn a_dropped_file_with_a_hidden_name_is_refused() {
+    let s = Setup::new();
+    let files = [".scan.pdf", "~$scan.pdf"].map(|name| s.outside.join(name));
+    for file in &files {
+        fs::write(file, b"scan").unwrap();
+    }
+    let report = drop_into(&s, &files, &s.path("visa"));
+    let reasons: Vec<&SkipReason> = report.skipped.iter().map(|skip| &skip.reason).collect();
+    assert_eq!(reasons, [&SkipReason::HiddenName, &SkipReason::HiddenName]);
+    assert!(names(&s.path("visa")).is_empty());
+}
+
+#[test]
+fn a_drop_onto_a_linked_folder_that_leads_outside_is_refused() {
+    let s = Setup::new();
+    let letter = outside_letter(&s);
+    let moved_out = swap_visa_for_a_link_outside(&s);
+    let err = copy_dropped_files(&s.db, &s.roots(), &[letter], &s.path("visa")).unwrap_err();
+    assert!(matches!(err, ActionError::TargetOutside { .. }), "{err}");
+    assert!(names(&moved_out).is_empty());
 }

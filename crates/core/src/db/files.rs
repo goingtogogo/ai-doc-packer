@@ -2,6 +2,7 @@
 use super::DbError;
 use super::IndexDb;
 use super::LATEST_RUN;
+use super::file_actions::leave_out_half_written;
 use super::from_unix_nanos;
 use super::size_from_db;
 use super::size_to_db;
@@ -91,13 +92,14 @@ impl IndexDb {
             };
             on_progress(progress) == ReindexStep::Stop
         });
-        let Some(walked) = walked else {
+        let Some(mut walked) = walked else {
             return Err(DbError::Stopped);
         };
         let now = SystemTime::now();
         let indexed_at = unix_seconds(now);
 
         let tx = self.conn.transaction()?;
+        leave_out_half_written(&tx, &mut walked.files)?;
 
         // The marker must grow with every run, or a stale row could look current: two runs
         // in the same clock tick, or a clock set back, would otherwise share a value.
@@ -246,7 +248,8 @@ impl IndexDb {
     /// True if a re-index of `roots` would change nothing. Reads names, sizes and times only,
     /// no content, and writes nothing, so it is cheap to ask after every change on disk.
     pub fn matches_disk<P: AsRef<Path>>(&self, roots: &[P]) -> Result<bool, DbError> {
-        let walked = index::walk(roots);
+        let mut walked = index::walk(roots);
+        leave_out_half_written(&self.conn, &mut walked.files)?;
         let mut on_disk: HashMap<PathBuf, (u64, i64)> = walked
             .files
             .into_iter()
