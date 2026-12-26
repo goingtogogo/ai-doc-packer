@@ -15,7 +15,7 @@ mod tick;
 #[cfg(target_os = "macos")]
 pub use forms::{fill, may_change};
 #[cfg(target_os = "macos")]
-pub(crate) use forms::{is_choice, is_hidden};
+pub(crate) use forms::{has_unclear_tick, is_choice, is_hidden};
 #[cfg(target_os = "macos")]
 pub use macos::{PreviewFile, guarded};
 #[cfg(target_os = "macos")]

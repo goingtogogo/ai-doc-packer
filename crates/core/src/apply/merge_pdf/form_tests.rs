@@ -235,3 +235,64 @@ fn a_document_with_a_wrong_missing_or_extra_answer_is_named() {
         assert!(is_noticed(other, form), "{name}: extra or wrong");
     }
 }
+
+/// PDFKit draws the value, and other apps show the look (`/AS`).
+#[test]
+fn a_form_with_a_tick_that_apps_disagree_about_is_left_out_and_named() {
+    let looks = "/AP << /N << /Ja 6 0 R /Off 7 0 R >> >>";
+    let boxes = |entries: &str| at(0, &format!("/FT /Btn /T (t) {looks} {entries}"));
+    let good = form_pdf(&[&at(0, TICK)], &[]);
+    let ticked = "/V /Ja /AS /Ja";
+    for (entries, is_unclear) in [
+        (ticked, false),
+        ("/V /Off /AS /Off", false),
+        // Without a look there is nothing to disagree with.
+        ("/V /Ja", false),
+        ("/V /Off /AS /Ja", true),
+        ("/V /Ja /AS /Off", true),
+    ] {
+        let form = form_pdf(&["/Subtype /Link /Rect [0 0 9 9]"], &[&boxes(entries)]);
+        let documents = [&good, &form].map(|form| (FileKind::Pdf, form.clone()));
+        let expected = is_unclear.then_some((1, ExportSkip::UnclearTick));
+        let skipped = merge(&documents).unwrap().skipped;
+        assert_eq!(skipped, Vec::from_iter(expected), "{entries}");
+    }
+    // PDFKit leaves out the box without a place, so the order alone is not enough.
+    let broken = boxes("").replace("[50 760 250 780]", "null");
+    let form = form_pdf(
+        &[
+            &broken,
+            &at(1, &format!("/FT /Btn /T (u) {looks} {ticked}")),
+        ],
+        &[],
+    );
+    merge_all(&[&form, &turned(&form, 90)]);
+    let hidden = boxes("/V /Off /AS /Ja").replace("/F 4", "/F 2");
+    merge_all(&[&form_pdf(&[&hidden], &[])]);
+}
+
+#[test]
+fn an_open_comment_stays_out_and_its_icon_and_the_answers_stay() {
+    let comment = "/Subtype /Text /Rect [500 600 520 620] /F 4 /Contents (Private) /Popup 9 0 R";
+    // The window covers the text box.
+    let window = "/Subtype /Popup /Rect [40 700 300 790] /Parent 8 0 R /Open true";
+    let answer = at(0, "/FT /Tx /T (name) /V (hello)");
+    let form = form_pdf(&[comment, window, &answer], &[]);
+    let merged = merge_all(&[&form]);
+    let words = words(&merged, 0);
+    assert!(
+        words.contains("hello") && !words.contains("Private"),
+        "{words}"
+    );
+    let plain = form_pdf(&[&answer], &[]);
+    // The preview does show the window, over the answer.
+    assert_ne!(ink(&form, id(0)), ink(&plain, id(0)));
+    assert_same(&merged, 0, &plain, 1);
+    let icon = Area {
+        left: 0.8,
+        top: 0.2,
+        width: 0.1,
+        height: 0.1,
+    };
+    assert!(ink_in(&merged, 0, icon) > 10);
+}

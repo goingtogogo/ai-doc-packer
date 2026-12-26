@@ -23,7 +23,9 @@ use objc2_pdf_kit::{PDFAnnotation, PDFDisplayBox, PDFDocument, PDFPage};
 
 use super::export::{ExportError, ExportSkip};
 use crate::extract::FileKind;
-use crate::preview::{guarded, is_hidden, notes, pdf_page_size, to_text};
+use crate::preview::{
+    guarded, has_unclear_tick, is_hidden, kind_of, notes, pdf_page_size, to_text,
+};
 
 mod compare;
 
@@ -156,13 +158,20 @@ fn draw_with_notes(page: &PDFPage, context: &CGContext) {
     }
 }
 
+/// Without comment windows: they may be private, and printing leaves them out too.
 fn shown_notes(page: &PDFPage) -> Vec<Retained<PDFAnnotation>> {
     let notes = notes(page);
     let notes = notes.iter().flat_map(|notes| notes.iter());
     // SAFETY: a plain read.
     notes
-        .filter(|note| unsafe { note.shouldDisplay() } && !is_hidden(note))
+        .filter(
+            |note| unsafe { note.shouldDisplay() } && !is_hidden(note) && !is_comment_window(note),
+        )
         .collect()
+}
+
+fn is_comment_window(note: &PDFAnnotation) -> bool {
+    kind_of(note).as_deref() == Some("/Popup")
 }
 
 fn is_signature(note: &PDFAnnotation) -> bool {
@@ -272,11 +281,20 @@ fn open_pdf(bytes: &[u8]) -> Result<Opened, ExportSkip> {
             .collect();
         (document, pages)
     };
-    match pages {
-        Some(pages) if !pages.is_empty() => Ok(Opened {
+    let pages = pages.ok_or(ExportSkip::Unreadable)?;
+    let pdf_pages: Vec<&PDFPage> = pages
+        .iter()
+        .filter_map(|page| match &page.content {
+            Content::Pdf(pdf_page) => Some(&**pdf_page),
+            Content::Image(..) => None,
+        })
+        .collect();
+    match has_unclear_tick(&pdf_pages, bytes) {
+        Some(false) if !pages.is_empty() => Ok(Opened {
             _source: Some(document),
             pages,
         }),
+        Some(true) => Err(ExportSkip::UnclearTick),
         _ => Err(ExportSkip::Unreadable),
     }
 }

@@ -38,6 +38,8 @@ pub enum ExportSkip {
     Unreadable,
     /// A page of it would not look the same in the PDF.
     LooksDifferent,
+    /// A tick shows in some apps and not in others, so the PDF could show the wrong one.
+    UnclearTick,
 }
 
 #[derive(Debug, thiserror::Error)]

@@ -96,7 +96,7 @@ Known limits:
   next start, if both use the same database (they do by default).
 
 ## Later: a pack exported as one PDF (#113)
-The export writes and removes its PDF with the same code. Three things differ:
+The export writes and removes its PDF with the same code. Five things differ:
 
 - **Many originals.** The log holds the path and hash of every document in the PDF. Undo and the
   clean-up at start remove the PDF only while all of them still hold the same bytes.
@@ -105,3 +105,6 @@ The export writes and removes its PDF with the same code. Three things differ:
 - **Pages are drawn, not joined.** Joining PDFs mixed up the ticks of forms with the same field
   names, and a damaged note could close the app. A drawn page has no fields, notes or links left.
   A page that would look different leaves its whole document out, and it is named.
+- **Unclear ticks are left out.** A tick box has a value and a look. PDFKit draws the value and
+  other apps show the look, so a form where they disagree is left out and named.
+- **No comment windows.** They may be private, and printing leaves them out too.

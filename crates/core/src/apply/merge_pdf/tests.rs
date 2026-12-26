@@ -24,7 +24,8 @@ fn hold_a_drawn_pdf() {
     let documents = [good, std::fs::read(path).unwrap()].map(|bytes| (FileKind::Pdf, bytes));
     let merged = merge(&documents).unwrap();
     // `merge` lets go of its documents, so the same is done again with one that stays open.
-    let held = [(0, open(FileKind::Pdf, &documents[1].1).ok().unwrap())];
+    let held = open(FileKind::Pdf, &documents[1].1).ok();
+    let held: Vec<_> = held.map(|document| (0, document)).into_iter().collect();
     if let Drawn::Finished(bytes) = draw_all(&held).unwrap() {
         assert!(different_documents(&bytes, &held).unwrap().is_empty());
     }

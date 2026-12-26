@@ -281,10 +281,10 @@ change: documents are labelled up front, so search and answers are fast.
    - **Export as PDF** (app, macOS only) joins the plan's documents into one new PDF named after
      the pack, in a folder the user picks; Apply is not needed first. No cover page. Photos go
      on A4 pages. Every page is drawn into the new PDF as the preview shows it, with its notes and
-     form answers. Text can still be selected and searched; links and editable form boxes are
+     form answers, but without open comment windows. Text can still be selected and searched; links and editable form boxes are
      lost. A picture of each finished page is compared with the document's own. Built locally
      with PDFKit; no model sees it. A file that is locked, damaged or would look different is
-     skipped and named. It is logged, written and undone like an apply. Undo keeps the PDF if any
+     skipped and named, and so is a form with a tick that shows in some apps and not in others. It is logged, written and undone like an apply. Undo keeps the PDF if any
      document in it is gone or changed since, as it may hold the last copy. The index skips it,
      so it is never classified or put in another pack.
 

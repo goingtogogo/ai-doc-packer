@@ -12,9 +12,12 @@ use objc2_core_foundation::CGSize;
 use objc2_core_graphics::CGContext;
 use objc2_pdf_kit::{PDFAnnotation, PDFDisplayBox, PDFPage};
 
-use super::{Content, Page, draw_image, draw_signature, is_signature, shown_notes};
+use super::{
+    Content, Page, draw_image, draw_signature, draw_with_notes, is_comment_window, is_signature,
+    shown_notes,
+};
 use crate::preview::{
-    Area, PageSize, Pixels, area_on_page, draw_on_white, guarded, is_choice, kind_of,
+    Area, PageSize, Pixels, area_on_page, draw_on_white, guarded, is_choice, kind_of, notes,
     size_in_pixels,
 };
 
@@ -56,6 +59,10 @@ fn compare(page: &Page, new: &Page) -> Option<bool> {
     };
     // As the preview draws it, not as the export does, so that a mistake there is noticed.
     let before = pixels(page.size, |context| {
+        // PDFKit can't leave out an open comment, so only here the export's own way is used.
+        if has_open_comment(pdf_page) {
+            return draw_with_notes(pdf_page, context);
+        }
         // SAFETY: a plain call on the thread that opened the document.
         unsafe { pdf_page.setDisplaysAnnotations(true) };
         draw_plain(pdf_page, context);
@@ -92,6 +99,13 @@ fn compare(page: &Page, new: &Page) -> Option<bool> {
     let without_notes = Picture::of(&without_notes);
     let is_kept = |square: &Square| before.keeps_note(&after, &without_notes, *square);
     Some(squares.iter().all(|(_, square)| is_kept(square)))
+}
+
+fn has_open_comment(page: &PDFPage) -> bool {
+    let notes = notes(page);
+    let mut notes = notes.iter().flat_map(|notes| notes.iter());
+    // SAFETY: a plain read.
+    notes.any(|note| is_comment_window(&note) && unsafe { note.isOpen() })
 }
 
 fn draw_plain(page: &PDFPage, context: &CGContext) {
