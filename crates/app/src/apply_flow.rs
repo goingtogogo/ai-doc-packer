@@ -111,8 +111,10 @@ fn export_lines(report: &ExportReport, not_ok: usize) -> Vec<String> {
     )];
     for skip in &report.skipped {
         let reason = match skip.reason {
-            ExportSkip::Locked => "it is locked with a password",
-            ExportSkip::Unreadable => "it could not be opened",
+            ExportSkip::Locked => {
+                "it is locked with a password. Save a copy without the password, then ask for the pack again"
+            }
+            ExportSkip::Unreadable => "it could not be opened. Check that it opens in Preview",
         };
         lines.push(format!(
             "{} is not in the PDF: {reason}.",
@@ -485,7 +487,7 @@ requirements:
             export_lines(&report, 0),
             vec![
                 "Saved /out/test-pack.pdf (1 page, 3.4 MB). Undo (⌘Z) removes it.",
-                "statement.pdf is not in the PDF: it is locked with a password.",
+                "statement.pdf is not in the PDF: it is locked with a password. Save a copy without the password, then ask for the pack again.",
             ]
         );
     }
