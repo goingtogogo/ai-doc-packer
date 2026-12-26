@@ -134,8 +134,7 @@ impl Preview {
             let reading = cx.background_spawn(async move { PrintCopy::read(&file) });
             let result = reading.await.and_then(|copy| show(copy, &title));
             if let Err(err) = result {
-                let _ = this.update_in(cx, |preview, window, cx| {
-                    preview.look_again(cx);
+                let _ = this.update_in(cx, |_, window, cx| {
                     let (what, next) = err.message();
                     let answer = window.prompt(PromptLevel::Info, what, Some(next), &["OK"], cx);
                     drop(answer);
