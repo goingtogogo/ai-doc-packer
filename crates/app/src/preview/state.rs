@@ -577,7 +577,7 @@ mod tests {
     use crate::preview::drawer;
     use crate::preview::test_pdf::{blank_pdf, text_pdf};
     use crate::preview::texts::Count;
-    use doc_packer_core::preview::Spot;
+    use doc_packer_core::preview::{MAX_MATCHES, Spot};
 
     const WIDTH: u32 = 300;
 
@@ -1121,6 +1121,34 @@ mod tests {
         select(&mut state, "brp.pdf");
         assert!(!state.drawn(links));
         assert!(state.texts().links(0).is_empty());
+    }
+
+    #[test]
+    fn a_search_leaves_the_other_pages_once_it_is_full() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("a.pdf");
+        let line = "l".repeat(20);
+        // Full after a quarter of these.
+        let pages = vec![line.as_str(); MAX_MATCHES / 20 * 4];
+        std::fs::write(&path, text_pdf(&pages)).unwrap();
+        let (mut state, results) = State::new();
+        show(&mut state, path);
+        draw(&mut state, &results, 1);
+        search(&mut state, "l");
+        while !state.texts().search_is_full() {
+            state.drawn(drawer::next_result(&results));
+        }
+        // A few may be on their way already, but not all the pages left.
+        let mut searched = 0;
+        let mut quiet = 0;
+        while quiet < 200 {
+            match results.try_recv() {
+                Ok(_) => (searched, quiet) = (searched + 1, 0),
+                Err(_) => quiet += 1,
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(searched < pages.len() / 2, "{searched}");
     }
 
     /// Its size and date are the same, so only opening it again tells.

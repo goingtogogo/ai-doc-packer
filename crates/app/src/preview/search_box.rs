@@ -78,11 +78,7 @@ impl Preview {
                 self.state
                     .change_texts(|texts| texts.search_for(&words, page));
             }
-            // ⌘↩ belongs to the chat's plan.
-            InputEvent::PressEnter {
-                shift,
-                secondary: false,
-            } => {
+            InputEvent::PressEnter { shift, .. } => {
                 self.state.change_texts(|texts| texts.step(!shift));
                 self.show_new_match();
             }

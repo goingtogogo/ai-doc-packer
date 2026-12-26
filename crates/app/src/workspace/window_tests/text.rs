@@ -196,6 +196,19 @@ fn cmd_c_copies_the_selected_text_after_expanding(cx: &mut TestAppContext) {
     assert!(window.is_expanded());
     window.press("cmd-c");
     assert_eq!(window.copied().as_deref(), Some("tax"));
+
+    // The list and the chat may have the keyboard, and both are hidden then.
+    window.press("escape");
+    for in_the_chat in [false, true] {
+        if in_the_chat {
+            window.press("cmd-k");
+        } else {
+            window.focus_list();
+        }
+        window.click("expand-preview");
+        assert!(window.preview_has_keyboard(), "{in_the_chat}");
+        window.press("escape");
+    }
 }
 
 #[gpui_kit::test]
@@ -276,17 +289,6 @@ fn a_search_starts_at_the_page_in_view(cx: &mut TestAppContext) {
     window.type_text("tax");
     window.wait_for_count(Some(Count::Matches(2, 2)));
     assert_eq!(window.on_screen().page, 3);
-}
-
-/// It applies the chat's plan.
-#[gpui_kit::test]
-fn cmd_enter_does_not_go_to_the_next_match(cx: &mut TestAppContext) {
-    let mut window = TestWindow::with_text(cx, WIDE);
-    window.press("cmd-f");
-    window.type_text("tax");
-    window.wait_for_count(Some(Count::Matches(1, 2)));
-    window.press("cmd-enter");
-    assert_eq!(window.texts().1, Some(Count::Matches(1, 2)));
 }
 
 #[gpui_kit::test]
