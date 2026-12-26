@@ -97,9 +97,9 @@ struct Turn {
     started: Instant,
     ttft_ms: Option<u64>,
     latency_ms: u64,
-    /// What was sent and how much text came back, to estimate a stopped turn's usage.
+    /// What was sent and how much the model wrote, to estimate a stopped turn's usage.
     request: Option<Arc<CompletionRequest>>,
-    text_chars: usize,
+    written_chars: usize,
     outcome: Option<Result<Arc<CompletionResponse>, ErrorReport>>,
 }
 
@@ -132,7 +132,7 @@ impl AgentHook for TraceHook {
             ttft_ms: None,
             latency_ms: 0,
             request: None,
-            text_chars: 0,
+            written_chars: 0,
             outcome: None,
         });
         CompletionCallAction::continue_run()
@@ -267,6 +267,7 @@ impl Engine<'_> {
             };
             let tool_name;
             let text;
+            let mut argument_chars = 0;
             let event = match item {
                 Ok(MultiTurnStreamItem::FinalResponse(response)) => {
                     return match lock(turns).last().and_then(|turn| turn.outcome.clone()) {
@@ -288,9 +289,11 @@ impl Engine<'_> {
                         AgentEvent::ToolCall(tool_name.as_str())
                     }
                     // Sent so the stop button is checked while a tool call streams.
-                    StreamEvent::Arguments { .. } | StreamEvent::Start { .. } => {
+                    StreamEvent::Arguments { json, .. } => {
+                        argument_chars = json.chars().count();
                         AgentEvent::Text("")
                     }
+                    StreamEvent::Start { .. } => AgentEvent::Text(""),
                     _ => continue,
                 },
                 Ok(_) => continue,
@@ -300,9 +303,8 @@ impl Engine<'_> {
                 if turn.ttft_ms.is_none() {
                     turn.ttft_ms = Some(elapsed_ms(turn.started));
                 }
-                if let AgentEvent::Text(piece) = event {
-                    turn.text_chars += piece.chars().count();
-                }
+                let (AgentEvent::Text(piece) | AgentEvent::ToolCall(piece)) = event;
+                turn.written_chars += piece.chars().count() + argument_chars;
             }
             if on_event(event).is_break() {
                 // Dropping the stream (when this returns) closes the connection.
@@ -438,7 +440,7 @@ fn unanswered_error(turn: &Turn, ended: &Ended) -> ProviderError {
 }
 
 /// A rough guess, as the server sends no usage for a stopped turn: the size of the messages
-/// and tools that were sent, and of the text that came back.
+/// and tools that were sent, and of the text and tool calls that came back.
 fn estimated_usage(turn: &Turn) -> Usage {
     let Some(request) = &turn.request else {
         return Usage::default();
@@ -446,7 +448,7 @@ fn estimated_usage(turn: &Turn) -> Usage {
     let sent = serde_json::to_string(&(&request.chat_history, &request.tools)).unwrap_or_default();
     Usage {
         input_tokens: tokens_for(sent.chars().count()),
-        output_tokens: tokens_for(turn.text_chars),
+        output_tokens: tokens_for(turn.written_chars),
         estimated: true,
     }
 }

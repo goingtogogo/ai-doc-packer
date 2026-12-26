@@ -49,9 +49,9 @@ pub type StopCheck = Arc<dyn Fn() -> bool + Send + Sync>;
 /// How often a call waiting for its reply asks the `StopCheck`.
 const STOP_POLL: Duration = Duration::from_millis(100);
 
-/// Told the usage and latency (ms) of every reply, and of every sent call the user stopped
-/// (its usage is estimated). For the app's status bar.
-pub type AfterCall = Arc<dyn Fn(&ChatRequest, Usage, u64) + Send + Sync>;
+/// Told the usage and latency (ms) of every reply. Also told of every sent call the user
+/// stopped, with estimated usage and no latency. For the app's status bar.
+pub type AfterCall = Arc<dyn Fn(&ChatRequest, Usage, Option<u64>) + Send + Sync>;
 
 /// Told the HTTP status and the server's own error text when a call fails. Only for the
 /// owner's live probe: that text may quote the request, so it must never reach logs or traces.
@@ -176,10 +176,8 @@ impl Provider {
             return;
         };
         match outcome {
-            Ok(reply) => after_call(request, reply.usage, reply.latency_ms),
-            Err(ProviderError::Cancelled { usage, latency_ms }) => {
-                after_call(request, *usage, *latency_ms);
-            }
+            Ok(reply) => after_call(request, reply.usage, Some(reply.latency_ms)),
+            Err(ProviderError::Cancelled { usage, .. }) => after_call(request, *usage, None),
             Err(_) => {}
         }
     }
@@ -200,7 +198,7 @@ impl Provider {
         self
     }
 
-    fn is_stopped(&self) -> bool {
+    pub(crate) fn is_stopped(&self) -> bool {
         self.stop_check.as_ref().is_some_and(|check| check())
     }
 

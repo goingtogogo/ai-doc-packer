@@ -12,6 +12,7 @@ use doc_packer_core::provider::{ChatRequest, ContentPart, Provider};
 pub struct MeterStats {
     /// The model of the last request that got a reply or was stopped by the user.
     pub model: Option<String>,
+    /// Of the last reply: a stopped call's wait says nothing about the model.
     pub last_latency_ms: Option<u64>,
     /// The sum of every call whose model has a price.
     pub cost_usd: f64,
@@ -35,11 +36,13 @@ impl SessionMeter {
     }
 
     /// One call that got a reply or was stopped by the user. `cost_usd` is `None` when the
-    /// model has no price.
-    pub fn record_call(&self, model: &str, cost_usd: Option<f64>, latency_ms: u64) {
+    /// model has no price, `latency_ms` when the call was stopped.
+    pub fn record_call(&self, model: &str, cost_usd: Option<f64>, latency_ms: Option<u64>) {
         let mut stats = self.lock();
         stats.model = Some(model.to_string());
-        stats.last_latency_ms = Some(latency_ms);
+        if latency_ms.is_some() {
+            stats.last_latency_ms = latency_ms;
+        }
         match cost_usd {
             Some(cost) => stats.cost_usd += cost,
             None => stats.cost_unknown = true,
@@ -187,12 +190,14 @@ mod tests {
         assert!(metered.chat(&request, &mut no_tokens()).is_err());
 
         assert_eq!(cost_text(&meter.stats()).as_deref(), Some("$0.0020"));
+        // The user's wait before Stop is not shown as a reply time.
+        assert_eq!(details_text(&meter.stats()).as_deref(), Some("priced"));
     }
 
     #[test]
     fn an_unpriced_model_is_never_shown_as_free() {
         let meter = SessionMeter::default();
-        meter.record_call("org/unknown", None, 300);
+        meter.record_call("org/unknown", None, Some(300));
         meter.record_fallback();
         assert_eq!(cost_text(&meter.stats()).as_deref(), Some("≥ $0.0000"));
         assert_eq!(

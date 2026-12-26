@@ -337,6 +337,29 @@ fn level_3_the_heuristic_answers_when_every_model_fails() {
 }
 
 #[test]
+fn stop_as_the_last_model_fails_saves_no_guess() {
+    let setup = Setup::new();
+    let mock = MockProvider::new(vec![
+        MockStep::Timeout,
+        MockStep::Timeout,
+        MockStep::Timeout,
+    ]);
+    // Stop is pressed once the secondary's call is with the server.
+    let sent = mock.clone();
+    let provider =
+        Provider::mock(&mock).with_stop_check(Arc::new(move || sent.bodies().len() == 3));
+
+    let result = setup.run_with(&provider, &mut |_| ControlFlow::Continue(()));
+
+    assert!(
+        matches!(result, Err(ClassifyError::Cancelled)),
+        "{result:?}"
+    );
+    assert_eq!(mock.bodies().len(), 3);
+    assert_eq!(setup.db.classification("h1").unwrap(), None);
+}
+
+#[test]
 fn only_one_repair_bad_json_everywhere_ends_at_the_heuristic() {
     let setup = Setup::new();
     let provider = MockProvider::new(vec![ok("nope"), ok("still no"), ok("{}")]);

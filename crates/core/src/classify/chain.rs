@@ -150,6 +150,11 @@ impl Classifier<'_> {
             return Ok(model_answer(fields, 2, self.secondary));
         }
 
+        // A guess saved now would keep the file from being labelled on the next run.
+        if self.provider.is_stopped() {
+            return Err(ClassifyError::Cancelled);
+        }
+
         // Level 3: the heuristic classifier. Traced too, so fallback rates show in traces.
         let started = Instant::now();
         let fields = classify_heuristic(file_name, text);

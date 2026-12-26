@@ -492,6 +492,46 @@ fn stop_while_the_agent_labels_a_file_again_starts_no_retry() {
     assert_eq!(statuses, ["cancelled", "ok"]);
 }
 
+/// The agent's time limit passes while `classify_document` hangs; Stop comes after that.
+fn stop_after_the_agent_timed_out(request: Request) -> anyhow::Result<RunEnd> {
+    let mut setup = classified_setup();
+    setup.input.request = request;
+    setup.input.classify.config.plan.timeout_secs = 1;
+    let mock = MockProvider::by_role(
+        vec![MockStep::Stall],
+        vec![turn("", call("classify_document", r#"{"id": "d1"}"#))],
+    );
+    let stop = Arc::new(AtomicBool::new(false));
+    let (tx, _rx) = mpsc::channel();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            stop.store(true, Ordering::Relaxed);
+        });
+        run_message(
+            &setup.input,
+            &Provider::mock(&mock),
+            &Arc::new(Consent::allowed()),
+            &stop,
+            &tx,
+        )
+    })
+}
+
+#[test]
+fn stop_after_a_pack_request_timed_out_gives_no_rules_only_card() {
+    let pack = Request::Pack(parse_pack(PACK_YAML).unwrap());
+    let result = stop_after_the_agent_timed_out(pack);
+    assert_eq!(result.unwrap(), RunEnd::Stopped);
+}
+
+#[test]
+fn stop_after_a_question_timed_out_is_a_stop_not_an_error() {
+    let question = Request::Question("Is that really a passport?".into());
+    let result = stop_after_the_agent_timed_out(question);
+    assert_eq!(result.unwrap(), RunEnd::Stopped);
+}
+
 #[test]
 fn no_folders_is_an_error_and_leaves_the_index_alone() {
     let mut setup = setup();

@@ -671,7 +671,7 @@ fn a_reply_and_a_stopped_call_are_reported_and_a_refused_one_is_not() {
     let mock = stream_mock(&mut server, &completion("ok", "stop")).expect(1);
     let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
     let log = seen.clone();
-    let told: AfterCall = Arc::new(move |request, usage, _latency_ms| {
+    let told: AfterCall = Arc::new(move |request, usage, _latency| {
         log.lock()
             .unwrap()
             .push((request.model.clone(), usage.estimated));

@@ -307,6 +307,21 @@ fn stop_ends_a_silent_turn_and_estimates_its_usage() {
     assert_eq!(traces[0].output_tokens, Some(0));
 }
 
+#[test]
+fn a_turn_stopped_while_it_writes_a_tool_call_counts_what_it_wrote() {
+    let setup = Setup::new();
+    let mock = MockProvider::new(vec![turn("", vec![echo("call_a")])]);
+
+    let result = setup.run_with(&Provider::mock(&mock), &mut |event| match event {
+        AgentEvent::Text("") => ControlFlow::Break(()),
+        _ => ControlFlow::Continue(()),
+    });
+
+    assert!(matches!(result, Err(AgentError::Cancelled)), "{result:?}");
+    // `echo` and `{"x": "hi"}`: 15 characters, about 4 tokens.
+    assert_eq!(setup.traces()[0].output_tokens, Some(4));
+}
+
 /// Presses Stop, then needs half a second to finish its work.
 #[derive(Clone)]
 struct SlowToStop {

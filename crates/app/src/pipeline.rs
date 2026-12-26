@@ -212,6 +212,10 @@ pub fn run_message(
         Request::Pack(pack) => {
             let result =
                 agent.build_pack_from(&db, &context, pack, documents, &trace, &mut on_event);
+            // Stop may come after the agent's time limit, while its last tool finishes.
+            if stop.load(Ordering::Relaxed) {
+                return Ok(RunEnd::Stopped);
+            }
             match pack_or_fallback(result)? {
                 PackOutcome::Stopped => return Ok(RunEnd::Stopped),
                 PackOutcome::Planned(run) => {
@@ -243,6 +247,9 @@ pub fn run_message(
                 &trace,
                 &mut on_event,
             );
+            if stop.load(Ordering::Relaxed) {
+                return Ok(RunEnd::Stopped);
+            }
             let answer = match result {
                 Ok(answer) => answer,
                 Err(AgentError::Cancelled) => return Ok(RunEnd::Stopped),
