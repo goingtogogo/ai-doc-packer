@@ -142,7 +142,7 @@ fn page_text(
     // SAFETY: a plain read.
     let text = unsafe { selection.string() }?.to_string();
     let areas = line_areas(&selection, page, frame);
-    (!text.trim().is_empty() && !areas.is_empty()).then_some(PageText { text, areas })
+    Some(PageText { text, areas })
 }
 
 fn line_areas(selection: &PDFSelection, page: &PDFPage, frame: &Frame) -> Vec<Area> {
