@@ -40,11 +40,12 @@ pub fn merge(documents: &[(FileKind, Vec<u8>)]) -> Result<Merged, ExportError> {
         return merged;
     }
     // A damaged note that brings its own drawing passes `notes_can_be_drawn` and fails only the
-    // save, on this thread. So each document is tried alone, to leave out the ones that do it.
+    // save, on this thread. A form may lose a tick only next to another one. So the documents are
+    // added one by one, to leave out the ones that do it.
     let mut damaged = Vec::new();
-    for (index, document) in documents.iter().enumerate() {
-        let alone = join_and_save(std::slice::from_ref(document), &[]);
-        if matches!(alone, Err(ExportError::MergeFailed)) {
+    for index in 0..documents.len() {
+        let so_far = join_and_save(&documents[..=index], &damaged);
+        if matches!(so_far, Err(ExportError::MergeFailed)) {
             damaged.push(index);
         }
     }

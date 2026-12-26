@@ -104,4 +104,4 @@ The export writes and removes its PDF with the same code. Three things differ:
   that a quit left unlogged is not listed, labelled or sent to the model.
 - **Forms keep their answers.** Fields with one name are one field in a PDF, so a later form with
   the same field names gets new ones (`name-2`). If a tick is still lost, the form is left out and
-  named, or nothing is saved.
+  named.

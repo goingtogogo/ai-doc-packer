@@ -150,3 +150,20 @@ fn a_field_with_half_a_letter_in_its_name_can_be_joined() {
         assert!(ink(&joined, BoxId { page, index: 0 }) > 50);
     }
 }
+
+/// The two boxes have one name but contradict each other, and only the renamed copy loses a tick.
+#[test]
+fn a_form_that_loses_a_tick_only_next_to_another_is_left_out_and_named() {
+    let look = |name| format!("/AP << /N << /{name} 6 0 R /Off 7 0 R >> >>");
+    let on = format!("/FT /Btn /T (b) /Ff 32768 /AS /Ja /V /Ja {}", look("Ja"));
+    let off = format!(
+        "/FT /Btn /T (b) /Ff 33587200 /AS /Off /V /Yes {}",
+        look("Yes")
+    );
+    let form = form_pdf(&[&at(0, &on), &at(1, &off)], &[]);
+    let other = form_pdf(&[&at(0, TICK)], &[]);
+    let documents = [&form, &form, &other].map(|form| (FileKind::Pdf, form.clone()));
+    let merged = merge(&documents).unwrap();
+    assert_eq!(merged.skipped, [(1, ExportSkip::Unreadable)]);
+    assert_eq!(merged.pages, 4);
+}
