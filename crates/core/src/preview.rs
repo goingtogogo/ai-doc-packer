@@ -9,6 +9,8 @@ mod macos;
 #[cfg(target_os = "macos")]
 mod text;
 #[cfg(target_os = "macos")]
+pub(crate) use macos::notes;
+#[cfg(target_os = "macos")]
 pub use macos::{PreviewFile, guarded};
 
 #[cfg(all(test, target_os = "macos"))]

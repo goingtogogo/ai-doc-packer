@@ -126,7 +126,7 @@ pub(super) fn pdf_page(doc: &PDFDocument, page: usize) -> Option<Retained<PDFPag
 
 /// A page's notes, form boxes and links. Asked this way as a damaged page has no list at all,
 /// and the crate's own method panics on that.
-pub(super) fn notes(page: &PDFPage) -> Option<Retained<NSArray<PDFAnnotation>>> {
+pub(crate) fn notes(page: &PDFPage) -> Option<Retained<NSArray<PDFAnnotation>>> {
     // SAFETY: a plain read, and the type is PDFKit's own.
     unsafe { msg_send![page, annotations] }
 }

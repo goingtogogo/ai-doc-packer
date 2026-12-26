@@ -253,8 +253,13 @@ fn a_page_has_a_limit_of_links() {
 
 /// Pages "one" and "two"; drawing or saving the note on the second raises an exception.
 pub(crate) fn damaged_note_pdf() -> Document {
+    damaged_note_pdf_with(Dictionary::new())
+}
+
+/// The same, with more `entries` in the note.
+pub(crate) fn damaged_note_pdf_with(entries: Dictionary) -> Document {
     let mut doc = build_pdf(&[Some("one"), Some("two")]);
-    let mut ink = Dictionary::new();
+    let mut ink = entries;
     ink.set("Subtype", Object::Name(b"Ink".to_vec()));
     ink.set("Rect", rect([0, 0, 50, 50]));
     ink.set("InkList", Object::Integer(7));

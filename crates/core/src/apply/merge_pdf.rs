@@ -7,16 +7,16 @@ use objc2_core_foundation::{
     CFData, CFMutableData, CFNumber, CFRetained, CFString, CGPoint, CGRect, CGSize,
 };
 use objc2_core_graphics::{
-    CGContext, CGDataConsumer, CGImage, CGPDFContextBeginPage, CGPDFContextClose,
-    CGPDFContextCreate, CGPDFContextEndPage,
+    CGBitmapContextCreate, CGColorSpace, CGContext, CGDataConsumer, CGImage, CGImageAlphaInfo,
+    CGPDFContextBeginPage, CGPDFContextClose, CGPDFContextCreate, CGPDFContextEndPage,
 };
 use objc2_foundation::NSData;
 use objc2_image_io::{CGImageDestination, CGImageSource, kCGImagePropertyOrientation};
-use objc2_pdf_kit::{PDFDocument, PDFPage};
+use objc2_pdf_kit::{PDFDisplayBox, PDFDocument, PDFPage};
 
 use super::export::{ExportError, ExportSkip};
 use crate::extract::FileKind;
-use crate::preview::guarded;
+use crate::preview::{guarded, notes};
 
 /// A4 portrait in PDF points (1/72 inch).
 const A4: CGSize = CGSize {
@@ -33,72 +33,96 @@ pub struct Merged {
 
 /// Every page of every document, in order. One that cannot be read is skipped whole.
 pub fn merge(documents: &[(FileKind, Vec<u8>)]) -> Result<Merged, ExportError> {
-    let joined = join(documents, &[]);
-    if !matches!(joined, Err(ExportError::MergeFailed)) {
-        return joined;
+    let merged = join_and_save(documents, &[]);
+    if !matches!(merged, Err(ExportError::MergeFailed)) {
+        return merged;
     }
-    // A damaged note opens fine and fails only the save of the whole PDF. So each document is
-    // tried alone, to leave out the ones that do it.
+    // A damaged note that brings its own drawing passes `notes_can_be_drawn` and fails only the
+    // save, on this thread. So each document is tried alone, to leave out the ones that do it.
     let mut damaged = Vec::new();
     for (index, document) in documents.iter().enumerate() {
-        let alone = join(std::slice::from_ref(document), &[]);
+        let alone = join_and_save(std::slice::from_ref(document), &[]);
         if matches!(alone, Err(ExportError::MergeFailed)) {
             damaged.push(index);
         }
     }
-    join(documents, &damaged)
+    join_and_save(documents, &damaged)
+}
+
+fn join_and_save(
+    documents: &[(FileKind, Vec<u8>)],
+    damaged: &[usize],
+) -> Result<Merged, ExportError> {
+    guarded(|| {
+        let joined = join(documents, damaged)?;
+        // SAFETY: plain PDFKit calls on the thread that made the document.
+        let (pages, data) = unsafe {
+            (
+                joined.output.pageCount(),
+                joined.output.dataRepresentation(),
+            )
+        };
+        // A page PDFKit refused must fail the export, never go missing quietly.
+        if pages != joined.pages {
+            return Err(ExportError::MergeFailed);
+        }
+        Ok(Merged {
+            bytes: data.ok_or(ExportError::MergeFailed)?.to_vec(),
+            pages,
+            skipped: joined.skipped,
+        })
+    })
+    .unwrap_or(Err(ExportError::MergeFailed))
+}
+
+struct Joined {
+    output: Retained<PDFDocument>,
+    /// A page does not keep its document alive, so these stay as long as `output`.
+    _sources: Vec<Retained<PDFDocument>>,
+    pages: usize,
+    skipped: Vec<(usize, ExportSkip)>,
 }
 
 /// Joins all but the documents at the positions in `damaged`, which are reported as skipped.
-fn join(documents: &[(FileKind, Vec<u8>)], damaged: &[usize]) -> Result<Merged, ExportError> {
-    let joined = guarded(|| {
-        // SAFETY: plain PDFKit calls on objects made here and used on this thread only.
-        let output = unsafe { PDFDocument::new() };
-        // A page does not keep its document alive, so the sources stay until the end.
-        let mut sources = Vec::new();
-        let mut skipped = Vec::new();
-        let mut count = 0;
-        for (index, (kind, bytes)) in documents.iter().enumerate() {
-            if damaged.contains(&index) {
-                skipped.push((index, ExportSkip::Unreadable));
-                continue;
-            }
-            let opened = match kind {
-                FileKind::Pdf => open_pdf(bytes),
-                FileKind::Png | FileKind::Jpeg => image_as_pdf(bytes),
-                FileKind::Heic => convert_image(bytes, "public.jpeg")
-                    .ok_or(ExportSkip::Unreadable)
-                    .and_then(|jpeg| image_as_pdf(&jpeg)),
-            };
-            match opened {
-                Ok((source, pages)) => {
-                    for page in &pages {
-                        // SAFETY: `count` is the page count so far, so this appends.
-                        unsafe { output.insertPage_atIndex(page, count) };
-                        count += 1;
-                    }
-                    sources.push(source);
+fn join(documents: &[(FileKind, Vec<u8>)], damaged: &[usize]) -> Result<Joined, ExportError> {
+    // SAFETY: a new document, used on this thread only.
+    let output = unsafe { PDFDocument::new() };
+    let mut sources = Vec::new();
+    let mut skipped = Vec::new();
+    let mut count = 0;
+    for (index, (kind, bytes)) in documents.iter().enumerate() {
+        if damaged.contains(&index) {
+            skipped.push((index, ExportSkip::Unreadable));
+            continue;
+        }
+        let opened = match kind {
+            FileKind::Pdf => open_pdf(bytes),
+            FileKind::Png | FileKind::Jpeg => image_as_pdf(bytes),
+            FileKind::Heic => convert_image(bytes, "public.jpeg")
+                .ok_or(ExportSkip::Unreadable)
+                .and_then(|jpeg| image_as_pdf(&jpeg)),
+        };
+        match opened {
+            Ok((source, pages)) => {
+                for page in &pages {
+                    // SAFETY: `count` is the page count so far, so this appends.
+                    unsafe { output.insertPage_atIndex(page, count) };
+                    count += 1;
                 }
-                Err(reason) => skipped.push((index, reason)),
+                sources.push(source);
             }
+            Err(reason) => skipped.push((index, reason)),
         }
-        if count == 0 {
-            return Err(ExportError::NothingToExport);
-        }
-        // SAFETY: as above.
-        let (pages, data) = unsafe { (output.pageCount(), output.dataRepresentation()) };
-        // A page PDFKit refused must fail the export, never go missing quietly.
-        if pages != count {
-            return Err(ExportError::MergeFailed);
-        }
-        let bytes = data.ok_or(ExportError::MergeFailed)?.to_vec();
-        Ok(Merged {
-            bytes,
-            pages,
-            skipped,
-        })
-    });
-    joined.unwrap_or(Err(ExportError::MergeFailed))
+    }
+    if count == 0 {
+        return Err(ExportError::NothingToExport);
+    }
+    Ok(Joined {
+        output,
+        _sources: sources,
+        pages: count,
+        skipped,
+    })
 }
 
 type OpenedPdf = (Retained<PDFDocument>, Vec<Retained<PDFPage>>);
@@ -117,9 +141,44 @@ fn open_pdf(bytes: &[u8]) -> Result<OpenedPdf, ExportSkip> {
             .map(|index| document.pageAtIndex(index))
             .collect();
         match pages {
-            Some(pages) if !pages.is_empty() => Ok((document, pages)),
+            Some(pages) if !pages.is_empty() && notes_can_be_drawn(&pages) => Ok((document, pages)),
             _ => Err(ExportSkip::Unreadable),
         }
+    }
+}
+
+/// False if drawing a note raises an exception. Once a page is in another document, PDFKit draws
+/// its notes again on a thread of its own, where nothing catches that and the app would close.
+fn notes_can_be_drawn(pages: &[Retained<PDFPage>]) -> bool {
+    let drawn = guarded(|| {
+        let context = scratch_context()?;
+        for page in pages {
+            // One by one: drawing the page leaves out hidden notes, and PDFKit's thread does not.
+            for note in notes(page).iter().flatten() {
+                // SAFETY: a live context, on the thread that opened the document.
+                unsafe { note.drawWithBox_inContext(PDFDisplayBox::MediaBox, &context) };
+            }
+        }
+        Some(())
+    });
+    drawn.flatten().is_some()
+}
+
+/// Something to draw on; the picture is thrown away.
+fn scratch_context() -> Option<CFRetained<CGContext>> {
+    let (side, bytes_per_pixel) = (64, 4);
+    let rgb = CGColorSpace::new_device_rgb();
+    // SAFETY: with no buffer of ours, CoreGraphics makes and frees its own.
+    unsafe {
+        CGBitmapContextCreate(
+            std::ptr::null_mut(),
+            side,
+            side,
+            8,
+            side * bytes_per_pixel,
+            rgb.as_deref(),
+            CGImageAlphaInfo::PremultipliedLast.0,
+        )
     }
 }
 
@@ -213,3 +272,6 @@ pub(super) fn convert_image(bytes: &[u8], format: &str) -> Option<Vec<u8>> {
     };
     written.then(|| converted.to_vec())
 }
+
+#[cfg(test)]
+mod tests;
