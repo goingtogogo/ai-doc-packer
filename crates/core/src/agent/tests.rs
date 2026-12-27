@@ -360,12 +360,272 @@ fn a_custom_pack_is_checked_with_the_types_default_rules() {
     assert_eq!(checked["slots"][0]["requirement_id"], "passport");
     assert_eq!(checked["slots"][0]["chosen"], json!(["d1"]));
     let refused = answer(&session, CHECK_PACK, json!({"doc_types": ["other"]}));
-    assert!(
-        refused["error"]
-            .as_str()
-            .unwrap()
-            .contains("cannot be checked")
+    assert!(refused["error"].as_str().unwrap().contains("in `files`"));
+}
+
+/// The owner's case (#167): a right to rent and four files of type `other`. The blank form
+/// and its filled copy read the same, as typed values are not in the text (ADR 0010).
+fn form_files() -> Vec<(&'static str, DocType, &'static str)> {
+    vec![
+        (
+            "form (filled).pdf",
+            DocType::Other,
+            "Tenancy application form",
+        ),
+        ("form.pdf", DocType::Other, "Tenancy application form"),
+        ("gym.pdf", DocType::Other, "Gym contract"),
+        ("parking.pdf", DocType::Other, "Parking permit"),
+        ("rtr.pdf", DocType::RightToRent, "Prove your right to rent"),
+    ]
+}
+
+fn form_session() -> Session {
+    let mut documents = Vec::new();
+    for (n, (name, doc_type, text)) in form_files().into_iter().enumerate() {
+        let mut fields = fields(doc_type);
+        if doc_type == DocType::RightToRent {
+            fields.issue_date = date("2026-03-01");
+            fields.expiry_date = date("2029-01-01");
+        }
+        documents.push(PlanDoc {
+            id: format!("d{}", n + 1),
+            hash: format!("hash-{name}"),
+            fields,
+            text: text.into(),
+            transcribed: false,
+        });
+    }
+    let mut offered = offered(&documents);
+    for (file, (name, _, _)) in offered.iter_mut().zip(form_files()) {
+        file.path = format!("/docs/other things/{name}");
+    }
+    Session::new(SessionInput {
+        documents,
+        offered,
+        pack: Some(pack()),
+        packs: Some(shipped_packs()),
+        as_of: as_of(),
+        owner: owner(),
+        db: None,
+        classify: classify_setup(Provider::mock(&MockProvider::new(Vec::new()))),
+    })
+}
+
+#[test]
+fn search_finds_a_file_by_its_name_and_never_answers_with_the_name() {
+    let session = form_session();
+    let search = |text: &str| answer(&session, SEARCH_DOCUMENTS, json!({ "text": text }));
+    for (asked, in_name) in [
+        ("filled form", json!(["filled", "form"])),
+        ("filled application", json!(["filled"])),
+        ("filled", json!(["filled"])),
+    ] {
+        let found = search(asked);
+        assert_eq!(ids(&found), ["d1"], "{asked}");
+        assert_eq!(found["documents"][0]["name_match"], in_name);
+        assert!(!found.to_string().contains(".pdf"), "{found}");
+    }
+    assert_eq!(ids(&search("Form (Filled).pdf")), ["d1"]);
+    assert!(ids(&search("filled passport")).is_empty());
+    // Found by its text: no name match.
+    let gym = search("contract");
+    assert_eq!(ids(&gym), ["d3"]);
+    assert_eq!(gym["documents"][0].get("name_match"), None);
+    // The folder is no part of the name.
+    assert!(ids(&search("things")).is_empty());
+}
+
+#[test]
+fn an_exact_file_goes_in_as_that_file_only_and_not_checked() {
+    let session = form_session();
+    let accepted = answer(
+        &session,
+        PROPOSE_PACK,
+        json!({"doc_types": ["right_to_rent"], "files": ["d1"], "items": [
+            {"requirement_id": "right_to_rent", "doc_ids": ["d5"], "rationale": "Valid."}
+        ]}),
     );
+
+    assert_eq!(accepted["accepted"], true, "{accepted}");
+    assert_eq!(accepted["slots"][0]["status"], "ok");
+    assert_eq!(accepted["slots"][1]["status"], "not_checked");
+    let proposal = session.proposal().unwrap();
+    assert_eq!(proposal.pack.name, "Custom pack: right to rent, 1 file");
+    let hashes: Vec<&[String]> = proposal.items.iter().map(|i| &i.hashes[..]).collect();
+    assert_eq!(hashes, [["hash-rtr.pdf"], ["hash-form (filled).pdf"]]);
+}
+
+#[test]
+fn several_exact_files_go_in_alone_or_with_a_named_pack() {
+    let session = form_session();
+    let alone = answer(
+        &session,
+        PROPOSE_PACK,
+        json!({"doc_types": [], "files": ["d1", "d3"], "items": []}),
+    );
+    assert_eq!(alone["slots"].as_array().unwrap().len(), 2, "{alone}");
+    assert_eq!(alone["slots"][1]["status"], "not_checked");
+
+    let checked = answer(
+        &session,
+        CHECK_PACK,
+        json!({"pack_id": "rental", "files": ["d3"]}),
+    );
+    let slots = checked["slots"].as_array().unwrap();
+    // The other slots show what the rules pick, as without files.
+    let rent = slots
+        .iter()
+        .find(|slot| slot["requirement_id"] == "right_to_rent")
+        .unwrap_or_else(|| panic!("{checked}"));
+    assert_eq!(rent["chosen"], json!(["d5"]));
+    assert_eq!(slots.last().unwrap()["status"], "not_checked");
+}
+
+#[test]
+fn an_exact_file_of_a_type_with_checks_keeps_them() {
+    let session = session();
+    let proposed = answer(
+        &session,
+        PROPOSE_PACK,
+        json!({"files": ["d1"], "items": []}),
+    );
+    assert_eq!(proposed["slots"][0]["requirement_id"], "passport");
+    // No issue date on the only passport, and still the rules decide: it passes them.
+    assert_eq!(proposed["slots"][0]["status"], "ok", "{proposed}");
+
+    let mut expired = documents();
+    expired[0].fields.expiry_date = date("2020-01-01");
+    let provider = Provider::mock(&MockProvider::new(Vec::new()));
+    let session = session_with(expired, None, provider);
+    let proposed = answer(
+        &session,
+        PROPOSE_PACK,
+        json!({"files": ["d1"], "items": []}),
+    );
+    assert_eq!(proposed["slots"][0]["status"], "problem", "{proposed}");
+    assert_eq!(proposed["slots"][0]["warnings"][0]["check"], "not_expired");
+}
+
+#[test]
+fn exact_files_that_make_no_sense_are_refused_with_the_way_out() {
+    let session = form_session();
+    let refused = |arguments: Value| {
+        let answer = answer(&session, PROPOSE_PACK, arguments);
+        answer["error"].as_str().unwrap().to_string()
+    };
+    let item =
+        |slot: &str, id: &str| json!({"requirement_id": slot, "doc_ids": [id], "rationale": "a"});
+    let twice = refused(json!({"files": ["d1", "d1"], "items": []}));
+    assert!(twice.contains("in files twice"), "{twice}");
+    let unknown = refused(json!({"files": ["d99"], "items": []}));
+    assert!(unknown.contains("unknown document id `d99`"), "{unknown}");
+    let with_item = refused(json!({"files": ["d1"], "items": [item("file", "d1")]}));
+    assert!(with_item.contains("give it no item"), "{with_item}");
+    let both = refused(json!({
+        "doc_types": ["right_to_rent"], "files": ["d1"], "items": [item("right_to_rent", "d1")]
+    }));
+    assert!(both.contains("put it in one of them"), "{both}");
+    let by_type = refused(json!({
+        "doc_types": ["right_to_rent", "other"], "files": ["d1"], "items": []
+    }));
+    assert!(by_type.contains("in `files`"), "{by_type}");
+    assert!(session.proposal().is_none());
+}
+
+/// Each file of `form_files`, indexed and labelled in `db`. Keep the folder alive.
+fn index_form_files(db: &IndexDb) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, _, text) in form_files() {
+        std::fs::write(dir.path().join(name), format!("{name} {text}")).unwrap();
+    }
+    let mut writable = db.reopen().unwrap();
+    writable.reindex(&[dir.path()]).unwrap();
+    for file in writable.current_files().unwrap() {
+        let name = crate::index::file_name(&file.path);
+        let doc_type = form_files().iter().find(|f| f.0 == name).unwrap().1;
+        let mut fields = fields(doc_type);
+        fields.issue_date = date("2026-03-01");
+        fields.expiry_date = date("2029-01-01");
+        let classification = crate::classify::Classification {
+            fields,
+            fallback_level: 0,
+            model: "m".into(),
+            prompt_version: None,
+            by_hand: false,
+        };
+        writable
+            .store_classification(&file.hash, &classification)
+            .unwrap();
+    }
+    dir
+}
+
+#[test]
+fn the_owners_request_for_a_filled_form_and_a_right_to_rent() {
+    let propose = json!({"doc_types": ["right_to_rent"], "files": ["d1"], "items": [
+        {"requirement_id": "right_to_rent", "doc_ids": ["d5"], "rationale": "Valid."}
+    ]});
+    let mock = MockProvider::new(vec![
+        turn(
+            "",
+            vec![
+                call("a", SEARCH_DOCUMENTS, r#"{"text": "filled form"}"#),
+                call("b", CHECK_PACK, r#"{"doc_types": ["right_to_rent"]}"#),
+            ],
+        ),
+        turn("", vec![call("c", PROPOSE_PACK, &propose.to_string())]),
+        turn("Your filled form [d1] was not checked.", Vec::new()),
+    ]);
+    let ((answer, files, undone), _db) = agent_run(&mock, |agent, db, context| {
+        let dir = index_form_files(db);
+        let trace = TraceContext::new_run(Step::Agent);
+        let question = "a pack that includes my filled form and right to rent";
+        let answer = agent
+            .ask(db, context, &[], question, &trace, &mut |_| {
+                ControlFlow::Continue(())
+            })
+            .unwrap();
+
+        // Apply and Undo treat the form like any other file.
+        let target = dir.path().join("pack");
+        let items = ["rtr.pdf", "form (filled).pdf"].map(|name| CopyItem {
+            source: dir.path().join(name),
+            name: name.into(),
+            label: name.into(),
+        });
+        let plan = ApplyPlan {
+            title: "Pack".into(),
+            items: items.to_vec(),
+        };
+        let applied = apply(db, &plan, &target).unwrap();
+        let undone = crate::apply::undo(db, applied.operation_id).unwrap();
+        let kept = dir.path().join("form (filled).pdf").exists();
+        (answer, kept, undone)
+    });
+    assert!(files);
+    assert_eq!(undone.removed.len(), 3, "two copies and README.txt");
+
+    let proposed = answer.proposal.unwrap();
+    let verified = crate::verify::verify(
+        &proposed.pack,
+        &proposed.plan,
+        &proposed.documents,
+        as_of(),
+        &owner(),
+    )
+    .unwrap();
+    let statuses: Vec<&str> = verified.items.iter().map(|i| i.status.as_str()).collect();
+    assert_eq!(statuses, ["ok", "not_checked"]);
+    let form = &proposed.documents[0];
+    assert_eq!(
+        crate::verify::files_to_copy(&verified.items[1]),
+        [form.hash.clone()]
+    );
+
+    // Of the four `other` files only the filled one matched, and no request holds a name.
+    let sent = mock.bodies()[1]["messages"].to_string();
+    assert!(sent.contains("name_match"), "{sent}");
+    assert!(!sent.contains(".pdf"), "{sent}");
 }
 
 #[test]

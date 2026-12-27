@@ -22,6 +22,9 @@ pub enum ItemStatus {
     Missing,
     /// Files were proposed, but at least one check failed or could not be decided.
     Problem,
+    /// The exact file the user asked for, of a type that has no checks. Nothing is wrong
+    /// with it, but nothing was checked either.
+    NotChecked,
 }
 
 impl ItemStatus {
@@ -31,7 +34,13 @@ impl ItemStatus {
             ItemStatus::Ok => "ok",
             ItemStatus::Missing => "missing",
             ItemStatus::Problem => "problem",
+            ItemStatus::NotChecked => "not_checked",
         }
+    }
+
+    /// Whether the user should look at the item before using the pack.
+    pub fn is_not_ok(self) -> bool {
+        matches!(self, ItemStatus::Missing | ItemStatus::Problem)
     }
 
     /// Reads a stored status back; `None` for a word this version does not know.
@@ -40,6 +49,7 @@ impl ItemStatus {
             "ok" => Some(ItemStatus::Ok),
             "missing" => Some(ItemStatus::Missing),
             "problem" => Some(ItemStatus::Problem),
+            "not_checked" => Some(ItemStatus::NotChecked),
             _ => None,
         }
     }
@@ -158,10 +168,12 @@ pub fn verify(
 
         let status = if !req.optional && owner_files == 0 {
             ItemStatus::Missing
-        } else if warnings.is_empty() {
-            ItemStatus::Ok
-        } else {
+        } else if !warnings.is_empty() {
             ItemStatus::Problem
+        } else if req.by_file && req.rules.is_empty() {
+            ItemStatus::NotChecked
+        } else {
+            ItemStatus::Ok
         };
 
         items.push(VerifiedItem {

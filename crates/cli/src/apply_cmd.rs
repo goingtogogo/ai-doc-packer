@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
 use doc_packer_core::apply::{ApplyPlan, KeepReason, PlanItem, apply, undo};
-use doc_packer_core::index::hash_file;
+use doc_packer_core::index::{file_name, file_stem, hash_file};
 use doc_packer_core::verify::{ItemStatus, files_to_copy};
 use serde::Serialize;
 
@@ -73,14 +73,24 @@ pub fn run_apply(args: ApplyArgs) -> anyhow::Result<()> {
         bail!("no saved plan with id {plan_id}; `docpack pack` prints the id of the plan it saves");
     };
     // The title and the checklist labels come from the pack, read as `docpack pack` does. A
-    // custom pack has a slot per type, named after the type.
+    // custom pack has a slot per type, named after the type, and one per exact file.
     let pack = if plan.pack_id == CUSTOM_PACK_ID {
         let types: Vec<DocType> = plan
             .items
             .iter()
             .filter_map(|item| DocType::from_name(&item.requirement_id))
             .collect();
-        Packs::open(&args.packs_dir)?.custom(&types)?
+        let unchecked = plan
+            .items
+            .iter()
+            .filter(|item| item.status == ItemStatus::NotChecked)
+            .count();
+        let packs = Packs::open(&args.packs_dir)?;
+        let typed = match types.is_empty() && unchecked > 0 {
+            true => None,
+            false => Some(packs.custom(&types)?),
+        };
+        packs.with_files(typed, &vec![DocType::Other; unchecked])?
     } else {
         find_pack(&args.packs_dir, &plan.pack_id)?
     };
@@ -91,7 +101,7 @@ pub fn run_apply(args: ApplyArgs) -> anyhow::Result<()> {
     let mut items = Vec::new();
     let mut not_ok = Vec::new();
     for item in &plan.items {
-        if item.status != ItemStatus::Ok {
+        if item.status.is_not_ok() {
             not_ok.push(item.requirement_id.as_str());
         }
         let label = pack
@@ -114,15 +124,18 @@ pub fn run_apply(args: ApplyArgs) -> anyhow::Result<()> {
             let source = PathBuf::from(source);
             check_unchanged(&source, hash)?;
             // One file: `01-passport.pdf`. Several: `03-payslips-1.pdf`, `04-payslips-2.pdf`.
-            let name = if hashes.len() == 1 {
-                item.requirement_id.clone()
+            // A file nothing checked keeps its own name: its slot says only "file".
+            let (name, label) = if item.status == ItemStatus::NotChecked {
+                (file_stem(&source), file_name(&source))
+            } else if hashes.len() == 1 {
+                (item.requirement_id.clone(), label.clone())
             } else {
-                format!("{}-{}", item.requirement_id, n + 1)
+                (format!("{}-{}", item.requirement_id, n + 1), label.clone())
             };
             items.push(PlanItem {
                 source,
                 name,
-                label: label.clone(),
+                label,
             });
         }
     }

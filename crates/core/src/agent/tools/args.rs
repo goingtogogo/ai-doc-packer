@@ -24,6 +24,8 @@ pub(super) struct CheckArgs {
     #[serde(default)]
     pub(super) doc_types: Option<Vec<DocType>>,
     #[serde(default)]
+    pub(super) files: Vec<String>,
+    #[serde(default)]
     pub(super) items: Option<Vec<ProposedItem>>,
 }
 
@@ -34,6 +36,9 @@ pub(super) struct ProposeArgs {
     pub(super) pack_id: Option<String>,
     #[serde(default)]
     pub(super) doc_types: Option<Vec<DocType>>,
+    /// Ids of the exact documents the user asked for: a slot each.
+    #[serde(default)]
+    pub(super) files: Vec<String>,
     pub(super) items: Vec<ProposedItem>,
     #[serde(default)]
     pub(super) target: Option<String>,
@@ -54,8 +59,8 @@ pub(super) struct ProposedItem {
 pub(super) struct SearchArgs {
     #[serde(default)]
     pub(super) doc_types: Option<Vec<DocType>>,
-    /// Matched, ignoring case, against the issuer, the person and the document text.
-    /// Only ids and fields come back, never the text it matched.
+    /// Matched, ignoring case, against the issuer, the person, the document text and the
+    /// file name. Only ids and fields come back, never the text or name it matched.
     #[serde(default)]
     pub(super) text: Option<String>,
     #[serde(default)]
@@ -74,7 +79,16 @@ pub(super) struct DateRange {
 }
 
 impl SearchArgs {
-    pub(super) fn matches(&self, doc: &PlanDoc) -> bool {
+    /// The words of `text` that are in one of the document's file names.
+    pub(super) fn words_in_name(&self, names: &[String]) -> Vec<&str> {
+        non_empty(&self.text)
+            .unwrap_or_default()
+            .split_whitespace()
+            .filter(|word| names.iter().any(|name| contains_ignoring_case(name, word)))
+            .collect()
+    }
+
+    pub(super) fn matches(&self, doc: &PlanDoc, names: &[String]) -> bool {
         let fields = &doc.fields;
         if let Some(types) = &self.doc_types
             && !types.is_empty()
@@ -96,7 +110,14 @@ impl SearchArgs {
             .into_iter()
             .flatten()
             .any(|haystack| contains_ignoring_case(haystack, text));
-            if !found {
+            // "filled form" finds a form saved as `application (filled).pdf`: one word is
+            // only in its name, the other only in its text.
+            let in_name = self.words_in_name(names);
+            let every_word = !in_name.is_empty()
+                && text
+                    .split_whitespace()
+                    .all(|word| in_name.contains(&word) || contains_ignoring_case(&doc.text, word));
+            if !found && !every_word {
                 return false;
             }
         }

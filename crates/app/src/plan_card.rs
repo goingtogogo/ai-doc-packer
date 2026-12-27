@@ -112,10 +112,16 @@ fn card_item(label: String, item: &VerifiedItem, names: &HashMap<String, String>
             problem_reason(item, &copied, &name_of),
         ),
     };
+    let files: Vec<String> = copied.iter().map(name_of).collect();
+    let label = match item.status {
+        // Its slot says only "file".
+        ItemStatus::NotChecked => files.join(", "),
+        _ => label,
+    };
     CardItem {
         label,
         status: item.status,
-        files: copied.iter().map(name_of).collect(),
+        files,
         rationale,
         reason,
     }

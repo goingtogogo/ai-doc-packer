@@ -1,8 +1,9 @@
 //! The agent's six tools (spec §7.4). Errors come back as `{"error"}` so the model can fix
 //! its next call. No tool returns a path or copies a file: copying needs the user's click.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
+use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use chrono::NaiveDate;
@@ -13,7 +14,8 @@ use serde_json::{Value, json};
 
 use crate::classify::{Classifier, DEFAULT_RETRY_BACKOFF};
 use crate::db::{IndexDb, LoggedFileState};
-use crate::packs::{Pack, Packs, Requirement};
+use crate::index::file_name;
+use crate::packs::{Pack, PackError, Packs, Requirement};
 use crate::picker::{Offered, check_name, pick};
 use crate::planner::{Plan, PlanDoc, PlanItem};
 use crate::pricing::Pricing;
@@ -83,6 +85,9 @@ pub(crate) struct Session {
     documents: Mutex<Vec<PlanDoc>>,
     /// Every classified file, for the rules-only picker in `check_pack`.
     offered: Vec<Offered>,
+    /// Each document's file names by hash, for `search_documents` to match. Never answered:
+    /// the model sees ids only.
+    names: HashMap<String, Vec<String>>,
     /// The pack the user asked for, if any. `check_pack` and `propose_pack` find it by id
     /// even when it is a custom pack or there is no packs folder.
     pack: Option<Pack>,
@@ -116,7 +121,16 @@ pub(crate) struct SessionInput {
 
 impl Session {
     pub fn new(input: SessionInput) -> Session {
+        let mut names: HashMap<String, Vec<String>> = HashMap::new();
+        for file in &input.offered {
+            let name = file_name(Path::new(&file.path));
+            names
+                .entry(file.candidate.hash.clone())
+                .or_default()
+                .push(name);
+        }
         Session {
+            names,
             documents: Mutex::new(input.documents),
             offered: input.offered,
             pack: input.pack,
@@ -163,24 +177,27 @@ impl Session {
     }
 
     fn document(&self, id: &str) -> Result<PlanDoc, Value> {
-        lock(&self.documents)
-            .iter()
-            .find(|doc| doc.id == id)
-            .cloned()
-            .ok_or_else(|| {
-                error(format!(
-                    "unknown document id `{id}`; use an id from search_documents"
-                ))
-            })
+        find_document(&lock(&self.documents), id).cloned()
     }
 
     fn search(&self, args: &SearchArgs) -> Value {
         let documents = lock(&self.documents);
-        let matches: Vec<&PlanDoc> = documents.iter().filter(|doc| args.matches(doc)).collect();
+        let names_of = |doc: &PlanDoc| self.names.get(&doc.hash).map_or(&[][..], Vec::as_slice);
+        let matches: Vec<&PlanDoc> = documents
+            .iter()
+            .filter(|doc| args.matches(doc, names_of(doc)))
+            .collect();
         let listed: Vec<Value> = matches
             .iter()
             .take(MAX_SEARCH_RESULTS)
-            .map(|doc| summary(doc))
+            .map(|doc| {
+                let mut listed = summary(doc);
+                let in_name = args.words_in_name(names_of(doc));
+                if !in_name.is_empty() {
+                    listed["name_match"] = json!(in_name);
+                }
+                listed
+            })
             .collect();
         let more = matches.len().saturating_sub(MAX_SEARCH_RESULTS);
         let mut answer = json!({ "documents": listed, "more": more });
@@ -279,39 +296,94 @@ impl Session {
                 }
             }
             (None, Some(types)) => match &self.packs {
-                Some(packs) => packs.custom(types).map_err(|e| error(e.to_string())),
+                Some(packs) => packs.custom(types).map_err(|e| match e {
+                    PackError::NeedsExactFile { doc_type } => error(format!(
+                        "leave `{doc_type}` out of doc_types: any such file would fit. Put the \
+                         ids of the exact documents the user asked for in `files`"
+                    )),
+                    e => error(e.to_string()),
+                }),
                 None => Err(error("custom packs are not available here")),
             },
             _ => Err(error("give either pack_id or doc_types, not both")),
         }
     }
 
+    /// The pack a call names plus a slot for each of its `files`, and those slots' items.
+    /// Built here, not by the model, so each slot holds exactly the file asked for.
+    fn pack_with_files(
+        &self,
+        pack_id: &Option<String>,
+        doc_types: &Option<Vec<DocType>>,
+        files: &[String],
+        documents: &[PlanDoc],
+    ) -> Result<(Pack, Vec<PlanItem>), Value> {
+        if files.is_empty() {
+            return Ok((self.pack(pack_id, doc_types)?, Vec::new()));
+        }
+        let no_types = doc_types.as_ref().is_none_or(Vec::is_empty);
+        let base = if pack_id.is_none() && no_types {
+            None
+        } else {
+            Some(self.pack(pack_id, doc_types)?)
+        };
+        let mut docs = Vec::new();
+        for id in files {
+            let doc = find_document(documents, id)?;
+            if docs.iter().any(|known: &&PlanDoc| known.id == doc.id) {
+                return Err(error(format!("`{id}` is in files twice")));
+            }
+            docs.push(doc);
+        }
+        let Some(packs) = &self.packs else {
+            return Err(error("exact files are not available here"));
+        };
+        let types: Vec<DocType> = docs.iter().map(|doc| doc.fields.doc_type).collect();
+        let pack = packs
+            .with_files(base, &types)
+            .map_err(|e| error(e.to_string()))?;
+        let slots = pack.requirements.iter().filter(|req| req.by_file);
+        let items = slots
+            .zip(docs)
+            .map(|(req, doc)| PlanItem {
+                requirement_id: req.id.clone(),
+                doc_ids: vec![doc.id.clone()],
+                hashes: vec![doc.hash.clone()],
+                rationale: "You asked for this file.".to_string(),
+            })
+            .collect();
+        Ok((pack, items))
+    }
+
     /// Without `items`: what the rules alone would pick for each slot. With `items`: the
     /// rules run on that choice, as verify will run them.
     fn check_pack(&self, args: &CheckArgs) -> Value {
-        let pack = match self.pack(&args.pack_id, &args.doc_types) {
-            Ok(pack) => pack,
-            Err(answer) => return answer,
-        };
+        self.checked_slots(args).unwrap_or_else(|answer| answer)
+    }
+
+    fn checked_slots(&self, args: &CheckArgs) -> Result<Value, Value> {
         let documents = lock(&self.documents).clone();
-        let slots: Vec<Value> = match &args.items {
-            None => pack
-                .requirements
-                .iter()
-                .map(|req| self.picked_slot(req, &documents))
-                .collect(),
+        let (pack, file_items) =
+            self.pack_with_files(&args.pack_id, &args.doc_types, &args.files, &documents)?;
+        let slots = match &args.items {
+            None => {
+                // The picker fills a slot by type, so a file slot is only verified.
+                let verified = self.verified_slots(&pack, file_items, &documents)?;
+                pack.requirements
+                    .iter()
+                    .zip(verified)
+                    .map(|(req, verified)| match req.by_file {
+                        true => verified,
+                        false => self.picked_slot(req, &documents),
+                    })
+                    .collect()
+            }
             Some(items) => {
-                let items = match self.plan_items(&pack, items, &documents) {
-                    Ok(items) => items,
-                    Err(answer) => return answer,
-                };
-                match self.verified_slots(&pack, items, &documents) {
-                    Ok(slots) => slots,
-                    Err(answer) => return answer,
-                }
+                let items = self.plan_items(&pack, items, file_items, &documents)?;
+                self.verified_slots(&pack, items, &documents)?
             }
         };
-        json!({ "pack_id": pack.id, "as_of": self.as_of, "slots": slots })
+        Ok(json!({ "pack_id": pack.id, "as_of": self.as_of, "slots": slots }))
     }
 
     /// One slot as the rules-only picker fills it, by document id.
@@ -376,16 +448,27 @@ impl Session {
             .collect())
     }
 
-    /// The model's items as plan items: known requirements, known ids, one item each.
+    /// The model's items as plan items (known requirements, known ids, one item each), then
+    /// `file_items`.
     fn plan_items(
         &self,
         pack: &Pack,
         items: &[ProposedItem],
+        file_items: Vec<PlanItem>,
         documents: &[PlanDoc],
     ) -> Result<Vec<PlanItem>, Value> {
         let mut seen = HashSet::new();
         let mut plan = Vec::new();
         for item in items {
+            if file_items
+                .iter()
+                .any(|file| file.requirement_id == item.requirement_id)
+            {
+                return Err(error(format!(
+                    "`{}` is filled from `files`; give it no item",
+                    item.requirement_id
+                )));
+            }
             if !pack
                 .requirements
                 .iter()
@@ -404,14 +487,13 @@ impl Session {
             }
             let mut hashes = Vec::new();
             for id in &item.doc_ids {
-                match documents.iter().find(|doc| &doc.id == id) {
-                    Some(doc) => hashes.push(doc.hash.clone()),
-                    None => {
-                        return Err(error(format!(
-                            "unknown document id `{id}`; use an id from search_documents"
-                        )));
-                    }
+                if file_items.iter().any(|file| file.doc_ids.contains(id)) {
+                    return Err(error(format!(
+                        "`{id}` is in `files` and in `{}`; put it in one of them",
+                        item.requirement_id
+                    )));
                 }
+                hashes.push(find_document(documents, id)?.hash.clone());
             }
             plan.push(PlanItem {
                 requirement_id: item.requirement_id.clone(),
@@ -420,19 +502,19 @@ impl Session {
                 rationale: item.rationale.clone(),
             });
         }
+        plan.extend(file_items);
         Ok(plan)
     }
 
     fn propose_pack(&self, args: ProposeArgs) -> Value {
-        let pack = match self.pack(&args.pack_id, &args.doc_types) {
-            Ok(pack) => pack,
-            Err(answer) => return answer,
-        };
+        self.proposed(args).unwrap_or_else(|answer| answer)
+    }
+
+    fn proposed(&self, args: ProposeArgs) -> Result<Value, Value> {
         let documents = lock(&self.documents).clone();
-        let items = match self.plan_items(&pack, &args.items, &documents) {
-            Ok(items) => items,
-            Err(answer) => return answer,
-        };
+        let (pack, file_items) =
+            self.pack_with_files(&args.pack_id, &args.doc_types, &args.files, &documents)?;
+        let items = self.plan_items(&pack, &args.items, file_items, &documents)?;
         // Every required slot must be answered, even with an empty list, so a missing
         // slot is a choice the model made and not one it forgot.
         let missing: Vec<&str> = pack
@@ -442,22 +524,19 @@ impl Session {
             .map(|req| req.id.as_str())
             .collect();
         if !missing.is_empty() {
-            return error(format!(
+            return Err(error(format!(
                 "the plan leaves out required requirement(s) {}; add an item for each, \
                  with an empty doc_ids list if no document fits",
                 missing.join(", ")
-            ));
+            )));
         }
-        let slots = match self.verified_slots(&pack, items.clone(), &documents) {
-            Ok(slots) => slots,
-            Err(answer) => return answer,
-        };
+        let slots = self.verified_slots(&pack, items.clone(), &documents)?;
         *lock(&self.proposal) = Some(Proposal {
             pack,
             items,
             target: args.target,
         });
-        json!({ "accepted": true, "slots": slots })
+        Ok(json!({ "accepted": true, "slots": slots }))
     }
 
     /// Proposes undoing the newest apply (spec §7.7). It removes nothing: the user must
@@ -512,6 +591,14 @@ fn none_of_these_types(types: &[DocType], documents: &[PlanDoc]) -> Option<Strin
         "No document is classified as {}. In a pack, give this slot an empty doc_ids list.",
         names.join(" or ")
     ))
+}
+
+fn find_document<'a>(documents: &'a [PlanDoc], id: &str) -> Result<&'a PlanDoc, Value> {
+    documents.iter().find(|doc| doc.id == id).ok_or_else(|| {
+        error(format!(
+            "unknown document id `{id}`; use an id from search_documents"
+        ))
+    })
 }
 
 fn error(message: impl Into<String>) -> Value {

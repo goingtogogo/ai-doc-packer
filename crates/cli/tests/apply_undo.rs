@@ -2,6 +2,9 @@
 
 use std::fs;
 
+use doc_packer_core::db::IndexDb;
+use doc_packer_core::planner::load_documents;
+use doc_packer_core::verify::{ItemStatus, VerifiedItem, VerifiedPlan};
 use serde_json::Value;
 
 mod common;
@@ -61,6 +64,79 @@ fn apply_copies_the_plan_and_never_overwrites() {
         ]
     );
     assert_ne!(again["operation_id"], out["operation_id"]);
+}
+
+/// A pack made in the app's chat: a right to rent and two exact files (#167).
+#[test]
+fn apply_copies_exact_files_under_their_own_names() {
+    let other = || reply("other", "Priya Example", [None; 4]);
+    let rent = reply(
+        "right_to_rent",
+        "Priya Example",
+        [Some("2026-10-05"), Some("2029-08-31"), None, None],
+    );
+    let setup = Setup::with(
+        vec![
+            ("form (filled).pdf", "priya/employment-letter.pdf", other()),
+            ("gym.pdf", "priya/tenancy-agreement.pdf", other()),
+            ("parking.pdf", "priya/council-tax-2026-27.pdf", other()),
+            ("rent.pdf", "priya/right-to-rent-check.pdf", rent),
+        ],
+        true,
+    );
+    let mut db = IndexDb::open(&setup.db).unwrap();
+    let hashes: Vec<String> = load_documents(&db)
+        .unwrap()
+        .into_iter()
+        .map(|doc| doc.hash)
+        .collect();
+    let item = |id: &str, status, hash: &String| VerifiedItem {
+        requirement_id: id.into(),
+        status,
+        hashes: vec![hash.clone()],
+        rationale: None,
+        warnings: Vec::new(),
+    };
+    let form = item("file", ItemStatus::NotChecked, &hashes[0]);
+    let gym = item("file-2", ItemStatus::NotChecked, &hashes[1]);
+    let rent = item("right_to_rent", ItemStatus::Ok, &hashes[3]);
+    let mut save = |items: Vec<VerifiedItem>| {
+        let plan = VerifiedPlan {
+            pack_id: "custom".into(),
+            as_of: "2026-12-10".parse().unwrap(),
+            items,
+        };
+        db.save_plan(&plan).unwrap().to_string()
+    };
+    let mixed = save(vec![rent, form.clone(), gym.clone()]);
+    let files_only = save(vec![form, gym]);
+
+    let target = setup.tmp.path().join("mixed");
+    let out = setup.apply_json(&mixed, &target);
+    assert_eq!(
+        names(&out["files"]),
+        [
+            "01-right-to-rent.pdf",
+            "02-form-filled.pdf",
+            "03-gym.pdf",
+            "README.txt"
+        ]
+    );
+    let readme = fs::read_to_string(target.join("README.txt")).unwrap();
+    assert!(
+        readme.starts_with("Custom pack: right to rent, 2 files\n"),
+        "{readme}"
+    );
+    assert!(
+        readme.contains("02-form-filled.pdf  form (filled).pdf"),
+        "{readme}"
+    );
+
+    let out = setup.apply_json(&files_only, &setup.tmp.path().join("files"));
+    assert_eq!(
+        names(&out["files"]),
+        ["01-form-filled.pdf", "02-gym.pdf", "README.txt"]
+    );
 }
 
 #[test]

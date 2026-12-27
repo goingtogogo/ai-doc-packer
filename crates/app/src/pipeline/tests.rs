@@ -365,6 +365,71 @@ fn a_follow_up_sends_the_history_and_its_proposal_becomes_a_plan_card() {
     assert!(sent.contains("Which ones?"), "{sent}");
 }
 
+/// The owner's case (#167): the filled form is of type `other`, like three more files.
+#[test]
+fn a_filled_form_the_user_asks_for_goes_in_the_pack_as_not_checked() {
+    let mut setup = setup();
+    let docs = setup.input.folders[0].clone();
+    for (source, name) in [
+        ("employment-letter.pdf", "c-form (filled).pdf"),
+        ("tenancy-agreement.pdf", "c-form.pdf"),
+        ("utility-bill-2026-07.pdf", "d-gym.pdf"),
+        ("utility-bill-2026-11.pdf", "e-parking.pdf"),
+        ("right-to-rent-check.pdf", "f-rent.pdf"),
+    ] {
+        fs::copy(corpus().join(source), docs.join(name)).unwrap();
+    }
+    setup.input.request =
+        Request::Question("a pack that includes my filled form and right to rent".into());
+    let propose = r#"{"doc_types": ["right_to_rent"], "files": ["d3"], "items": [
+        {"requirement_id": "right_to_rent", "doc_ids": ["d7"], "rationale": "Valid."}
+    ]}"#;
+    let mock = MockProvider::new(vec![
+        classified("passport", Some("2031-05-01")),
+        classified("p60", None),
+        classified("other", None),
+        classified("other", None),
+        classified("other", None),
+        classified("other", None),
+        classified("right_to_rent", Some("2029-08-31")),
+        turn("", call("search_documents", r#"{"text": "filled form"}"#)),
+        turn("", call("propose_pack", propose)),
+        turn("The form was not checked.", Vec::new()),
+    ]);
+
+    let (result, _) = run(&setup.input, &Provider::mock(&mock));
+
+    let card = reply(result).card.unwrap();
+    assert_eq!(card.items[0].status, ItemStatus::Ok, "{card:?}");
+    let form = &card.items[1];
+    assert_eq!(form.status, ItemStatus::NotChecked);
+    assert_eq!(form.label, "c-form (filled).pdf");
+    assert_eq!(form.reason, None);
+    assert_eq!(card.file_count(), 2);
+
+    let target = TempDir::new().unwrap();
+    let applied = crate::apply_flow::apply_saved_plan(
+        &setup.input.db_path,
+        card.plan_id,
+        &card.pack,
+        target.path(),
+    );
+    // One line: nothing says that the form is not ok.
+    assert_eq!(applied.lines.len(), 1, "{:?}", applied.lines);
+    let copy = target.path().join("02-c-form-filled.pdf");
+    assert!(copy.exists());
+    let readme = fs::read_to_string(target.path().join("README.txt")).unwrap();
+    assert!(
+        readme.contains("[x] 02-c-form-filled.pdf  c-form (filled).pdf"),
+        "{readme}"
+    );
+
+    let undo = applied.operation_id.unwrap();
+    crate::apply_flow::undo_operation(&setup.input.db_path, undo).unwrap();
+    assert!(!copy.exists());
+    assert!(docs.join("c-form (filled).pdf").exists());
+}
+
 #[test]
 fn a_failed_question_is_an_error_with_no_fallback() {
     let mut setup = classified_setup();
