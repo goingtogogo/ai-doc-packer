@@ -557,7 +557,7 @@ impl Library {
             Ok((IndexOutcome::Cancelled, _)) => self.footer.add(sync_stopped()),
             // The user started nothing, so there is nothing for them to try again.
             Err(err) if is_busy(&err) => cx.emit(LibraryEvent::SyncBusy),
-            Err(err) => self.footer.add(folders_failure(Cause::FoldersRead, &err)),
+            Err(err) => self.footer.add(folders_failure(&err)),
         }
         cx.notify();
     }
@@ -628,7 +628,7 @@ impl Library {
             Ok((IndexOutcome::Cancelled, _)) => {
                 self.footer.add(index_stopped());
             }
-            Err(err) => self.footer.add(folders_failure(Cause::FolderList, &err)),
+            Err(err) => self.footer.add(folder_list_not_changed(&change, &err)),
         }
         cx.notify();
     }
@@ -808,8 +808,18 @@ fn no_data_folder(err: &anyhow::Error) -> FooterMessage {
 }
 
 /// The added folders could not be compared with the index, or read.
-pub fn folders_failure(cause: Cause, err: &anyhow::Error) -> FooterMessage {
-    failure(cause, "Your folders can't be read", "restart the app", err)
+pub fn folders_failure(err: &anyhow::Error) -> FooterMessage {
+    let what = "Your folders can't be read";
+    failure(Cause::FoldersRead, what, "restart the app", err)
+}
+
+fn folder_list_not_changed(change: &Change, err: &anyhow::Error) -> FooterMessage {
+    let what = match change {
+        Change::Added { .. } => "Folder not added",
+        Change::Removed => "Folder not removed",
+    };
+    let next = "something went wrong; try again";
+    failure(Cause::FolderList, what, next, err)
 }
 
 fn list_not_read(err: &anyhow::Error) -> FooterMessage {
@@ -817,9 +827,9 @@ fn list_not_read(err: &anyhow::Error) -> FooterMessage {
         // It is read again by itself, so the user has nothing to do but wait.
         return FooterMessage::problem(
             Cause::ListRead,
-            "The file list shows once another copy of the app is done",
-            "Another copy of the app or docpack is using the index. The file list shows here once \
-             it is done.",
+            "The file list updates once another copy of the app is done",
+            "Another copy of the app or docpack is using the index. The file list updates by \
+             itself once it is done.",
         );
     }
     let what = "The file list can't be read";
@@ -1238,6 +1248,33 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_folder_change_that_failed_says_so_and_not_that_folders_cannot_be_read(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let (_dir, library) = two_files(cx);
+        let added = Change::Added {
+            added: Vec::new(),
+            skipped: Vec::new(),
+        };
+        for (change, start) in [
+            (added, "Folder not added: "),
+            (Change::Removed, "Folder not removed: "),
+        ] {
+            library.update(cx, |library, cx| {
+                library.footer.start(Cause::FolderList);
+                let failed = Err(anyhow::anyhow!("raw"));
+                library.index_finished(failed, Vec::new(), change, cx);
+                library.start_sync(cx);
+            });
+            cx.run_until_parked();
+            library.read_with(cx, |library, _| {
+                let shown = library.footer.text();
+                assert!(shown.starts_with(start), "{shown}");
+            });
+        }
+    }
+
+    #[gpui_kit::test]
     fn an_index_in_use_elsewhere_is_waited_for(cx: &mut gpui_kit::TestAppContext) {
         let (dir, library) = two_files(cx);
         let syncs_to_repeat = Rc::new(std::cell::Cell::new(0));
@@ -1259,7 +1296,7 @@ mod tests {
         assert_eq!(syncs_to_repeat.get(), 1);
         library.read_with(cx, |library, _| {
             let shown = library.footer.text();
-            assert!(shown.starts_with("The file list shows once"), "{shown}");
+            assert!(shown.starts_with("The file list updates once"), "{shown}");
             assert!(
                 !library
                     .footer
@@ -1296,7 +1333,7 @@ mod tests {
             (no_folder_window("raw"), "Try again"),
             (list_not_read(&raw), "restart the app"),
             (no_data_folder(&raw), "restart the app"),
-            (folders_failure(Cause::FoldersRead, &raw), "restart the app"),
+            (folders_failure(&raw), "restart the app"),
         ] {
             assert!(message.full.contains(next), "{message:?}");
             assert!(message.full.contains("raw"), "{message:?}");
@@ -1308,9 +1345,11 @@ mod tests {
         let raw = anyhow::anyhow!("a long raw error {}", "x".repeat(200));
         for message in [
             no_data_folder(&raw),
-            folders_failure(Cause::FoldersRead, &raw),
+            folders_failure(&raw),
             list_not_read(&raw),
             list_not_read(&index_busy()),
+            folder_list_not_changed(&Change::Removed, &raw),
+            folder_list_not_changed(&Change::Removed, &index_busy()),
             settings_not_read(&raw),
             settings_not_saved(&raw),
             no_folder_window("raw"),

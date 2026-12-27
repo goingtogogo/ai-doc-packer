@@ -121,7 +121,7 @@ impl Workspace {
             }
             Err(err) => {
                 self.follower.check_failed();
-                return self.show(folders_failure(Cause::FoldersRead, &err), cx);
+                return self.show(folders_failure(&err), cx);
             }
         };
         self.follower.check_ended();

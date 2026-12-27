@@ -1634,6 +1634,37 @@ mod tests {
     }
 
     #[test]
+    fn many_files_whose_old_folder_is_gone_still_read_at_a_glance() {
+        let files = done_files(999, "visa");
+        let report = ActionUndoReport {
+            kind: ActionKind::Move,
+            undone: Vec::new(),
+            kept: files
+                .iter()
+                .map(|file| KeptAction {
+                    path: file.to.clone(),
+                    reason: UndoKeep::Failed("raw".into()),
+                })
+                .collect(),
+            already_undone: 0,
+        };
+        let logged: Vec<LoggedAction> = files
+            .into_iter()
+            .map(|file| LoggedAction {
+                from: Path::new("/no-such-folder").join(file_name(&file.from)),
+                to: file.to,
+                hash: String::new(),
+                dev: 0,
+                ino: 0,
+                done: true,
+            })
+            .collect();
+        let message = undo_message(&report, &logged);
+        assert!(message.short.contains("the old folder is gone"));
+        assert_short(&message);
+    }
+
+    #[test]
     fn a_rename_never_says_to_copy_and_paste_or_choose_another_folder() {
         for reason in [SkipReason::DiskCannotMove, SkipReason::Missing] {
             let texts = [
@@ -1668,7 +1699,10 @@ mod tests {
                 .starts_with("1 file not copied: the disk")
         );
         assert!(!both.message.full.contains("b.pdf"));
+    }
 
+    #[test]
+    fn a_filled_copy_another_app_changed_is_there_so_the_footer_says_so() {
         let report = ActionReport {
             operation_id: 1,
             done: Vec::new(),
