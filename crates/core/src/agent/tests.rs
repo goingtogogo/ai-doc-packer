@@ -12,8 +12,10 @@ use crate::apply::{ApplyPlan, PlanItem as CopyItem, apply};
 use crate::picker::Offered;
 use crate::planner::fixtures::*;
 use crate::provider::{MockProvider, ModelRole};
+use crate::rules::Outcome;
 use crate::rules::set::Candidate;
-use crate::types::DocType;
+use crate::types::{DocType, DocumentFields};
+use crate::verify::{ItemStatus, VerifiedItem, files_to_copy, verify};
 
 fn shipped_packs() -> Packs {
     Packs::open(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs")).unwrap()
@@ -481,29 +483,80 @@ fn several_exact_files_go_in_alone_or_with_a_named_pack() {
     assert_eq!(slots.last().unwrap()["status"], "not_checked");
 }
 
+/// The fixture documents with d1, the only passport, changed by `change`.
+fn session_with_passport(change: impl FnOnce(&mut DocumentFields)) -> Session {
+    let mut documents = documents();
+    change(&mut documents[0].fields);
+    let provider = Provider::mock(&MockProvider::new(Vec::new()));
+    session_with(documents, None, provider)
+}
+
+/// The one item of a pack with only the exact file `d1`, as the Plan card gets it.
+fn verified_exact_file(session: &Session) -> VerifiedItem {
+    let call = json!({"files": ["d1"], "items": []});
+    let answer = answer(session, PROPOSE_PACK, call);
+    assert_eq!(answer["accepted"], true, "{answer}");
+    let proposal = session.proposal().unwrap();
+    let plan = Plan {
+        items: proposal.items,
+        turns: 1,
+    };
+    let verified = verify(
+        &proposal.pack,
+        &plan,
+        &session.documents(),
+        as_of(),
+        &owner(),
+    );
+    let item = verified.unwrap().items.remove(0);
+    assert_eq!(answer["slots"][0]["status"], item.status.as_str());
+    item
+}
+
 #[test]
 fn an_exact_file_of_a_type_with_checks_keeps_them() {
-    let session = session();
-    let proposed = answer(
-        &session,
-        PROPOSE_PACK,
-        json!({"files": ["d1"], "items": []}),
-    );
-    assert_eq!(proposed["slots"][0]["requirement_id"], "passport");
-    // No issue date on the only passport, and still the rules decide: it passes them.
-    assert_eq!(proposed["slots"][0]["status"], "ok", "{proposed}");
+    let item = verified_exact_file(&session());
+    assert_eq!(item.requirement_id, "passport");
+    assert_eq!(item.status, ItemStatus::Ok);
+}
 
-    let mut expired = documents();
-    expired[0].fields.expiry_date = date("2020-01-01");
-    let provider = Provider::mock(&MockProvider::new(Vec::new()));
-    let session = session_with(expired, None, provider);
-    let proposed = answer(
-        &session,
-        PROPOSE_PACK,
-        json!({"files": ["d1"], "items": []}),
+#[test]
+fn an_expired_passport_goes_in_with_its_warning_only_as_an_exact_file() {
+    let session = session_with_passport(|passport| {
+        passport.expiry_date = date("2021-04-01");
+    });
+    let item = verified_exact_file(&session);
+    assert_eq!(item.status, ItemStatus::Problem);
+    assert_eq!(item.warnings[0].check, "not_expired");
+    assert!(item.warnings[0].reason.contains("expired 2021-04-01"));
+    assert_eq!(files_to_copy(&item), ["hash-passport"]);
+
+    // Asked for by type, the rules leave it out.
+    let by_type = answer(&session, CHECK_PACK, json!({"doc_types": ["passport"]}));
+    assert_eq!(by_type["slots"][0]["chosen"], json!([]));
+    assert_eq!(
+        by_type["slots"][0]["rejected"][0]["because"],
+        "failed_check"
     );
-    assert_eq!(proposed["slots"][0]["status"], "problem", "{proposed}");
-    assert_eq!(proposed["slots"][0]["warnings"][0]["check"], "not_expired");
+}
+
+#[test]
+fn an_exact_file_in_another_persons_name_goes_in_with_its_warning() {
+    let session = session_with_passport(|passport| {
+        passport.person_name = Some("Sam Other".into());
+    });
+    let item = verified_exact_file(&session);
+    assert_eq!(item.status, ItemStatus::Problem);
+    assert_eq!(item.warnings[0].check, "name_matches_owner");
+    assert_eq!(item.warnings[0].outcome, Outcome::Fail);
+    assert_eq!(files_to_copy(&item), ["hash-passport"]);
+
+    // In a slot picked by type it still never fills the slot.
+    let by_type = json!({"doc_types": ["passport"], "items": [
+        {"requirement_id": "passport", "doc_ids": ["d1"], "rationale": "a"}
+    ]});
+    let by_type = answer(&session, PROPOSE_PACK, by_type);
+    assert_eq!(by_type["slots"][0]["status"], "missing");
 }
 
 #[test]
@@ -606,7 +659,7 @@ fn the_owners_request_for_a_filled_form_and_a_right_to_rent() {
     assert_eq!(undone.removed.len(), 3, "two copies and README.txt");
 
     let proposed = answer.proposal.unwrap();
-    let verified = crate::verify::verify(
+    let verified = verify(
         &proposed.pack,
         &proposed.plan,
         &proposed.documents,
@@ -617,11 +670,11 @@ fn the_owners_request_for_a_filled_form_and_a_right_to_rent() {
     let statuses: Vec<&str> = verified.items.iter().map(|i| i.status.as_str()).collect();
     assert_eq!(statuses, ["ok", "not_checked"]);
     let form = &proposed.documents[0];
-    let copied = crate::verify::files_to_copy(&verified.items[1]);
+    let copied = files_to_copy(&verified.items[1]);
     assert_eq!(copied, [form.hash.as_str()]);
 
-    // Of the four `other` files only the filled one matched, and no request holds a name.
-    let sent = mock.bodies()[1]["messages"].to_string();
+    // Of the four `other` files only the filled one matched, and after the prompt no message holds a name.
+    let sent = json!(mock.bodies()[1]["messages"].as_array().unwrap()[1..]).to_string();
     assert!(sent.contains("name_match"), "{sent}");
     assert!(!sent.contains(".pdf"), "{sent}");
 }

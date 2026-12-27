@@ -1,5 +1,5 @@
-//! Replays the live answers for #167 (`evals/cassettes/any-file`): the filled form goes in a
-//! pack as "not checked", and a request that fits two files gets a question.
+//! Replays the live answers for #167 (`evals/cassettes/any-file`): files the user asks for go
+//! in as exactly those files, and a request that fits two files gets a question.
 
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
@@ -32,7 +32,7 @@ fn owner() -> OwnerProfile {
 }
 
 /// The recorded answer to `question` over `fixtures/any-file`. In path order its documents
-/// are gym, parking, right to rent, the filled form (d4) and the blank one (d5).
+/// are gym, parking, old passport, right to rent, the filled form (d5) and the blank one (d6).
 fn replayed(question: &str) -> Answer {
     let tmp = tempfile::tempdir().unwrap();
     let db_path = tmp.path().join("index.sqlite");
@@ -79,12 +79,12 @@ fn replayed(question: &str) -> Answer {
         .unwrap()
 }
 
-#[test]
-#[ignore = "needs evals/cassettes/any-file: see evals/cassettes/README.md"]
-fn the_filled_form_goes_in_the_pack_and_no_other_file_does() {
-    let answer = replayed("a pack that includes my filled form and right to rent");
-
-    let proposed = answer.proposal.expect("the model proposed no pack");
+/// Each file of the proposed pack with its status after verify.
+fn chosen(answer: &Answer) -> Vec<(String, &'static str)> {
+    let proposed = answer
+        .proposal
+        .as_ref()
+        .expect("the model proposed no pack");
     let verified = verify(
         &proposed.pack,
         &proposed.plan,
@@ -98,11 +98,30 @@ fn the_filled_form_goes_in_the_pack_and_no_other_file_does() {
         for hash in &item.hashes {
             let mut documents = proposed.documents.iter();
             let doc = documents.find(|doc| &doc.hash == hash).unwrap();
-            chosen.push((doc.id.as_str(), item.status.as_str()));
+            chosen.push((doc.id.clone(), item.status.as_str()));
         }
     }
     chosen.sort();
-    assert_eq!(chosen, [("d3", "ok"), ("d4", "not_checked")]);
+    chosen
+}
+
+#[test]
+#[ignore = "needs evals/cassettes/any-file: see evals/cassettes/README.md"]
+fn the_filled_form_goes_in_the_pack_and_no_other_file_does() {
+    let answer = replayed("a pack that includes my filled form and right to rent");
+
+    let expected = [("d4".to_string(), "ok"), ("d5".to_string(), "not_checked")];
+    assert_eq!(chosen(&answer), expected);
+}
+
+#[test]
+#[ignore = "needs evals/cassettes/any-file: see evals/cassettes/README.md"]
+fn an_expired_passport_asked_for_by_name_goes_in_and_the_reply_says_it_expired() {
+    let answer = replayed("a pack with passport-old.pdf and my right to rent");
+
+    let expected = [("d3".to_string(), "problem"), ("d4".to_string(), "ok")];
+    assert_eq!(chosen(&answer), expected);
+    assert!(answer.text.contains("expired"), "{}", answer.text);
 }
 
 #[test]
@@ -113,7 +132,7 @@ fn a_request_that_fits_two_files_gets_a_question_that_names_both() {
     assert_eq!(answer.proposal, None);
     let cited: Vec<&str> = answer.cited.iter().map(|doc| doc.id.as_str()).collect();
     assert!(
-        cited.contains(&"d4") && cited.contains(&"d5"),
+        cited.contains(&"d5") && cited.contains(&"d6"),
         "{}",
         answer.text
     );

@@ -431,6 +431,26 @@ fn a_filled_form_the_user_asks_for_goes_in_the_pack_as_not_checked() {
 }
 
 #[test]
+fn an_expired_passport_asked_for_by_name_goes_in_with_the_reason_on_the_card() {
+    let mut setup = classified_setup();
+    setup.input.request = Request::Question("a pack with a-passport.pdf".into());
+    let propose = r#"{"files": ["d1"], "items": []}"#;
+    let mock = MockProvider::new(vec![
+        turn("", call("propose_pack", propose)),
+        turn("It expired.", Vec::new()),
+    ]);
+
+    let (result, _) = run(&setup.input, &Provider::mock(&mock));
+
+    let card = reply(result).card.unwrap();
+    let passport = &card.items[0];
+    assert_eq!(passport.status, ItemStatus::Problem);
+    assert_eq!(passport.files, ["a-passport.pdf"]);
+    let reason = passport.reason.as_deref().unwrap();
+    assert!(reason.starts_with("expired 2020-01-01"), "{reason}");
+}
+
+#[test]
 fn a_failed_question_is_an_error_with_no_fallback() {
     let mut setup = classified_setup();
     setup.input.request = Request::Question("Do I have a P60?".into());

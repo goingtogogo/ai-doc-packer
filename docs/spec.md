@@ -83,8 +83,9 @@ Packs are data (YAML in `packs/`), not code. Why:
   filled form", a gym contract) goes in as exactly that file, in a slot of its own, and there
   can be several. The agent passes their ids as `files`; it never picks `other` or `receipt`
   by type, as any such file would fit. A type with nothing to check shows as **not checked**
-  on the plan, with no green tick; a type with checks keeps them. If it isn't clear which file
-  the user means, the agent asks.
+  on the plan, with no green tick; a type with checks keeps them. If one fails (an expired
+  passport), the exact file still goes in, with the warning and its reason; a file picked by
+  type stays out. If it isn't clear which file the user means, the agent asks.
 
 MVP ships two:
 

@@ -37,7 +37,8 @@ pub fn definitions() -> Vec<(&'static str, String, Value)> {
     let files = json!({
         "type": "array",
         "description": "Ids of the exact documents the user asked for by name or description, \
-                        one slot each, whatever their type. Give no item for them",
+                        one slot each, whatever their type. One whose check fails goes in too, \
+                        with a warning. Give no item for them",
         "items": { "type": "string" }
     });
     vec![

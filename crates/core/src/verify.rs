@@ -1,7 +1,7 @@
 //! Verify (spec §7.5): every rule re-runs on the model's plan, and an item's status comes
 //! from rule results alone. Warnings may hold dates, so they never go in a trace.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use chrono::NaiveDate;
 
@@ -113,6 +113,7 @@ pub fn verify(
         .iter()
         .map(|doc| (doc.hash.as_str(), doc))
         .collect();
+    let in_pack = hashes_in_pack(pack, plan, &docs_by_hash);
 
     let mut items = Vec::new();
     for req in &pack.requirements {
@@ -149,7 +150,7 @@ pub fn verify(
             push_warning(&mut warnings, result, None);
         }
         if req.rules.contains(&Rule::MostRecent)
-            && let Some(warning) = newer_left_out(req, &candidates, documents, owner)
+            && let Some(warning) = newer_left_out(req, &candidates, documents, &in_pack, owner)
         {
             warnings.push(warning);
         }
@@ -157,16 +158,28 @@ pub fn verify(
         // The owner's files of an accepted type: with none, the slot is missing, not a
         // problem, as in `docpack pack`. Another person's passport never fills the slot.
         let mut owner_files = 0;
+        let mut file_warnings = Vec::new();
         for (results, &file) in check.per_candidate.iter().zip(&positions) {
             for result in results {
-                push_warning(&mut warnings, result, Some(file));
+                // `is_copied` leaves a file out by its own warnings. An exact file goes in
+                // whatever fails, so there they are about the slot.
+                let file = (!req.by_file).then_some(file);
+                push_warning(&mut file_warnings, result, file);
             }
             if is_owner_file(results) {
                 owner_files += 1;
             }
         }
 
-        let status = if !req.optional && owner_files == 0 {
+        if req.by_file {
+            // The Plan card shows the first failure: "expired" says more than "a newer one
+            // was left out".
+            warnings.splice(0..0, file_warnings);
+        } else {
+            warnings.extend(file_warnings);
+        }
+
+        let status = if !req.optional && !req.by_file && owner_files == 0 {
             ItemStatus::Missing
         } else if !warnings.is_empty() {
             ItemStatus::Problem
@@ -248,12 +261,36 @@ fn copy_warnings(copy_of: &[Option<usize>]) -> Vec<Warning> {
     warnings
 }
 
+/// The hashes the plan puts in a slot that accepts their type.
+fn hashes_in_pack<'a>(
+    pack: &Pack,
+    plan: &'a Plan,
+    docs_by_hash: &HashMap<&str, &PlanDoc>,
+) -> HashSet<&'a str> {
+    let mut in_pack = HashSet::new();
+    for item in &plan.items {
+        let slot = pack
+            .requirements
+            .iter()
+            .find(|req| req.id == item.requirement_id);
+        for hash in &item.hashes {
+            if let (Some(req), Some(doc)) = (slot, docs_by_hash.get(hash.as_str()))
+                && req.doc_types.contains(&doc.fields.doc_type)
+            {
+                in_pack.insert(hash.as_str());
+            }
+        }
+    }
+    in_pack
+}
+
 /// `most_recent` over the whole index: otherwise a model could propose an old passport
-/// and leave the newer one out. `None` when nothing left out could be newer.
+/// and leave the newer one out. `None` when nothing left out of the pack could be newer.
 fn newer_left_out(
     req: &Requirement,
     proposed: &[Candidate],
     documents: &[PlanDoc],
+    in_pack: &HashSet<&str>,
     owner: &OwnerProfile,
 ) -> Option<Warning> {
     let is_owners = |fields: &DocumentFields| {
@@ -277,7 +314,7 @@ fn newer_left_out(
                 .iter()
                 .any(|f| f.doc_type == doc.fields.doc_type)
         })
-        .filter(|doc| !proposed.iter().any(|c| c.hash == doc.hash))
+        .filter(|doc| !in_pack.contains(doc.hash.as_str()))
         .map(|doc| doc.fields.issue_date)
         .collect();
     if proposed_dates.is_empty() || left_out.is_empty() {

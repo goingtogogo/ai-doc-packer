@@ -1,4 +1,7 @@
+use std::path::Path;
+
 use super::*;
+use crate::packs::Packs;
 use crate::planner::PlanItem;
 use crate::planner::fixtures::{as_of, date, documents, owner, pack};
 use crate::types::DocType;
@@ -429,6 +432,35 @@ fn proposing_the_newer_passport_passes_most_recent() {
     let passport = verify_passport(&two_passports(), "hash-new");
 
     assert_eq!(passport.status, ItemStatus::Ok, "{passport:?}");
+}
+
+/// Both passports as exact files the user asked for (#167), then only the older one.
+#[test]
+fn a_newer_passport_in_the_pack_too_was_not_left_out() {
+    let packs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs");
+    let packs = Packs::open(&packs).unwrap();
+    let mut docs = two_passports();
+    let statuses = |docs: &[PlanDoc], hashes: &[&str]| {
+        let types = vec![DocType::Passport; hashes.len()];
+        let pack = packs.with_files(None, &types).unwrap();
+        let slots = pack.requirements.iter().zip(hashes);
+        let items = slots.map(|(req, hash)| item(&req.id, &[hash], "Asked for."));
+        let plan = plan(items.collect());
+        verify(&pack, &plan, docs, as_of(), &owner()).unwrap().items
+    };
+
+    let both = statuses(&docs, &["hash-old", "hash-new"]);
+    assert_eq!(both[0].status, ItemStatus::Ok, "{both:?}");
+    assert_eq!(both[1].status, ItemStatus::Ok, "{both:?}");
+
+    let old = statuses(&docs, &["hash-old"]);
+    assert_eq!(checks(&old[0]), [("most_recent", Outcome::Fail, None)]);
+
+    // The Plan card shows the first failure: what is wrong with the file itself.
+    docs[0].fields.expiry_date = date("2021-04-01");
+    let expired = statuses(&docs, &["hash-old"]);
+    let failed: Vec<&str> = checks(&expired[0]).iter().map(|c| c.0).collect();
+    assert_eq!(failed, ["not_expired", "most_recent"]);
 }
 
 #[test]
