@@ -448,6 +448,16 @@ fn an_expired_passport_asked_for_by_name_goes_in_with_the_reason_on_the_card() {
     assert_eq!(passport.files, ["a-passport.pdf"]);
     let reason = passport.reason.as_deref().unwrap();
     assert!(reason.starts_with("expired 2020-01-01"), "{reason}");
+
+    let target = TempDir::new().unwrap();
+    let applied = crate::apply_flow::apply_saved_plan(
+        &setup.input.db_path,
+        card.plan_id,
+        &card.pack,
+        target.path(),
+    );
+    assert!(!applied.failed, "{:?}", applied.lines);
+    assert!(target.path().join("01-passport.pdf").exists());
 }
 
 #[test]

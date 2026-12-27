@@ -4,6 +4,7 @@ use chrono::NaiveDate;
 use serde::Deserialize;
 
 use crate::planner::PlanDoc;
+use crate::rules::plain_words;
 use crate::types::DocType;
 
 #[derive(Debug, Deserialize)]
@@ -79,13 +80,19 @@ pub(super) struct DateRange {
 }
 
 impl SearchArgs {
-    /// The words of `text` that are in one of the document's file names.
-    pub(super) fn words_in_name(&self, names: &[String]) -> Vec<&str> {
-        non_empty(&self.text)
-            .unwrap_or_default()
-            .split_whitespace()
-            .filter(|word| names.iter().any(|name| contains_ignoring_case(name, word)))
-            .collect()
+    /// The words of `text` that are in one of the document's file names. Whole words only:
+    /// "signed" must not find `lease-unsigned.pdf`.
+    pub(super) fn words_in_name(&self, names: &[String]) -> Vec<String> {
+        let in_names: Vec<String> = names.iter().flat_map(|name| plain_words(name)).collect();
+        let mut words = plain_words(self.text.as_deref().unwrap_or_default());
+        words.retain(|word| in_names.contains(word));
+        words
+    }
+
+    /// True when `text` is the whole name of one of the document's files.
+    pub(super) fn is_whole_name(&self, names: &[String]) -> bool {
+        let words = plain_words(self.text.as_deref().unwrap_or_default());
+        !words.is_empty() && names.iter().any(|name| plain_words(name) == words)
     }
 
     pub(super) fn matches(&self, doc: &PlanDoc, names: &[String]) -> bool {
@@ -113,10 +120,12 @@ impl SearchArgs {
             // "filled form" finds a form saved as `application (filled).pdf`: one word is
             // only in its name, the other only in its text.
             let in_name = self.words_in_name(names);
-            let every_word = !in_name.is_empty()
-                && text
-                    .split_whitespace()
-                    .all(|word| in_name.contains(&word) || contains_ignoring_case(&doc.text, word));
+            let every_word = !in_name.is_empty() && {
+                let in_text = plain_words(&doc.text);
+                plain_words(text)
+                    .iter()
+                    .all(|word| in_name.contains(word) || in_text.contains(word))
+            };
             if !found && !every_word {
                 return false;
             }

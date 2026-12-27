@@ -4,7 +4,8 @@ use std::fs;
 
 use doc_packer_core::db::IndexDb;
 use doc_packer_core::planner::load_documents;
-use doc_packer_core::verify::{ItemStatus, VerifiedItem, VerifiedPlan};
+use doc_packer_core::rules::Outcome;
+use doc_packer_core::verify::{ItemStatus, VerifiedItem, VerifiedPlan, Warning};
 use serde_json::Value;
 
 mod common;
@@ -110,6 +111,17 @@ fn apply_copies_exact_files_under_their_own_names() {
     };
     let mixed = save(vec![rent, form.clone(), gym.clone()]);
     let files_only = save(vec![form, gym]);
+    // An exact file goes in even when it expired and is in another person's name.
+    let mut failed = item("passport", ItemStatus::Problem, &hashes[2]);
+    for check in ["not_expired", "name_matches_owner"] {
+        failed.warnings.push(Warning {
+            check: check.into(),
+            outcome: Outcome::Fail,
+            reason: "failed".into(),
+            file: None,
+        });
+    }
+    let failed = save(vec![failed]);
 
     let target = setup.tmp.path().join("mixed");
     let out = setup.apply_json(&mixed, &target);
@@ -137,6 +149,9 @@ fn apply_copies_exact_files_under_their_own_names() {
         names(&out["files"]),
         ["01-form-filled.pdf", "02-gym.pdf", "README.txt"]
     );
+
+    let out = setup.apply_json(&failed, &setup.tmp.path().join("failed"));
+    assert_eq!(names(&out["files"]), ["01-passport.pdf", "README.txt"]);
 }
 
 #[test]

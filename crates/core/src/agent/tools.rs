@@ -20,7 +20,8 @@ use crate::picker::{Offered, check_name, pick};
 use crate::planner::{Plan, PlanDoc, PlanItem};
 use crate::pricing::Pricing;
 use crate::provider::{Provider, RoleConfig, normalise_tool_arguments, sorted_json};
-use crate::rules::{OwnerProfile, RuleResult};
+use crate::rules::set::{Candidate, check_requirement};
+use crate::rules::{Outcome, OwnerProfile, RuleResult};
 use crate::telemetry::TraceContext;
 use crate::types::DocType;
 use crate::verify::{VerifiedItem, verify};
@@ -196,6 +197,9 @@ impl Session {
                 if !in_name.is_empty() {
                     listed["name_match"] = json!(in_name);
                 }
+                if args.is_whole_name(names_of(doc)) {
+                    listed["whole_name"] = json!(true);
+                }
                 listed
             })
             .collect();
@@ -274,6 +278,15 @@ impl Session {
             answer = summary(stored);
         }
         drop(documents);
+        // A proposed plan has a slot, and so checks, for the old type.
+        if classification.fields.doc_type != doc.fields.doc_type
+            && lock(&self.proposal).take().is_some()
+        {
+            answer["note"] = json!(
+                "The type changed, so the plan you proposed was dropped. Call check_pack and \
+                 propose_pack again."
+            );
+        }
         answer["fallback_level"] = json!(classification.fallback_level);
         answer
     }
@@ -318,10 +331,16 @@ impl Session {
         files: &[String],
         documents: &[PlanDoc],
     ) -> Result<(Pack, Vec<PlanItem>), Value> {
+        let no_types = doc_types.as_ref().is_none_or(Vec::is_empty);
+        if files.is_empty() && pack_id.is_none() && no_types {
+            return Err(error(
+                "a pack needs pack_id, doc_types or files. If you found nothing the user asked \
+                 for, say so in your reply and stop",
+            ));
+        }
         if files.is_empty() {
             return Ok((self.pack(pack_id, doc_types)?, Vec::new()));
         }
-        let no_types = doc_types.as_ref().is_none_or(Vec::is_empty);
         let base = if pack_id.is_none() && no_types {
             None
         } else {
@@ -349,7 +368,7 @@ impl Session {
                 requirement_id: req.id.clone(),
                 doc_ids: vec![doc.id.clone()],
                 hashes: vec![doc.hash.clone()],
-                rationale: "You asked for this file.".to_string(),
+                rationale: "Added as an exact file. Check that it is the right one.".to_string(),
             })
             .collect();
         Ok((pack, items))
@@ -469,16 +488,16 @@ impl Session {
                     item.requirement_id
                 )));
             }
-            if !pack
+            let Some(req) = pack
                 .requirements
                 .iter()
-                .any(|req| req.id == item.requirement_id)
-            {
+                .find(|req| req.id == item.requirement_id)
+            else {
                 return Err(error(format!(
                     "unknown requirement id `{}`; use an id from the pack",
                     item.requirement_id
                 )));
-            }
+            };
             if !seen.insert(item.requirement_id.clone()) {
                 return Err(error(format!(
                     "requirement `{}` is listed twice; give one item per requirement",
@@ -487,13 +506,19 @@ impl Session {
             }
             let mut hashes = Vec::new();
             for id in &item.doc_ids {
+                let doc = find_document(documents, id)?;
                 if file_items.iter().any(|file| file.doc_ids.contains(id)) {
+                    let fix = if self.fits(req, doc) {
+                        "keep it in the slot and take it out of `files`"
+                    } else {
+                        "it fails that slot's checks, so keep it in `files` and out of the slot"
+                    };
                     return Err(error(format!(
-                        "`{id}` is in `files` and in `{}`; put it in one of them",
+                        "`{id}` is in `files` and in `{}`: {fix}",
                         item.requirement_id
                     )));
                 }
-                hashes.push(find_document(documents, id)?.hash.clone());
+                hashes.push(doc.hash.clone());
             }
             plan.push(PlanItem {
                 requirement_id: item.requirement_id.clone(),
@@ -504,6 +529,19 @@ impl Session {
         }
         plan.extend(file_items);
         Ok(plan)
+    }
+
+    /// True when no check of `req` on this one document fails.
+    fn fits(&self, req: &Requirement, doc: &PlanDoc) -> bool {
+        let candidate = Candidate {
+            hash: doc.hash.clone(),
+            fields: doc.fields.clone(),
+        };
+        check_requirement(req, &[candidate], self.as_of, &self.owner)
+            .per_candidate
+            .iter()
+            .flatten()
+            .all(|result| result.outcome != Outcome::Fail)
     }
 
     fn propose_pack(&self, args: ProposeArgs) -> Value {
@@ -668,6 +706,7 @@ fn verified_json(item: &VerifiedItem, doc_ids: &[String]) -> Value {
         .collect();
     json!({
         "requirement_id": item.requirement_id,
+        "doc_ids": doc_ids,
         "status": item.status.as_str(),
         "warnings": warnings,
     })

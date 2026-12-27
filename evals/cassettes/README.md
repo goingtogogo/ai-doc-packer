@@ -65,18 +65,20 @@ Then update the model, the date and the cassette counts in the first paragraph u
 ## any-file (not recorded yet)
 
 Three agent runs on `fixtures/any-file` for #167: the owner's request, an expired passport
-asked for by name, and a request that fits two files, so the chat must ask. The labels come from a mock script, so only the agent's turns
-are live. From the repo root (owner only, live; each run reads the key from Keychain):
+asked for by name, and a request that fits two files, so the chat must ask. The labels come
+from a mock script, so only the agent's turns are live. From the repo root (owner only, live;
+each run reads the key from Keychain):
 
 ```sh
+(
+set -e
 cargo build -p doc-packer-cli
 DOCPACK="${CARGO_TARGET_DIR:-target}/debug/docpack"
-# Recording never replaces a cassette, so an earlier try must go first.
-rm -rf /tmp/any-file.sqlite evals/cassettes/any-file
+rm -f /tmp/any-file.sqlite
 "$DOCPACK" index fixtures/any-file --db /tmp/any-file.sqlite
-# The config file does not exist on purpose, so your own provider.toml is not used.
 "$DOCPACK" classify --db /tmp/any-file.sqlite --config /tmp/no-such-provider.toml \
   --provider mock --mock-script fixtures/any-file/classify-mock.json
+rm -rf evals/cassettes/any-file
 for QUESTION in "a pack that includes my filled form and right to rent" \
   "a pack with passport-old.pdf and my right to rent" \
   "a pack with my tenancy application form and right to rent"; do
@@ -84,8 +86,12 @@ for QUESTION in "a pack that includes my filled form and right to rent" \
     --db /tmp/any-file.sqlite --config /tmp/no-such-provider.toml --json \
     --provider live --record evals/cassettes/any-file
 done
-# Checks the recording, with no live call.
 cargo test -p doc-packer-cli --test replay_any_file -- --ignored
+)
 ```
 
-Once it passes, remove the three `#[ignore]` lines in `crates/cli/tests/replay_any_file.rs`.
+The block stops at the first command that fails. The config file does not exist on purpose, so
+your own `provider.toml` is not used. Recording never replaces a cassette, so an earlier try is
+deleted first. The last command checks the recording with no live call. If it fails, delete
+`evals/cassettes/any-file`: those answers are not what we want to keep. Once it passes, remove
+the three `#[ignore]` lines in `crates/cli/tests/replay_any_file.rs`.

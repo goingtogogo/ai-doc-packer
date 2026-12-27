@@ -463,6 +463,64 @@ fn a_newer_passport_in_the_pack_too_was_not_left_out() {
     assert_eq!(failed, ["not_expired", "most_recent"]);
 }
 
+/// A slot picked by type keeps its warning: the user asked for one file, not for an old
+/// passport as the photo ID.
+#[test]
+fn an_exact_file_does_not_turn_a_slot_with_an_older_passport_green() {
+    let packs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs");
+    let packs = Packs::open(&packs).unwrap();
+    let by_type = packs.custom(&[DocType::Passport]).unwrap();
+    let pack = packs
+        .with_files(Some(by_type), &[DocType::Passport])
+        .unwrap();
+    let ids: Vec<&str> = pack.requirements.iter().map(|r| r.id.as_str()).collect();
+    let mut docs = two_passports();
+    let slots = |docs: &[PlanDoc]| {
+        let plan = plan(vec![
+            item(ids[0], &["hash-old"], "Valid."),
+            item(ids[1], &["hash-new"], "Asked for."),
+        ]);
+        verify(&pack, &plan, docs, as_of(), &owner()).unwrap().items
+    };
+
+    let dated = slots(&docs);
+    assert_eq!(dated[0].status, ItemStatus::Problem, "{dated:?}");
+    let reason = &dated[0].warnings[0].reason;
+    assert!(
+        reason.contains("2024-05-01") && reason.contains("is in this pack as an exact file"),
+        "{reason}"
+    );
+    assert!(!reason.contains("left out"), "{reason}");
+    assert_eq!(dated[1].status, ItemStatus::Ok, "{dated:?}");
+
+    docs[1].fields.issue_date = None;
+    let undated = slots(&docs);
+    let warning = &undated[0].warnings[0];
+    assert_eq!(warning.outcome, Outcome::Unknown);
+    assert!(
+        warning.reason.contains("as an exact file"),
+        "{}",
+        warning.reason
+    );
+}
+
+/// Apply never copies a passport from a slot for payslips, so it is not in the pack.
+#[test]
+fn a_newer_passport_in_a_slot_of_another_type_was_left_out() {
+    let mut pack = newest_passport_pack();
+    let mut payslips = pack.requirements[0].clone();
+    payslips.id = "payslips".into();
+    payslips.doc_types = vec![DocType::Payslip];
+    pack.requirements.push(payslips);
+    let plan = plan(vec![
+        item("passport", &["hash-old"], "Valid."),
+        item("payslips", &["hash-new"], "Wrong slot."),
+    ]);
+    let verified = verify(&pack, &plan, &two_passports(), as_of(), &owner()).unwrap();
+    let passport = &verified.items[0];
+    assert_eq!(checks(passport), [("most_recent", Outcome::Fail, None)]);
+}
+
 #[test]
 fn a_left_out_passport_with_no_issue_date_is_unknown() {
     let mut docs = two_passports();

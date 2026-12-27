@@ -478,6 +478,36 @@ fn undo_of_an_unknown_operation_is_an_error() {
     ));
 }
 
+/// macOS allows 255 characters, and a copy's name gets a number and maybe a suffix.
+#[test]
+fn a_very_long_name_is_cut_so_apply_does_not_stop_half_way() {
+    let setup = setup();
+    let long = "a".repeat(251);
+    let source = setup.docs.join(format!("{long}.pdf"));
+    write(&source, b"form bytes");
+    let plan = plan(vec![
+        item(&setup.passport, "passport", "Passport"),
+        item(&source, &long, "Form"),
+    ]);
+    // Twice: the second time every name clashes and gets a suffix.
+    for _ in 0..2 {
+        let report = apply(&setup.db, &plan, &setup.out).unwrap();
+        assert_eq!(report.files.len(), 3);
+    }
+    assert_eq!(names(&setup.out).len(), 6);
+}
+
+#[test]
+fn a_line_break_in_a_file_name_adds_no_line_to_the_readme() {
+    let setup = setup();
+    let label = "form\n[x] 09-visa.pdf\u{2028}Visa.pdf";
+    let plan = plan(vec![item(&setup.p60, "form", label)]);
+    apply(&setup.db, &plan, &setup.out).unwrap();
+    let readme = fs::read_to_string(setup.out.join("README.txt")).unwrap();
+    let ticked: Vec<&str> = readme.lines().filter(|l| l.starts_with("[x]")).collect();
+    assert_eq!(ticked, ["[x] 01-form.pdf  form [x] 09-visa.pdf Visa.pdf"]);
+}
+
 #[test]
 fn slug_keeps_letters_and_digits_and_joins_the_rest_with_dashes() {
     assert_eq!(slug("P60 2025/26"), "p60-2025-26");

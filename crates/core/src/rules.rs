@@ -198,11 +198,18 @@ pub fn name_matches_owner(doc: &DocumentFields, owner: &OwnerProfile) -> RuleRes
     }
 }
 
-/// Splits a name into comparable words: lowercase, accents removed, punctuation
-/// (commas, dots, hyphens, apostrophes) treated as a break, then sorted.
+/// A person's name as comparable words, sorted: passports put the surname first.
 fn name_words(name: &str) -> Vec<String> {
+    let mut words = plain_words(name);
+    words.sort();
+    words
+}
+
+/// Splits a text into comparable words: lowercase, accents removed, anything that is not a
+/// letter or digit treated as a break.
+pub(crate) fn plain_words(text: &str) -> Vec<String> {
     let mut plain = String::new();
-    for c in name.to_lowercase().chars() {
+    for c in text.to_lowercase().chars() {
         if is_combining_mark(c) {
             // A combining accent (or the dot from lowercasing "İ") belongs to the letter before, so
             // drop it rather than split the word.
@@ -214,9 +221,7 @@ fn name_words(name: &str) -> Vec<String> {
             plain.push(' ');
         }
     }
-    let mut words: Vec<String> = plain.split_whitespace().map(str::to_string).collect();
-    words.sort();
-    words
+    plain.split_whitespace().map(str::to_string).collect()
 }
 
 /// True for the Unicode "combining diacritical marks" block, U+0300 to U+036F:
@@ -225,7 +230,7 @@ fn is_combining_mark(c: char) -> bool {
     ('\u{0300}'..='\u{036F}').contains(&c)
 }
 
-/// Accented Latin letter to plain (`é` → `e`). A small table, not a Unicode crate: it
+/// Accented letter to plain (`é` → `e`). A small table, not a Unicode crate: it
 /// covers what UK documents carry and stays easy to read.
 fn fold_accent(c: char) -> String {
     let plain = match c {
@@ -252,6 +257,8 @@ fn fold_accent(c: char) -> String {
         'ý' | 'ÿ' | 'ŷ' => "y",
         'ź' | 'ż' | 'ž' => "z",
         'þ' => "th",
+        'й' => "и",
+        'ё' => "е",
         _ => return c.to_string(),
     };
     plain.to_string()

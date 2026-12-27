@@ -1,5 +1,5 @@
 //! The Plan card (spec §7.6): one row per requirement, with the status the rules gave,
-//! the files Apply will copy, the model's reason and one short reason for a problem.
+//! the files Apply will copy, the model's reason and a problem's reason.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -78,13 +78,13 @@ pub fn plan_card(
         .items
         .iter()
         .map(|item| {
-            let label = pack
+            let req = pack
                 .requirements
                 .iter()
-                .find(|req| req.id == item.requirement_id)
-                .map(|req| req.label.clone())
-                .unwrap_or_else(|| item.requirement_id.clone());
-            card_item(label, item, names)
+                .find(|req| req.id == item.requirement_id);
+            let label = req.map_or(&item.requirement_id, |req| &req.label).clone();
+            let by_file = req.is_some_and(|req| req.by_file);
+            card_item(label, by_file, item, names)
         })
         .collect();
     PlanCard {
@@ -97,7 +97,12 @@ pub fn plan_card(
 }
 
 /// A missing item is its label alone: the reasons why would only repeat "not found".
-fn card_item(label: String, item: &VerifiedItem, names: &HashMap<String, String>) -> CardItem {
+fn card_item(
+    label: String,
+    by_file: bool,
+    item: &VerifiedItem,
+    names: &HashMap<String, String>,
+) -> CardItem {
     let name_of = |hash: &String| {
         names
             .get(hash)
@@ -107,10 +112,11 @@ fn card_item(label: String, item: &VerifiedItem, names: &HashMap<String, String>
     let copied = files_to_copy(item);
     let (rationale, reason) = match item.status {
         ItemStatus::Missing => (None, None),
-        _ => (
-            item.rationale.clone(),
-            problem_reason(item, &copied, &name_of),
-        ),
+        _ => {
+            let every_failure = if by_file { failed_reasons(item) } else { None };
+            let reason = every_failure.or_else(|| problem_reason(item, &copied, &name_of));
+            (item.rationale.clone(), reason)
+        }
     };
     let files: Vec<String> = copied.iter().map(name_of).collect();
     let label = match item.status {
@@ -125,6 +131,17 @@ fn card_item(label: String, item: &VerifiedItem, names: &HashMap<String, String>
         rationale,
         reason,
     }
+}
+
+/// Every failed check of an exact file: it goes in whatever fails, so the row hides nothing.
+fn failed_reasons(item: &VerifiedItem) -> Option<String> {
+    let failed: Vec<&str> = item
+        .warnings
+        .iter()
+        .filter(|w| w.outcome == Outcome::Fail)
+        .map(|w| w.reason.as_str())
+        .collect();
+    (!failed.is_empty()).then(|| failed.join("; "))
 }
 
 /// The first failed check on the set or on a copied file (an unchecked one if none failed).
@@ -245,6 +262,32 @@ requirements:
         assert_eq!(item.files, ["payslip.pdf"]);
         assert_eq!(item.reason.as_deref(), Some("1 of 3 files"));
         assert_eq!(card.file_count(), 1);
+    }
+
+    #[test]
+    fn an_exact_file_shows_every_failed_check() {
+        let mut pack = parse_pack(PACK_YAML).unwrap();
+        pack.requirements[0].by_file = true;
+        let plan = VerifiedPlan {
+            pack_id: "test".into(),
+            as_of: "2026-12-11".parse().unwrap(),
+            items: vec![VerifiedItem {
+                requirement_id: "passport".into(),
+                status: ItemStatus::Problem,
+                hashes: vec!["h-passport".into()],
+                rationale: None,
+                warnings: vec![
+                    warning("not_expired", Outcome::Fail, "expired 2021-04-01", None),
+                    warning("issued", Outcome::Unknown, "no issue date found", None),
+                    warning("name", Outcome::Fail, "is in another name", None),
+                ],
+            }],
+        };
+        let card = plan_card(&pack, &plan, 1, &HashMap::new(), None);
+        assert_eq!(
+            card.items[0].reason.as_deref(),
+            Some("expired 2021-04-01; is in another name")
+        );
     }
 
     #[test]

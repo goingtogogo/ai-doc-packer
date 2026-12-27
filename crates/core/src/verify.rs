@@ -113,7 +113,8 @@ pub fn verify(
         .iter()
         .map(|doc| (doc.hash.as_str(), doc))
         .collect();
-    let in_pack = hashes_in_pack(pack, plan, &docs_by_hash);
+    let in_slots = hashes_in_pack(pack, plan, &docs_by_hash, false);
+    let exact_files = hashes_in_pack(pack, plan, &docs_by_hash, true);
 
     let mut items = Vec::new();
     for req in &pack.requirements {
@@ -150,7 +151,8 @@ pub fn verify(
             push_warning(&mut warnings, result, None);
         }
         if req.rules.contains(&Rule::MostRecent)
-            && let Some(warning) = newer_left_out(req, &candidates, documents, &in_pack, owner)
+            && let Some(warning) =
+                newer_left_out(req, &candidates, documents, &in_slots, &exact_files, owner)
         {
             warnings.push(warning);
         }
@@ -172,8 +174,8 @@ pub fn verify(
         }
 
         if req.by_file {
-            // The Plan card shows the first failure: "expired" says more than "a newer one
-            // was left out".
+            // What is wrong with the file itself comes first: "expired" says more than "a
+            // newer one was left out".
             warnings.splice(0..0, file_warnings);
         } else {
             warnings.extend(file_warnings);
@@ -261,11 +263,13 @@ fn copy_warnings(copy_of: &[Option<usize>]) -> Vec<Warning> {
     warnings
 }
 
-/// The hashes the plan puts in a slot that accepts their type.
+/// The hashes the plan puts in a slot that accepts their type: in the slots for an exact file
+/// (`by_file`), or in the others.
 fn hashes_in_pack<'a>(
     pack: &Pack,
     plan: &'a Plan,
     docs_by_hash: &HashMap<&str, &PlanDoc>,
+    by_file: bool,
 ) -> HashSet<&'a str> {
     let mut in_pack = HashSet::new();
     for item in &plan.items {
@@ -275,6 +279,7 @@ fn hashes_in_pack<'a>(
             .find(|req| req.id == item.requirement_id);
         for hash in &item.hashes {
             if let (Some(req), Some(doc)) = (slot, docs_by_hash.get(hash.as_str()))
+                && req.by_file == by_file
                 && req.doc_types.contains(&doc.fields.doc_type)
             {
                 in_pack.insert(hash.as_str());
@@ -285,12 +290,14 @@ fn hashes_in_pack<'a>(
 }
 
 /// `most_recent` over the whole index: otherwise a model could propose an old passport
-/// and leave the newer one out. `None` when nothing left out of the pack could be newer.
+/// and leave the newer one out. A newer one among `exact_files` still counts for a slot
+/// picked by type: the user asked for that file, not for an older one in this slot.
 fn newer_left_out(
     req: &Requirement,
     proposed: &[Candidate],
     documents: &[PlanDoc],
-    in_pack: &HashSet<&str>,
+    in_slots: &HashSet<&str>,
+    exact_files: &HashSet<&str>,
     owner: &OwnerProfile,
 ) -> Option<Warning> {
     let is_owners = |fields: &DocumentFields| {
@@ -306,7 +313,7 @@ fn newer_left_out(
         proposed_owners.iter().map(|f| f.issue_date).collect();
     // Only documents of a type that was proposed (lead decision on PR #95): a valid
     // passport for photo ID is a fine choice even if a newer driving licence exists.
-    let left_out: Vec<Option<NaiveDate>> = documents
+    let left_out: Vec<&PlanDoc> = documents
         .iter()
         .filter(|doc| is_owners(&doc.fields))
         .filter(|doc| {
@@ -314,13 +321,17 @@ fn newer_left_out(
                 .iter()
                 .any(|f| f.doc_type == doc.fields.doc_type)
         })
-        .filter(|doc| !in_pack.contains(doc.hash.as_str()))
-        .map(|doc| doc.fields.issue_date)
+        .filter(|doc| !in_slots.contains(doc.hash.as_str()))
+        .filter(|doc| !req.by_file || !exact_files.contains(doc.hash.as_str()))
         .collect();
     if proposed_dates.is_empty() || left_out.is_empty() {
         return None;
     }
 
+    let where_it_is = |doc: &PlanDoc| match exact_files.contains(doc.hash.as_str()) {
+        true => "is in this pack as an exact file, not in this slot",
+        false => "was left out",
+    };
     let warning = |outcome, reason: String| Warning {
         check: Rule::MostRecent.name().to_string(),
         outcome,
@@ -331,28 +342,34 @@ fn newer_left_out(
     if proposed_dates.iter().any(|d| d.is_none()) {
         return Some(warning(
             Outcome::Unknown,
-            "a proposed file has no issue date, so a newer one may have been left out".to_string(),
+            "a proposed file has no issue date, so a document not in this slot may be newer"
+                .to_string(),
         ));
     }
     let newest_proposed = proposed_dates.iter().flatten().max().copied()?;
-    if let Some(newer) = left_out
+    let newest_left_out = left_out
         .iter()
-        .flatten()
-        .filter(|d| **d > newest_proposed)
-        .max()
+        .filter_map(|doc| Some((doc.fields.issue_date?, doc)))
+        .max_by_key(|(issued, _)| *issued);
+    if let Some((newer, doc)) = newest_left_out
+        && newer > newest_proposed
     {
         return Some(warning(
             Outcome::Fail,
             format!(
-                "a newer document, issued {newer}, was left out (newest proposed issued \
-                 {newest_proposed})"
+                "a newer document, issued {newer}, {} (newest proposed issued \
+                 {newest_proposed})",
+                where_it_is(doc)
             ),
         ));
     }
-    if left_out.iter().any(|d| d.is_none()) {
+    if let Some(doc) = left_out.iter().find(|doc| doc.fields.issue_date.is_none()) {
         return Some(warning(
             Outcome::Unknown,
-            "a document that was left out has no issue date, so it may be newer".to_string(),
+            format!(
+                "a document with no issue date {}, so it may be newer",
+                where_it_is(doc)
+            ),
         ));
     }
     None

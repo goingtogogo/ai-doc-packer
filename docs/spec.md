@@ -85,7 +85,9 @@ Packs are data (YAML in `packs/`), not code. Why:
   by type, as any such file would fit. A type with nothing to check shows as **not checked**
   on the plan, with no green tick; a type with checks keeps them. If one fails (an expired
   passport), the exact file still goes in, with the warning and its reason; a file picked by
-  type stays out. If it isn't clear which file the user means, the agent asks.
+  type stays out. The card shows every failed check of an exact file. A newer document that is
+  in the pack only as an exact file is still a warning on a slot picked by type. If it isn't
+  clear which file the user means, the agent asks.
 
 MVP ships two:
 
@@ -252,7 +254,8 @@ change: documents are labelled up front, so search and answers are fast.
    (a versioned file in `prompts/`), the step limit, the approvals and the traces; rig runs
    the loop. Tools are plain functions in `core` with JSON schemas:
    - `search_documents(doc_types?, text?, date_range?, person?)` → candidates with fields.
-     `text` also matches file names, on this Mac: the answer never holds a name
+     `text` also matches whole words of file names, on this Mac, and marks a file whose
+     whole name was typed: the answer never holds a name
    - `read_document(id)` → fields + text excerpt
    - `classify_document(id)` → classifies again when a label looks wrong or unsure
    - `check_pack(pack_id | doc_types[], files[]?)` → deterministic rule results for each slot

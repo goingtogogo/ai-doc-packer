@@ -52,7 +52,7 @@ pub fn definitions() -> Vec<(&'static str, String, Value)> {
                 "additionalProperties": false,
                 "properties": {
                     "doc_types": { "type": "array", "items": { "type": "string", "enum": doc_types } },
-                    "text": { "type": "string", "description": "Words to find in the issuer, person, document text or file name. `name_match` lists the words that are in a document's file name" },
+                    "text": { "type": "string", "description": "Words to find in the issuer, person, document text or file name. For a file name the user typed, that name alone. `name_match` lists the words that are in a document's file name; `whole_name` marks a document whose whole file name this is" },
                     "date_range": {
                         "type": "object",
                         "additionalProperties": false,

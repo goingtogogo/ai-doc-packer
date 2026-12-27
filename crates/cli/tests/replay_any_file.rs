@@ -8,10 +8,14 @@ use doc_packer_core::agent::{Agent, Answer, Context};
 use doc_packer_core::db::IndexDb;
 use doc_packer_core::packs::Packs;
 use doc_packer_core::pricing::Pricing;
-use doc_packer_core::provider::{ModelRole, Provider, ProviderConfig, ReplayProvider};
+use doc_packer_core::provider::{
+    ChatResponse, FinishReason, MockProvider, MockStep, ModelRole, Provider, ProviderConfig,
+    ReplayProvider, ToolCall, Usage,
+};
 use doc_packer_core::rules::OwnerProfile;
 use doc_packer_core::telemetry::{Step, TraceContext};
 use doc_packer_core::verify::verify;
+use serde_json::{Value, json};
 
 mod common;
 use common::{docpack, repo_packs};
@@ -31,9 +35,14 @@ fn owner() -> OwnerProfile {
     }
 }
 
-/// The recorded answer to `question` over `fixtures/any-file`. In path order its documents
-/// are gym, parking, old passport, right to rent, the filled form (d5) and the blank one (d6).
 fn replayed(question: &str) -> Answer {
+    let replay = ReplayProvider::new(repo_path("evals/cassettes/any-file"));
+    asked(question, &Provider::replay(&replay))
+}
+
+/// The answer to `question` over `fixtures/any-file`. In path order its documents are gym,
+/// parking, old passport, right to rent, the filled form (d5) and the blank one (d6).
+fn asked(question: &str, provider: &Provider) -> Answer {
     let tmp = tempfile::tempdir().unwrap();
     let db_path = tmp.path().join("index.sqlite");
     docpack()
@@ -57,10 +66,8 @@ fn replayed(question: &str) -> Answer {
     let packs = Packs::open(&repo_packs()).unwrap();
     let config = ProviderConfig::default();
     let pricing = Pricing::bundled().unwrap();
-    let replay = ReplayProvider::new(repo_path("evals/cassettes/any-file"));
-    let provider = Provider::replay(&replay);
     let agent = Agent {
-        provider: &provider,
+        provider,
         role: config.role(ModelRole::Plan),
         classify: config.role(ModelRole::Classify),
         secondary: &config.secondary,
@@ -79,6 +86,51 @@ fn replayed(question: &str) -> Answer {
         .unwrap()
 }
 
+/// What `search_documents` answers for `text` over the same files.
+fn searched(text: &str) -> Vec<Value> {
+    let reply = |content: &str, tool_calls| {
+        MockStep::Reply(ChatResponse {
+            content: content.into(),
+            tool_calls,
+            finish_reason: FinishReason::Stop,
+            usage: Usage::default(),
+            latency_ms: 1,
+            ttft_ms: None,
+        })
+    };
+    let call = ToolCall {
+        id: "a".into(),
+        name: "search_documents".into(),
+        arguments: json!({ "text": text }).to_string(),
+    };
+    let mock = MockProvider::new(vec![reply("", vec![call]), reply("Done.", Vec::new())]);
+    asked("a pack", &Provider::mock(&mock));
+    let messages = mock.bodies()[1]["messages"].clone();
+    let answer = messages.as_array().unwrap().last().unwrap()["content"].clone();
+    let answer: Value = serde_json::from_str(answer.as_str().unwrap()).unwrap();
+    answer["documents"].as_array().unwrap().clone()
+}
+
+/// The three recorded questions rely on these searches.
+#[test]
+fn the_searches_behind_the_recorded_questions_find_the_right_files() {
+    let ids = |found: &[Value]| -> Vec<String> {
+        let ids = found.iter().map(|doc| doc["id"].as_str().unwrap());
+        ids.map(str::to_string).collect()
+    };
+    let filled = searched("filled form");
+    assert_eq!(ids(&filled), ["d5"]);
+    assert_eq!(filled[0]["name_match"], json!(["filled"]));
+
+    let passport = searched("passport-old.pdf");
+    assert_eq!(ids(&passport), ["d3"]);
+    assert_eq!(passport[0]["whole_name"], true);
+
+    let either = searched("tenancy application form");
+    assert_eq!(ids(&either), ["d5", "d6"]);
+    assert_eq!(either[0]["name_match"], either[1]["name_match"]);
+}
+
 /// Each file of the proposed pack with its status after verify.
 fn chosen(answer: &Answer) -> Vec<(String, &'static str)> {
     let proposed = answer
@@ -95,6 +147,8 @@ fn chosen(answer: &Answer) -> Vec<(String, &'static str)> {
     .unwrap();
     let mut chosen = Vec::new();
     for item in &verified.items {
+        // An empty slot is one nobody asked for.
+        assert!(!item.hashes.is_empty(), "{item:?}");
         for hash in &item.hashes {
             let mut documents = proposed.documents.iter();
             let doc = documents.find(|doc| &doc.hash == hash).unwrap();
