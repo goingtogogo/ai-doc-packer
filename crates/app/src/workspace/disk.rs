@@ -9,6 +9,8 @@ use gpui_kit::{AppContext as _, Context, Task};
 
 use crate::follow::Step;
 use crate::indexer::{DiskCheck, FilesToLabel, check_disk};
+use crate::library::folders_failure;
+use crate::user_actions::failure;
 use crate::watch;
 use crate::workspace::Workspace;
 
@@ -61,7 +63,10 @@ impl Workspace {
                         // Stopping one waits for its thread, so not on the UI thread.
                         cx.background_spawn(async move { drop(old) }).detach();
                     }
-                    Err(err) => workspace.set_status(&format!("{err:#}"), cx),
+                    Err(err) => workspace.show(
+                        failure("New files may not show up", "restart the app", &err),
+                        cx,
+                    ),
                 }
                 // Whatever changed before the watcher was up.
                 let _ = workspace.changed.try_send(());
@@ -102,7 +107,7 @@ impl Workspace {
             Ok(check) => check,
             Err(err) => {
                 self.follower.check_failed();
-                return self.set_status(&format!("{err:#}"), cx);
+                return self.show(folders_failure(&err), cx);
             }
         };
         self.follower.check_ended();
@@ -144,8 +149,6 @@ impl Workspace {
     }
 
     fn label_new_files(&mut self, files: HashSet<String>, cx: &mut Context<Self>) {
-        self.library
-            .update(cx, |library, _| library.clear_old_status());
         let library = self.library.clone();
         self.classify_unlabelled(&library, FilesToLabel::Only(files), cx);
     }

@@ -17,6 +17,8 @@ use doc_packer_core::file_actions::{
 use doc_packer_core::index::{file_name, hash_file};
 use doc_packer_core::types::DocType;
 
+use crate::footer::{FooterMessage, fit};
+
 /// What the user asked the list to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FileAction {
@@ -61,11 +63,19 @@ impl FileAction {
         else {
             return None;
         };
-        let what = match files.as_slice() {
-            [one] => file_name(one),
-            many => count_text(many.len()),
-        };
-        Some(format!("Copying {what} to {}…", file_name(target)))
+        let copying = format!("Copying {}", count_text(files.len()));
+        Some(fit(format!("{copying} to {}", file_name(target)), copying))
+    }
+
+    /// How a message about it starts if nothing was done.
+    pub fn not_done(&self) -> &'static str {
+        match self {
+            FileAction::Move { .. } => "Not moved",
+            FileAction::Copy { .. } | FileAction::CopyDropped { .. } => "Not copied",
+            FileAction::Rename { .. } => "Not renamed",
+            FileAction::SetType { .. } => "Type not saved",
+            FileAction::SaveFilled { .. } => COPY_NOT_SAVED,
+        }
     }
 }
 
@@ -119,7 +129,7 @@ pub struct ActionOutcome {
     pub paths: Vec<PathBuf>,
     /// The files the user moved or renamed.
     pub moved: Vec<Moved>,
-    pub message: String,
+    pub message: FooterMessage,
 }
 
 /// Runs `action` inside the added `roots`. Blocking: call it on a background thread.
@@ -148,7 +158,7 @@ pub fn run_action(
                 operation_id: None,
                 paths: Vec::new(),
                 moved: Vec::new(),
-                message: format!("The filled copy was not saved: {}", save_error_text(&err)),
+                message: save_error(&err),
             }));
         }
         FileAction::Rename { file, new_name } => {
@@ -174,30 +184,54 @@ fn save_filled(
     let name = file_name(original);
     if let [saved] = report.done.as_slice() {
         let copy = file_name(&saved.to);
-        outcome.message = format!("Saved {copy} next to {name}");
+        outcome.message = FooterMessage::done(
+            "Copy saved next to the form",
+            format!("Saved {copy} next to {name}"),
+        );
     }
     if let [skipped] = report.skipped.as_slice() {
         // The copy always goes next to the form, so there is no other folder to choose.
-        let why = match skipped.reason {
-            SkipReason::FolderRefused => "not saved, files can't be saved in its folder; change \
-                the folder's permissions in Finder (⌘I), then try again"
-                .to_string(),
-            SkipReason::FolderMoved => "not saved, its folder is no longer there; check that its \
-                disk is connected, then try again"
-                .to_string(),
-            _ => skip_text("Saved", &skipped.reason),
+        let (short, why) = match skipped.reason {
+            SkipReason::FolderRefused => (
+                "allow saving in its folder in Finder (⌘I)",
+                "not saved, files can't be saved in its folder; change the folder's permissions \
+                 in Finder (⌘I), then try again"
+                    .to_string(),
+            ),
+            SkipReason::FolderMoved => (
+                "its folder is gone; check its disk, then try again",
+                "not saved, its folder is no longer there; check that its disk is connected, \
+                 then try again"
+                    .to_string(),
+            ),
+            _ => (
+                short_skip(&skipped.reason),
+                skip_text("Saved", &skipped.reason),
+            ),
         };
-        outcome.message = format!("The filled copy of {name}: {why}");
+        outcome.message = FooterMessage::problem(
+            format!("{COPY_NOT_SAVED}: {short}"),
+            format!("The filled copy of {name}: {why}"),
+        );
     }
     Ok(outcome)
 }
 
 /// Removes what a copy left behind if the app quit half-way, and says what it kept because
 /// the original is gone. Blocking: call it at start, on a background thread.
-pub fn clean_up(db_path: &Path, roots: &[PathBuf]) -> anyhow::Result<Option<String>> {
+pub fn clean_up(db_path: &Path, roots: &[PathBuf]) -> anyhow::Result<Option<FooterMessage>> {
     let kept = remove_unfinished_copies(&IndexDb::open(db_path)?, roots)?;
+    Ok(kept_message(&kept))
+}
+
+fn kept_message(kept: &[KeptCopy]) -> Option<FooterMessage> {
+    let short = match kept.len() {
+        0 => return None,
+        1 => "An unfinished copy is in a hidden file. Point here to find it.".to_string(),
+        many => format!("{many} unfinished copies are in hidden files. Point here to find them."),
+    };
     let lines: Vec<String> = kept.iter().map(kept_copy_text).collect();
-    Ok((!lines.is_empty()).then(|| lines.join(" · ")))
+    Some(FooterMessage::problem(short, lines.join("\n")))
 }
 
 fn kept_copy_text(kept: &KeptCopy) -> String {
@@ -249,7 +283,7 @@ fn run_drop(db_path: &Path, roots: &[PathBuf], files: &[PathBuf], target: &Path)
             operation_id: None,
             paths: Vec::new(),
             moved: Vec::new(),
-            message: drop_error_text(&err, target),
+            message: drop_error(&err, target),
         },
     }
 }
@@ -257,8 +291,43 @@ fn run_drop(db_path: &Path, roots: &[PathBuf], files: &[PathBuf], target: &Path)
 const INDEX_BUSY: &str = "another copy of the app or docpack is using the index; wait for it to \
      finish, then try again";
 
+/// [`INDEX_BUSY`] for the footer.
+const BUSY_SHORT: &str = "another copy of the app is busy; try again soon";
+
+const COPY_NOT_SAVED: &str = "Copy not saved";
+
+/// An error for the footer: `what` went wrong and what to do `next`. The error is on hover.
+pub fn failure(what: &str, next: &str, err: &anyhow::Error) -> FooterMessage {
+    let short = if is_busy(err) {
+        format!("{what}: {BUSY_SHORT}")
+    } else {
+        format!("{what}: {next}")
+    };
+    FooterMessage::problem(short, format!("{what}: {}", error_text(err)))
+}
+
+/// An action that did nothing at all; `not_done` is from [`FileAction::not_done`].
+pub fn action_failure(not_done: &str, err: &anyhow::Error) -> FooterMessage {
+    let next = match err.downcast_ref() {
+        Some(ActionError::BadName(_)) => "a file can't have this name; choose another",
+        Some(ActionError::TargetOutside { .. } | ActionError::TargetNotFolder { .. }) => {
+            "the folder is gone; choose another folder"
+        }
+        _ => "something went wrong; try again",
+    };
+    failure(not_done, next, err)
+}
+
 /// An error of a move, copy, Apply or undo for the user: plain words if the index was busy.
 pub(crate) fn error_text(err: &anyhow::Error) -> String {
+    if is_busy(err) {
+        INDEX_BUSY.into()
+    } else {
+        format!("{err:#}")
+    }
+}
+
+fn is_busy(err: &anyhow::Error) -> bool {
     let db = if let Some(ActionError::Db(db)) = err.downcast_ref() {
         Some(db)
     } else if let Some(ApplyError::Db(db)) = err.downcast_ref() {
@@ -266,33 +335,44 @@ pub(crate) fn error_text(err: &anyhow::Error) -> String {
     } else {
         err.downcast_ref::<DbError>()
     };
-    if db.is_some_and(DbError::is_busy) {
-        INDEX_BUSY.into()
-    } else {
-        format!("{err:#}")
-    }
+    db.is_some_and(DbError::is_busy)
 }
 
-fn save_error_text(err: &ActionError) -> &'static str {
-    match err {
-        ActionError::TargetOutside { .. } | ActionError::TargetNotFolder { .. } => {
+fn save_error(err: &ActionError) -> FooterMessage {
+    let (short, why) = match err {
+        ActionError::TargetOutside { .. } | ActionError::TargetNotFolder { .. } => (
+            "its folder is gone; bring it back or add it (⌘O)",
             "the form's folder is gone or no longer added; bring it back or add it again (⌘O), \
-             then save again"
-        }
-        ActionError::Db(err) if err.is_busy() => INDEX_BUSY,
-        _ => "something went wrong in the app; save it again",
-    }
+             then save again",
+        ),
+        ActionError::Db(err) if err.is_busy() => (BUSY_SHORT, INDEX_BUSY),
+        _ => (
+            "something went wrong; save it again",
+            "something went wrong in the app; save it again",
+        ),
+    };
+    FooterMessage::problem(
+        format!("{COPY_NOT_SAVED}: {short}"),
+        format!("The filled copy was not saved: {why}"),
+    )
 }
 
-fn drop_error_text(err: &ActionError, target: &Path) -> String {
-    match err {
-        ActionError::TargetOutside { .. } | ActionError::TargetNotFolder { .. } => format!(
-            "Not copied: the folder {} is gone or no longer added; drop the files on another folder",
-            file_name(target)
+fn drop_error(err: &ActionError, target: &Path) -> FooterMessage {
+    let (short, why) = match err {
+        ActionError::TargetOutside { .. } | ActionError::TargetNotFolder { .. } => (
+            "the folder is gone; drop on another folder",
+            format!(
+                "the folder {} is gone or no longer added; drop the files on another folder",
+                file_name(target)
+            ),
         ),
-        ActionError::Db(err) if err.is_busy() => format!("Not copied: {INDEX_BUSY}"),
-        _ => "Not copied: something went wrong in the app; drop the files again".into(),
-    }
+        ActionError::Db(err) if err.is_busy() => (BUSY_SHORT, INDEX_BUSY.into()),
+        _ => (
+            "something went wrong; drop the files again",
+            "something went wrong in the app; drop the files again".into(),
+        ),
+    };
+    FooterMessage::problem(format!("Not copied: {short}"), format!("Not copied: {why}"))
 }
 
 /// Saves `doc_type` for `file`'s content, so every copy of it shows the new type. There is
@@ -305,19 +385,19 @@ fn set_type(db: &IndexDb, file: &Path, doc_type: DocType) -> anyhow::Result<Acti
         .ok_or_else(|| anyhow::anyhow!("{} is not in the index", file_name(file)))?;
     // Types are kept by content: saved under an old hash, the pick would be lost unseen.
     let now = hash_file(file).with_context(|| format!("cannot read {}", file_name(file)))?;
+    let name = file_name(file);
     let message = if now.hash != indexed.hash {
-        format!(
-            "{} changed since it was indexed, so its type was not saved; \
-             index again (⌘O), then pick it",
-            file_name(file)
+        FooterMessage::problem(
+            "Type not saved: the file has changed; try again in a moment",
+            format!(
+                "{name} changed since it was indexed, so its type was not saved; wait a moment, \
+                 then pick it again"
+            ),
         )
     } else {
         db.set_user_type(&indexed.hash, doc_type)?;
-        format!(
-            "{} is now tagged {}",
-            file_name(file),
-            crate::rows::type_label(doc_type)
-        )
+        let label = crate::rows::type_label(doc_type);
+        FooterMessage::done("Type changed", format!("{name} is now tagged {label}"))
     };
     Ok(ActionOutcome {
         operation_id: None,
@@ -330,7 +410,7 @@ fn set_type(db: &IndexDb, file: &Path, doc_type: DocType) -> anyhow::Result<Acti
 /// What an undo did, for the status line and ⌘Z.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UndoOutcome {
-    pub message: String,
+    pub message: FooterMessage,
     /// The files it moved back.
     pub moved: Vec<Moved>,
     /// A file was kept only because the OS refused or its original can't be read right now,
@@ -400,7 +480,74 @@ fn outcome(verb: &str, report: &ActionReport) -> ActionOutcome {
             .flat_map(|done| [done.from.clone(), done.to.clone()])
             .collect(),
         moved: Vec::new(),
-        message: parts.join(" · "),
+        message: action_message(verb, report, parts.join("\n")),
+    }
+}
+
+fn action_message(verb: &str, report: &ActionReport, full: String) -> FooterMessage {
+    if !report.skipped.is_empty() {
+        let reasons: Vec<&SkipReason> = report.skipped.iter().map(|skip| &skip.reason).collect();
+        return FooterMessage::problem(
+            skipped_short(verb, !report.done.is_empty(), &reasons),
+            full,
+        );
+    }
+    let count = count_text(report.done.len());
+    let short = match report.done.as_slice() {
+        _ if verb == "Renamed" => verb.to_string(),
+        [one] => fit(format!("{verb} to {}", folder_name(&one.to)), verb),
+        [first, ..] => {
+            let did = format!("{count} {}", verb.to_lowercase());
+            fit(format!("{did} to {}", folder_name(&first.to)), did)
+        }
+        [] => "Nothing to do".to_string(),
+    };
+    let full = if full.is_empty() { short.clone() } else { full };
+    FooterMessage::done(short, full)
+}
+
+/// What was not done and why, if there is one reason for all of it.
+fn skipped_short(verb: &str, some_done: bool, reasons: &[&SkipReason]) -> String {
+    let verb = verb.to_lowercase();
+    let first = reasons[0];
+    let what = match reasons.len() {
+        1 if !some_done => format!("Not {verb}"),
+        count => format!("{} not {verb}", count_text(count)),
+    };
+    // It was done, but another app changed the file at once.
+    if let ([SkipReason::ChangedMeanwhile(_)], false) = (reasons, some_done) {
+        return "Another app changed the file; check it in Finder".to_string();
+    }
+    // The kinds are compared, as two reasons may hold different paths.
+    let same_kind = |reason: &&SkipReason| short_skip(reason) == short_skip(first);
+    if reasons.iter().all(same_kind) {
+        format!("{what}: {}", short_skip(first))
+    } else {
+        format!("{what}. Point here to see why.")
+    }
+}
+
+/// [`skip_text`] for the footer: fits one file and several.
+fn short_skip(reason: &SkipReason) -> &'static str {
+    // No `_ =>` arm on purpose: a new reason must get its own words.
+    match reason {
+        SkipReason::NotAFile => "this works for files only, not folders",
+        SkipReason::Link => "this is a link; use the original file",
+        SkipReason::Missing => "not found; check the disk, then try again",
+        SkipReason::NoPermission => "no permission to read; allow it in Finder (⌘I)",
+        SkipReason::FolderRefused => "can't save in this folder; choose another",
+        SkipReason::DiskFull => "the disk is full; free some space, then try again",
+        SkipReason::FolderMoved => "the folder is gone; check its disk, then try again",
+        SkipReason::ChangedMeanwhile(_) => "another app changed it; check it in Finder",
+        SkipReason::OutsideFolders => "not in a folder you added; add it first (⌘O)",
+        SkipReason::NotADocument => "only PDFs and photos can be added",
+        SkipReason::HiddenName => "the name is hidden; rename it, then drop it again",
+        SkipReason::NotUtf8 => "the name has unusual characters; rename it first",
+        SkipReason::AlreadyThere => "already there",
+        SkipReason::OtherDisk => "it goes to another disk; use ⌘C, then ⌘V",
+        SkipReason::DiskCannotMove => "this disk can't move files safely; use ⌘C, then ⌘V",
+        SkipReason::IndexBusy => BUSY_SHORT,
+        SkipReason::Failed(_) => "can't read or save it; check it in Finder",
     }
 }
 
@@ -468,7 +615,46 @@ pub(crate) fn skip_text(verb: &str, reason: &SkipReason) -> String {
     }
 }
 
-fn undo_message(report: &ActionUndoReport) -> String {
+fn undo_message(report: &ActionUndoReport) -> FooterMessage {
+    let full = undo_text(report);
+    let reasons: Vec<&UndoKeep> = report.kept.iter().map(|kept| &kept.reason).collect();
+    let Some(first) = reasons.first() else {
+        return FooterMessage::done("Undone", full);
+    };
+    let what = match reasons.len() {
+        1 if report.undone.is_empty() => "Not undone".to_string(),
+        count => format!("{} not undone", count_text(count)),
+    };
+    let same_kind = |reason: &&UndoKeep| short_keep(reason) == short_keep(first);
+    let short = if reasons.iter().all(same_kind) {
+        format!("{what}: {}", short_keep(first))
+    } else {
+        format!("{what}. Point here to see why.")
+    };
+    FooterMessage::problem(short, full)
+}
+
+/// [`keep_text`] for the footer: fits one file and several.
+fn short_keep(reason: &UndoKeep) -> &'static str {
+    match reason {
+        UndoKeep::Gone => "no longer there",
+        UndoKeep::OnlyCopy => "your filled copy was kept; you can delete it in Finder",
+        UndoKeep::Changed => "edited since then, so left as it is",
+        UndoKeep::Replaced => "another file is there now",
+        UndoKeep::Unreadable => "no permission to read; allow it in Finder (⌘I)",
+        UndoKeep::SourceGone => "the original is gone or changed; the copy stays",
+        UndoKeep::SourceUnreadable => "can't read the original; connect its disk, then ⌘Z",
+        UndoKeep::SourceNoPermission => "can't read the original; allow it in Finder (⌘I)",
+        UndoKeep::DriveMissing => "the disk is missing; connect it, then press ⌘Z",
+        UndoKeep::DiskChanged => "the disk has changed; undo it yourself in Finder",
+        UndoKeep::IndexBusy => BUSY_SHORT,
+        UndoKeep::OldPlaceTaken => "another file has the old name now",
+        UndoKeep::OutsideFolders => "the folder is no longer added",
+        UndoKeep::Failed(_) => "macOS didn't allow it; press ⌘Z to try again",
+    }
+}
+
+fn undo_text(report: &ActionUndoReport) -> String {
     let count = count_text(report.undone.len());
     let did = match report.kind {
         ActionKind::Copy => format!("removed the copy of {count}"),
@@ -484,10 +670,9 @@ fn undo_message(report: &ActionUndoReport) -> String {
             _ => format!("{name}: kept, {why}"),
         });
     }
-    parts.join(" · ")
+    parts.join("\n")
 }
 
-/// No full stop: the footer shows only a message's first sentence.
 const SKIP_THIS_STEP: &str = "earlier steps wait for this one; to skip it, move the copy to the \
      Trash, then press ⌘Z";
 
@@ -547,6 +732,8 @@ fn folder_name(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::footer::assert_short;
+    use doc_packer_core::file_actions::{DoneFile, KeptAction, SkippedFile};
     use std::fs;
     use tempfile::TempDir;
 
@@ -569,11 +756,16 @@ mod tests {
             target: root.join("visa"),
         };
         let done = run_action(&db, std::slice::from_ref(&root), &action).unwrap();
-        assert_eq!(done.message, "Moved passport.pdf to visa · ⌘Z undoes it");
+        assert_eq!(done.message.short, "Moved to visa");
+        assert_eq!(
+            done.message.full,
+            "Moved passport.pdf to visa\n⌘Z undoes it"
+        );
         assert!(root.join("visa/passport.pdf").exists());
 
         let undone = undo(&db, std::slice::from_ref(&root), done.operation_id.unwrap()).unwrap();
-        assert_eq!(undone.message, "Undo put back 1 file");
+        assert_eq!(undone.message.short, "Undone");
+        assert_eq!(undone.message.full, "Undo put back 1 file");
         assert!(!undone.retry_possible);
         assert!(root.join("passport.pdf").exists());
     }
@@ -588,12 +780,12 @@ mod tests {
         };
         let copied = run_action(&db, roots, &copy).unwrap();
         assert!(
-            copied.message.contains("as passport-2.pdf"),
+            copied.message.full.contains("as passport-2.pdf"),
             "{}",
-            copied.message
+            copied.message.full
         );
         let undone = undo(&db, roots, copied.operation_id.unwrap()).unwrap();
-        assert_eq!(undone.message, "Undo removed the copy of 1 file");
+        assert_eq!(undone.message.full, "Undo removed the copy of 1 file");
         let copied = run_action(&db, roots, &copy).unwrap();
         assert!(copied.operation_id.is_some());
 
@@ -605,10 +797,12 @@ mod tests {
         assert!(
             renamed
                 .message
+                .full
                 .starts_with("Renamed passport-2.pdf to spare.pdf"),
             "{}",
-            renamed.message
+            renamed.message.full
         );
+        assert_eq!(renamed.message.short, "Renamed");
         assert_eq!(fs::read(root.join("spare.pdf")).unwrap(), b"passport");
     }
 
@@ -625,7 +819,8 @@ mod tests {
             target: root.join("visa"),
         };
         let copied = run_action(&db, roots, &copy).unwrap();
-        assert_eq!(copied.message, "Copied 2 files to visa · ⌘Z undoes it");
+        assert_eq!(copied.message.short, "2 files copied to visa");
+        assert_eq!(copied.message.full, "Copied 2 files to visa\n⌘Z undoes it");
         assert!(root.join("visa/passport.pdf").exists() && root.join("passport.pdf").exists());
         undo(&db, roots, copied.operation_id.unwrap()).unwrap();
 
@@ -634,7 +829,8 @@ mod tests {
             target: root.join("visa"),
         };
         let moved = run_action(&db, roots, &r#move).unwrap();
-        assert_eq!(moved.message, "Moved 2 files to visa · ⌘Z undoes it");
+        assert_eq!(moved.message.short, "2 files moved to visa");
+        assert_eq!(moved.message.full, "Moved 2 files to visa\n⌘Z undoes it");
         assert!(root.join("visa/lease.pdf").exists() && !root.join("lease.pdf").exists());
     }
 
@@ -647,7 +843,10 @@ mod tests {
         };
         let done = run_action(&db, std::slice::from_ref(&root), &action).unwrap();
         assert_eq!(done.operation_id, None);
-        assert_eq!(done.message, "passport.pdf is now tagged bank statement");
+        assert_eq!(
+            done.message.full,
+            "passport.pdf is now tagged bank statement"
+        );
 
         // The list shows a type once the file has a model answer; the hand-set one wins.
         let index = IndexDb::open(&db).unwrap();
@@ -671,9 +870,9 @@ mod tests {
         };
         let done = run_action(&db, std::slice::from_ref(&root), &action).unwrap();
         assert!(
-            done.message.contains("changed since it was indexed"),
+            done.message.full.contains("changed since it was indexed"),
             "{}",
-            done.message
+            done.message.full
         );
         let index = IndexDb::open(&db).unwrap();
         for file in index.files().unwrap() {
@@ -710,7 +909,10 @@ mod tests {
         };
         let done = run_action(&db, std::slice::from_ref(&root), &action).unwrap();
         assert_eq!(done.operation_id, None);
-        assert_eq!(done.message, "visa: not moved, only files can be moved");
+        assert_eq!(
+            done.message.full,
+            "visa: not moved, only files can be moved"
+        );
     }
 
     #[test]
@@ -728,9 +930,9 @@ mod tests {
         };
         let done = run_action(&db, std::slice::from_ref(&root), &action).unwrap();
         assert_eq!(
-            done.message,
-            "Copied lease.pdf to visa · scans: not copied, only files can be copied · \
-             notes.txt: not copied, only PDFs and photos (PNG, JPG, HEIC) can be added · \
+            done.message.full,
+            "Copied lease.pdf to visa\nscans: not copied, only files can be copied\n\
+             notes.txt: not copied, only PDFs and photos (PNG, JPG, HEIC) can be added\n\
              ⌘Z undoes it"
         );
         // Only the copy: a path outside the added folders would make ⌘Z forget the drop.
@@ -749,7 +951,7 @@ mod tests {
         };
         let done = run_action(&db, std::slice::from_ref(&root), &action).unwrap();
         assert_eq!(
-            done.message,
+            done.message.full,
             ".scan.pdf: not copied, a name that starts with \".\" or \"~$\" is hidden, so it \
              would not show in the list; rename it, then drop it again"
         );
@@ -765,19 +967,6 @@ mod tests {
         );
         let text = keep_text(&UndoKeep::DriveMissing);
         assert!(text.contains("to skip it, restart the app"), "{text}");
-        for reason in [
-            UndoKeep::SourceUnreadable,
-            UndoKeep::SourceNoPermission,
-            UndoKeep::DriveMissing,
-            UndoKeep::DiskChanged,
-            UndoKeep::Unreadable,
-            UndoKeep::IndexBusy,
-        ] {
-            assert!(
-                !keep_text(&reason).contains(". "),
-                "the footer would cut it"
-            );
-        }
     }
 
     #[test]
@@ -800,7 +989,15 @@ mod tests {
             (copied.join().unwrap(), dropped)
         });
         assert_eq!(error_text(&copied), INDEX_BUSY);
-        assert_eq!(dropped.message, format!("Not copied: {INDEX_BUSY}"));
+        for message in [
+            action_failure("Not copied", &copied),
+            failure("The file list can't be read", "restart the app", &copied),
+            dropped.message.clone(),
+        ] {
+            assert!(message.short.ends_with(BUSY_SHORT), "{message:?}");
+            assert_short(&message);
+        }
+        assert_eq!(dropped.message.full, format!("Not copied: {INDEX_BUSY}"));
         assert_eq!(error_text(&anyhow::anyhow!("other")), "other");
     }
 
@@ -818,7 +1015,7 @@ mod tests {
         );
         let done = run_action(&db, roots, &save).unwrap();
         assert_eq!(
-            done.message,
+            done.message.full,
             "Saved passport (filled).pdf next to passport.pdf"
         );
         let copy = root.join("passport (filled).pdf");
@@ -826,15 +1023,15 @@ mod tests {
         let operation = done.operation_id.unwrap();
         let undone = undo(&db, roots, operation).unwrap();
         assert_eq!(
-            undone.message,
-            "Undo removed nothing · passport (filled).pdf: kept, what you typed is only there; \
+            undone.message.full,
+            "Undo removed nothing\npassport (filled).pdf: kept, what you typed is only there; \
              if you don't need it, delete it in Finder"
         );
         assert!(!undone.retry_possible && copy.exists());
         fs::remove_file(&copy).unwrap();
         assert_eq!(
-            undo(&db, roots, operation).unwrap().message,
-            "Undo removed nothing · passport (filled).pdf: it is no longer there"
+            undo(&db, roots, operation).unwrap().message.full,
+            "Undo removed nothing\npassport (filled).pdf: it is no longer there"
         );
     }
 
@@ -852,7 +1049,7 @@ mod tests {
         set_mode(0o755);
         assert_eq!(failed.operation_id, None);
         assert_eq!(
-            failed.message,
+            failed.message.full,
             "The filled copy of passport.pdf: not saved, files can't be saved in its folder; \
              change the folder's permissions in Finder (⌘I), then try again"
         );
@@ -863,7 +1060,7 @@ mod tests {
         };
         let failed = run_action(&db, std::slice::from_ref(&root), &gone).unwrap();
         assert_eq!(
-            failed.message,
+            failed.message.full,
             "The filled copy was not saved: the form's folder is gone or no longer added; bring \
              it back or add it again (⌘O), then save again"
         );
@@ -898,8 +1095,16 @@ mod tests {
         kept.cut_off = Some("/stick/letter (filled).pdf".into());
         let both = kept_copy_text(&kept);
         assert!(both.contains("delete the cut-off letter (filled).pdf next to it, then rename"));
-        for text in [whole, unsure, filled, both] {
-            assert!(!text.contains(". "), "the footer would cut it: {text}");
+
+        assert_eq!(kept_message(&[]), None);
+        let many = vec![kept.clone(); 12];
+        for kept in [&many[..1], &many] {
+            let message = kept_message(kept).unwrap();
+            assert_short(&message);
+            assert_eq!(
+                message.full.matches(".doc-packer-1.part").count(),
+                kept.len()
+            );
         }
     }
 
@@ -935,8 +1140,8 @@ mod tests {
         let undone = undo(&db, roots, operation).unwrap();
         assert!(undone.retry_possible);
         assert_eq!(
-            undone.message,
-            "Undo removed the copy of 0 files · letter.pdf: kept, the app is not allowed to read \
+            undone.message.full,
+            "Undo removed the copy of 0 files\nletter.pdf: kept, the app is not allowed to read \
              its original; change the original's permissions in Finder (⌘I), then press ⌘Z \
              again; earlier steps wait for this one; to skip it, move the copy to the Trash, \
              then press ⌘Z"
@@ -947,10 +1152,11 @@ mod tests {
         let copy = root.join("visa/letter.pdf");
         fs::set_permissions(&copy, fs::Permissions::from_mode(0o000)).unwrap();
         let undone = undo(&db, roots, operation).unwrap();
-        assert!(undone.retry_possible, "{}", undone.message);
+        assert!(undone.retry_possible, "{}", undone.message.full);
         assert!(
             undone
                 .message
+                .full
                 .contains("letter.pdf: kept, it could not be read; change its")
         );
 
@@ -968,7 +1174,7 @@ mod tests {
             target: root.clone(),
         };
         let done = run_action(&db, std::slice::from_ref(&root), &action).unwrap();
-        assert_eq!(done.message, "passport.pdf: already there");
+        assert_eq!(done.message.full, "passport.pdf: already there");
         assert_eq!(done.operation_id, None);
         assert!(!root.join("passport-2.pdf").exists());
     }
@@ -991,7 +1197,7 @@ mod tests {
         let done = run_action(&db, &[dir.path().join("other")], &action).unwrap();
         assert_eq!(done.operation_id, None);
         assert_eq!(
-            done.message,
+            done.message.full,
             "Not copied: the folder visa is gone or no longer added; drop the files on another folder"
         );
 
@@ -999,7 +1205,7 @@ mod tests {
         let roots = std::slice::from_ref(&root);
         let done = run_action(&root, roots, &action).unwrap();
         assert_eq!(
-            done.message,
+            done.message.full,
             "Not copied: something went wrong in the app; drop the files again"
         );
     }
@@ -1018,9 +1224,9 @@ mod tests {
         assert_eq!(waiting.next(true), None);
         assert_eq!(waiting.text().unwrap(), "3 files waiting to be copied");
         let first = waiting.next(false).unwrap();
-        assert_eq!(first.copying_text().unwrap(), "Copying a.pdf to visa…");
+        assert_eq!(first.copying_text().unwrap(), "Copying 1 file to visa");
         let second = waiting.next(false).unwrap();
-        assert_eq!(second.copying_text().unwrap(), "Copying 2 files to visa…");
+        assert_eq!(second.copying_text().unwrap(), "Copying 2 files to visa");
         assert_eq!(waiting.next(false), None);
         assert!(waiting.is_empty());
     }
@@ -1046,5 +1252,167 @@ mod tests {
         let moved = moved.map(|(from, to)| (PathBuf::from(from), PathBuf::from(to)));
         assert_eq!(new_path("/a".into(), &moved), Path::new("/c"));
         assert_eq!(new_path("/other".into(), &moved), Path::new("/other"));
+    }
+
+    const LONG: &str = "a folder with a name that is far too long for the footer";
+
+    fn done_files(count: usize, folder: &str) -> Vec<DoneFile> {
+        let file = |n| DoneFile {
+            from: format!("/docs/{n}.pdf").into(),
+            to: format!("/docs/{folder}/{n}.pdf").into(),
+        };
+        (0..count).map(file).collect()
+    }
+
+    #[test]
+    fn a_success_is_a_few_words_with_no_file_name_or_shortcut() {
+        for (verb, count, folder, short) in [
+            ("Copied", 1, "123", "Copied to 123"),
+            ("Copied", 3, "123", "3 files copied to 123"),
+            ("Moved", 1, "visa", "Moved to visa"),
+            ("Renamed", 1, "visa", "Renamed"),
+            ("Copied", 1, LONG, "Copied"),
+            ("Moved", 1234, LONG, "1234 files moved"),
+        ] {
+            let report = ActionReport {
+                operation_id: 1,
+                done: done_files(count, folder),
+                skipped: Vec::new(),
+            };
+            let message = outcome(verb, &report).message;
+            assert_eq!(message.short, short);
+            assert!(!message.is_problem);
+            assert!(message.full.contains("⌘Z undoes it"));
+            assert_short(&message);
+        }
+    }
+
+    fn every_skip_reason() -> Vec<SkipReason> {
+        vec![
+            SkipReason::NotAFile,
+            SkipReason::Link,
+            SkipReason::Missing,
+            SkipReason::NoPermission,
+            SkipReason::FolderRefused,
+            SkipReason::DiskFull,
+            SkipReason::FolderMoved,
+            SkipReason::ChangedMeanwhile("/docs/a.pdf".into()),
+            SkipReason::OutsideFolders,
+            SkipReason::NotADocument,
+            SkipReason::HiddenName,
+            SkipReason::NotUtf8,
+            SkipReason::AlreadyThere,
+            SkipReason::OtherDisk,
+            SkipReason::DiskCannotMove,
+            SkipReason::IndexBusy,
+            SkipReason::Failed("raw".into()),
+        ]
+    }
+
+    fn skipped(reasons: &[SkipReason], done: usize) -> FooterMessage {
+        let skipped = reasons.iter().enumerate().map(|(n, reason)| SkippedFile {
+            path: format!("/docs/skipped-{n}.pdf").into(),
+            reason: reason.clone(),
+        });
+        let report = ActionReport {
+            operation_id: 1,
+            done: done_files(done, "visa"),
+            skipped: skipped.collect(),
+        };
+        outcome("Copied", &report).message
+    }
+
+    #[test]
+    fn a_skipped_file_wins_over_the_copied_ones_and_is_named_on_hover() {
+        for reason in every_skip_reason() {
+            for (count, done) in [(1, 0), (1, 2), (999, 2)] {
+                let message = skipped(&vec![reason.clone(); count], done);
+                assert!(message.is_problem);
+                assert_short(&message);
+                for n in 0..count {
+                    let name = format!("skipped-{n}.pdf: ");
+                    assert!(message.full.contains(&name), "{name}");
+                }
+            }
+        }
+        let full = [SkipReason::DiskFull];
+        assert_eq!(
+            skipped(&full, 0).short,
+            "Not copied: the disk is full; free some space, then try again"
+        );
+        assert!(skipped(&full, 2).short.starts_with("1 file not copied: "));
+        assert_eq!(
+            skipped(&[SkipReason::DiskFull, SkipReason::Link], 0).short,
+            "2 files not copied. Point here to see why."
+        );
+    }
+
+    #[test]
+    fn what_undo_kept_is_short_and_named_on_hover() {
+        let reasons = [
+            UndoKeep::Gone,
+            UndoKeep::Changed,
+            UndoKeep::OnlyCopy,
+            UndoKeep::Replaced,
+            UndoKeep::Unreadable,
+            UndoKeep::SourceGone,
+            UndoKeep::SourceUnreadable,
+            UndoKeep::SourceNoPermission,
+            UndoKeep::DriveMissing,
+            UndoKeep::DiskChanged,
+            UndoKeep::IndexBusy,
+            UndoKeep::OldPlaceTaken,
+            UndoKeep::OutsideFolders,
+            UndoKeep::Failed("raw".into()),
+        ];
+        let message = |reasons: &[UndoKeep], undone| {
+            let kept = reasons.iter().map(|reason| KeptAction {
+                path: "/docs/kept.pdf".into(),
+                reason: reason.clone(),
+            });
+            undo_message(&ActionUndoReport {
+                kind: ActionKind::Copy,
+                undone: done_files(undone, "visa"),
+                kept: kept.collect(),
+                already_undone: 0,
+            })
+        };
+        for reason in &reasons {
+            for (count, undone) in [(1, 0), (999, 1)] {
+                let message = message(&vec![reason.clone(); count], undone);
+                assert!(message.is_problem);
+                assert_short(&message);
+                assert_eq!(message.full.matches("kept.pdf: ").count(), count);
+            }
+        }
+        assert_eq!(
+            message(&reasons, 0).short,
+            "14 files not undone. Point here to see why."
+        );
+        assert_eq!(message(&[], 3).short, "Undone");
+    }
+
+    #[test]
+    fn every_failure_is_short_and_says_what_to_do() {
+        let gone = || ActionError::TargetOutside {
+            path: "/docs".into(),
+        };
+        let other = || ActionError::UnknownOperation(1);
+        let mut messages = Vec::new();
+        for err in [gone(), other(), ActionError::BadName("..".into())] {
+            messages.push(save_error(&err));
+            messages.push(drop_error(&err, Path::new(LONG)));
+            messages.push(action_failure("Type not saved", &err.into()));
+        }
+        for reason in every_skip_reason() {
+            messages.push(FooterMessage::problem(
+                format!("{COPY_NOT_SAVED}: {}", short_skip(&reason)),
+                "full",
+            ));
+        }
+        for message in &messages {
+            assert!(message.is_problem);
+            assert_short(message);
+        }
     }
 }

@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::footer::{FooterMessage, fit};
 use crate::rows::Row;
 
 /// How a chosen folder relates to the folders already added.
@@ -105,9 +106,17 @@ pub fn plan_add(current: &[PathBuf], chosen: &[PathBuf]) -> AddPlan {
     }
 }
 
+/// Why chosen folders were not added, one message for each.
+pub fn skipped_messages(skipped: &[String]) -> Vec<FooterMessage> {
+    skipped
+        .iter()
+        .map(|text| FooterMessage::done(fit(text.clone(), "This folder is already added"), text))
+        .collect()
+}
+
 /// The status after a run that added folders, only where there is news: an empty folder,
 /// or one that replaced a folder inside it. A plain add shows in the list, so says nothing.
-pub fn added_message(added: &[AddedFolder], rows: &[Row]) -> Vec<String> {
+pub fn added_messages(added: &[AddedFolder], rows: &[Row]) -> Vec<FooterMessage> {
     added
         .iter()
         .filter_map(|item| {
@@ -121,13 +130,19 @@ pub fn added_message(added: &[AddedFolder], rows: &[Row]) -> Vec<String> {
                 1 => format!("Added {name}: 1 document"),
                 n => format!("Added {name}: {n} documents"),
             };
+            let shorter = match count {
+                0 => "No documents found in this folder",
+                _ => "Folder added",
+            };
+            let short = fit(text.clone(), shorter);
             if item.replaces.is_empty() {
-                return (count == 0).then_some(text);
+                return (count == 0).then(|| FooterMessage::done(short, text));
             }
             let inner: Vec<String> = item.replaces.iter().map(|p| folder_name(p)).collect();
-            Some(format!(
-                "{text} (replaces {}, which is inside it)",
-                inner.join(", ")
+            let inner = inner.join(", ");
+            Some(FooterMessage::done(
+                short,
+                format!("{text} (replaces {inner}, which is inside it)"),
             ))
         })
         .collect()
@@ -153,6 +168,7 @@ pub fn folder_name(folder: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::footer::assert_short;
     use crate::rows::make_row;
     use doc_packer_core::index::IndexedFile;
 
@@ -228,8 +244,11 @@ mod tests {
             row("/rent/lease.pdf"),
         ];
         assert_eq!(
-            added_message(&plan.added, &rows),
-            vec!["Added ai-tc: 2 documents (replaces v1, which is inside it)".to_string()]
+            added_messages(&plan.added, &rows),
+            vec![FooterMessage::done(
+                "Added ai-tc: 2 documents",
+                "Added ai-tc: 2 documents (replaces v1, which is inside it)"
+            )]
         );
     }
 
@@ -261,10 +280,30 @@ mod tests {
         ];
         let rows = vec![row("/docs/a.pdf"), row("/rent/lease.pdf")];
 
+        let text = "No documents found in empty";
         assert_eq!(
-            added_message(&added, &rows),
-            vec!["No documents found in empty".to_string()]
+            added_messages(&added, &rows),
+            vec![FooterMessage::done(text, text)]
         );
+    }
+
+    #[test]
+    fn folder_messages_stay_short_whatever_the_folder_is_called() {
+        let long = format!("/{}", "long name ".repeat(9));
+        let added = |replaces: &[&str]| AddedFolder {
+            folder: PathBuf::from(&long),
+            replaces: paths(replaces),
+        };
+        let rows = vec![row(&format!("{long}/a.pdf"))];
+        let plan = plan_add(&paths(&[&long]), &paths(&[&long, &format!("{long}/visa")]));
+        let mut messages = skipped_messages(&plan.skipped);
+        messages.extend(added_messages(&[added(&[])], &[]));
+        messages.extend(added_messages(&[added(&["/inner"])], &rows));
+        assert_eq!(messages.len(), 4);
+        for message in &messages {
+            assert_short(message);
+            assert!(message.full.contains("long name long name"));
+        }
     }
 
     #[test]

@@ -16,6 +16,7 @@ use crate::backend::Backend;
 use crate::classify_step::{ClassifySetup, classify_files, unclassified_files};
 use crate::consent::{Consent, notice_gate};
 use crate::follow::LABEL_LIMIT;
+use crate::footer::FooterMessage;
 use crate::meter::metered;
 use crate::rows::{Row, make_row};
 
@@ -222,10 +223,10 @@ pub struct ClassifyRun {
 /// How a classify run ended. Either way, what was classified stays stored.
 #[derive(Debug)]
 pub enum ClassifyOutcome {
-    /// `note` says what was classified; `None` when nothing was new.
+    /// `problem` says that some files got no label; the labels that worked show in the list.
     Finished {
         rows: Vec<Row>,
-        note: Option<String>,
+        problem: Option<FooterMessage>,
     },
     /// The user cancelled or did not allow sending. `left` files have no label yet.
     Stopped { rows: Vec<Row>, left: usize },
@@ -243,7 +244,10 @@ pub fn run_classify(
     let files = run.files.pick(&db)?;
     if files.is_empty() {
         let rows = load_rows(&db, home)?;
-        return Ok(ClassifyOutcome::Finished { rows, note: None });
+        return Ok(ClassifyOutcome::Finished {
+            rows,
+            problem: None,
+        });
     }
     job.total.store(files.len(), Ordering::Relaxed);
     let provider = run
@@ -269,10 +273,8 @@ pub fn run_classify(
         let left = run.files.pick(&db)?.len();
         return Ok(ClassifyOutcome::Stopped { rows, left });
     }
-    let note = report
-        .summary(files.len())
-        .map(|text| text.trim().to_string());
-    Ok(ClassifyOutcome::Finished { rows, note })
+    let problem = report.problem(files.len());
+    Ok(ClassifyOutcome::Finished { rows, problem })
 }
 
 /// Reads the list from the database without re-indexing (used at start-up).
@@ -447,10 +449,10 @@ mod tests {
 
         assert_eq!(plan.folders, roots(&repo));
         assert_eq!(names(&rows), vec!["p60.pdf", "readme.pdf"]);
-        let message = crate::folders::added_message(&plan.added, &rows);
+        let message = crate::folders::added_messages(&plan.added, &rows);
         assert_eq!(message.len(), 1);
         assert!(
-            message[0].contains(": 2 documents (replaces v1"),
+            message[0].full.contains(": 2 documents (replaces v1"),
             "{message:?}"
         );
     }
@@ -468,9 +470,9 @@ mod tests {
         let rows = finished_rows(outcome);
 
         assert_eq!(names(&rows), vec!["a.pdf"]);
-        let message = crate::folders::added_message(&plan.added, &rows);
+        let message = crate::folders::added_messages(&plan.added, &rows);
         assert!(
-            message[0].starts_with("No documents found in"),
+            message[0].full.starts_with("No documents found in"),
             "{message:?}"
         );
     }
@@ -558,11 +560,11 @@ mod tests {
 
         let outcome = run_classify(&db_path, &run, &job, None).unwrap();
 
-        let ClassifyOutcome::Finished { rows, note } = outcome else {
+        let ClassifyOutcome::Finished { rows, problem } = outcome else {
             panic!("expected Finished");
         };
         assert_eq!(doc_types(&rows), vec!["passport", "p60"]);
-        assert_eq!(note.as_deref(), Some("Classified 2 of 2 new documents."));
+        assert_eq!(problem, None, "labels that worked need no message");
         assert_eq!(job.progress(), (false, 2, 2));
         assert_eq!(mock.requests().len(), 2);
         // The labels are stored: the file list shows them after a restart too.
@@ -582,7 +584,7 @@ mod tests {
 
         assert!(matches!(
             outcome,
-            ClassifyOutcome::Finished { note: None, .. }
+            ClassifyOutcome::Finished { problem: None, .. }
         ));
         assert!(!run.consent.is_waiting());
     }

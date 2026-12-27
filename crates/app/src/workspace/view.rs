@@ -22,6 +22,7 @@ use crate::agent_panel::AgentPanel;
 use crate::agent_panel::view::BUTTON_PADDING;
 use crate::assets::{BACKGROUND, GRAIN};
 use crate::file_list::FileList;
+use crate::footer::Footer;
 use crate::keymap::{
     AddFolder, ApplyPlan, ClosePreview, CloseSettings, FindInFile, FocusAgentInput, LIST_CONTEXT,
     NewChat, OpenInQuickLook, PageDown, PageUp, Print, RotateLeft, RotateRight, ScrollToBottom,
@@ -381,6 +382,10 @@ fn tiles_to_cover(length: f32, tile: f32) -> usize {
     (length / tile).ceil().max(0.0) as usize
 }
 
+/// The hover text's width, which about this many characters always fit in.
+const HOVER_WIDTH: f32 = 480.0;
+const HOVER_WRAPS_AT: usize = 50;
+
 /// The line under the list: progress and Cancel while indexing or classifying, otherwise
 /// the app's last message (if any) and the cost.
 #[derive(IntoElement)]
@@ -410,7 +415,7 @@ impl RenderOnce for StatusLine {
         if let Some(job) = library.job().filter(|job| job.shows_progress()) {
             // The run stops before its next file, which can take a moment on a large one.
             if job.stop_requested() {
-                return line.child("Cancelling…").children(waiting);
+                return line.child("Cancelling").children(waiting);
             }
             let (walking, done, total) = job.progress();
             let text = if job.classifying {
@@ -436,14 +441,25 @@ impl RenderOnce for StatusLine {
         }
 
         let selected = selection_text(self.file_list.read(cx).selected_count());
-        line.children(selected.map(|text| div().flex_shrink_0().child(text)))
-            .child(status_line(library.status(), library.status_detail()))
-            .children(waiting)
-            .children(
-                self.new_files
-                    .map(|count| label_question(count, self.workspace)),
-            )
-            .child(ModelStatus { panel: self.panel })
+        let footer = library.footer();
+        let question = self
+            .new_files
+            .map(|count| label_question(count, self.workspace));
+        let has_others = waiting.is_some() || question.is_some();
+        let others = has_others.then(|| {
+            let others = h_flex().flex_shrink_0().gap_2();
+            others.children(waiting).children(question)
+        });
+        let line = line
+            .children(selected.map(|text| div().flex_shrink_0().child(text)))
+            .child(footer_text(footer));
+        let model = ModelStatus { panel: self.panel };
+        if footer.text().is_empty() || !has_others {
+            return line.children(others).child(model);
+        }
+        // Below, as there is no room beside a long message.
+        let below = others.map(|others| others.w_full().debug_selector(|| "footer-others".into()));
+        line.flex_wrap().child(model).children(below)
     }
 }
 
@@ -525,53 +541,55 @@ fn working_label(text: String) -> impl IntoElement {
         .child(div().truncate().child(text))
 }
 
-/// The footer keeps to a message's first sentence, cut if the line is too narrow. All of it,
-/// or the detail behind a short message, shows on hover.
-fn status_line(status: &str, detail: Option<&str>) -> impl IntoElement {
-    let short = first_sentence(status).to_string();
-    let full = detail.unwrap_or(status).to_string();
-    let mut line = div().id("status").flex_1().min_w_0().truncate();
+/// The one message that matters now. All there is to tell shows on hover.
+fn footer_text(footer: &Footer) -> impl IntoElement {
+    let full = footer.hover();
+    let mut line = div()
+        .id("status")
+        .debug_selector(|| "footer-text".into())
+        .flex_1()
+        .min_w_0()
+        .truncate();
     if !full.is_empty() {
-        line = line.tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx));
+        line = line.tooltip(move |window, cx| hover_text(full.clone()).build(window, cx));
     }
-    line.child(short)
+    line.child(footer.text().to_string())
 }
 
-fn first_sentence(text: &str) -> &str {
-    match text.find(". ") {
-        Some(end) => &text[..=end],
-        None => text,
-    }
+/// A tooltip doesn't wrap a long text by itself: it would go on past the window's edge.
+fn hover_text(text: String) -> Tooltip {
+    let is_long = text
+        .lines()
+        .any(|line| line.chars().count() > HOVER_WRAPS_AT);
+    Tooltip::element(move |_, _| {
+        div()
+            .debug_selector(|| "footer-hover".into())
+            .when(is_long, |hover| hover.w(px(HOVER_WIDTH)))
+            .child(text.clone())
+    })
 }
 
 fn progress_text(walking: bool, done: usize, total: usize) -> String {
     if walking || total == 0 {
-        format!("indexing, looking for documents ({total} found)")
+        format!("Looking for documents ({total} found)")
     } else {
-        format!("indexing {done} of {total} files")
+        format!("Reading {done} of {total} files")
     }
 }
 
 fn classify_progress_text(waiting: bool, done: usize, total: usize) -> String {
     if waiting {
-        "Waiting for your OK in the chat panel".to_string()
+        "Waiting for your OK in the chat".to_string()
     } else if total == 0 {
-        "classifying, looking for new documents".to_string()
+        "Looking for new documents".to_string()
     } else {
-        format!("classifying {done} of {total} documents")
+        format!("Labelling {done} of {total}")
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_footer_keeps_the_first_sentence() {
-        let note = "Classified 51 of 241 new documents. 50 answered by a fallback.";
-        assert_eq!(first_sentence(note), "Classified 51 of 241 new documents.");
-        assert_eq!(first_sentence("No documents found"), "No documents found");
-    }
 
     #[test]
     fn grain_tiles_cover_the_window_with_no_gap() {
@@ -589,22 +607,19 @@ mod tests {
 
     #[test]
     fn progress_says_files_found_until_the_walk_ends() {
-        assert_eq!(
-            progress_text(true, 0, 7),
-            "indexing, looking for documents (7 found)"
-        );
+        assert_eq!(progress_text(true, 0, 7), "Looking for documents (7 found)");
         assert_eq!(
             progress_text(false, 0, 0),
-            "indexing, looking for documents (0 found)"
+            "Looking for documents (0 found)"
         );
-        assert_eq!(progress_text(false, 3, 7), "indexing 3 of 7 files");
+        assert_eq!(progress_text(false, 3, 7), "Reading 3 of 7 files");
     }
 
     #[test]
     fn classify_progress_asks_for_the_notice_while_it_waits() {
         assert_eq!(
             classify_progress_text(true, 0, 5),
-            "Waiting for your OK in the chat panel"
+            "Waiting for your OK in the chat"
         );
     }
 
@@ -612,11 +627,8 @@ mod tests {
     fn classify_progress_counts_documents_once_it_knows_how_many() {
         assert_eq!(
             classify_progress_text(false, 0, 0),
-            "classifying, looking for new documents"
+            "Looking for new documents"
         );
-        assert_eq!(
-            classify_progress_text(false, 2, 5),
-            "classifying 2 of 5 documents"
-        );
+        assert_eq!(classify_progress_text(false, 2, 5), "Labelling 2 of 5");
     }
 }

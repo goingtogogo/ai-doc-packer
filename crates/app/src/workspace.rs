@@ -11,9 +11,10 @@ use notify::RecommendedWatcher;
 use crate::agent_panel::{AgentPanel, PanelEvent};
 use crate::file_list::{FileList, FileListEvent};
 use crate::follow::Follower;
+use crate::footer::FooterMessage;
 use crate::indexer::FilesToLabel;
 use crate::keymap::{OpenInQuickLook, is_key_repeat};
-use crate::library::{Library, LibraryEvent, NotReady};
+use crate::library::{Library, LibraryEvent, NO_DATA_FOLDER, NotReady};
 use crate::pipeline::Message;
 use crate::preview::{Preview, PreviewEvent};
 use crate::settings_view::{SettingsEvent, SettingsView};
@@ -64,6 +65,28 @@ pub struct Workspace {
     _check: Task<()>,
     _window_settles: Task<()>,
     _subscriptions: Vec<Subscription>,
+}
+
+// Not problems: the user only has to wait, and the next message may replace them.
+fn files_busy() -> FooterMessage {
+    FooterMessage::done(
+        "Busy with your files; try again in a moment",
+        "The app is reading or labelling your files. Try again when it's done.",
+    )
+}
+
+fn action_busy() -> FooterMessage {
+    FooterMessage::done(
+        "Still moving or copying; try again soon",
+        "A move or copy is still running. Try again when it's done.",
+    )
+}
+
+fn chat_busy() -> FooterMessage {
+    FooterMessage::done(
+        "The chat is busy; try again when it's done",
+        "The chat is still working on your message, or on Apply or Undo. Try again when it's done.",
+    )
 }
 
 impl Workspace {
@@ -280,7 +303,7 @@ impl Workspace {
         };
         if matches!(action, FileAction::CopyDropped { .. }) {
             if !self.index_in_use(cx) {
-                self.set_status("", cx);
+                self.clear_footer(cx);
             }
             self.waiting_drops.add(action.clone());
             return self.run_next_drop(cx);
@@ -288,6 +311,7 @@ impl Workspace {
         if self.index_busy(cx) {
             return;
         }
+        self.clear_footer(cx);
         let action = action.clone();
         self.library
             .update(cx, |library, cx| library.run_file_action(action, cx));
@@ -460,7 +484,7 @@ impl Workspace {
     fn index_busy(&mut self, cx: &mut Context<Self>) -> bool {
         let library = self.library.read(cx);
         if library.is_indexing() {
-            self.set_status("Wait for indexing to finish.", cx);
+            self.show(files_busy(), cx);
             return true;
         }
         if library.is_acting() {
@@ -508,13 +532,14 @@ impl Workspace {
     /// index run and an apply both write the same database.
     fn request_file_op(&mut self, op: FileOp, cx: &mut Context<Self>) {
         let Some(db) = self.library.read(cx).db_path() else {
-            return self.set_status("The app data folder is not available.", cx);
+            let message = FooterMessage::problem(NO_DATA_FOLDER, NO_DATA_FOLDER);
+            return self.show(message, cx);
         };
         if self.library.read(cx).is_indexing() {
-            return self.set_status("Wait for indexing to finish.", cx);
+            return self.show(files_busy(), cx);
         }
         if self.library.read(cx).is_acting() {
-            return self.set_status("Wait for the move or copy to finish.", cx);
+            return self.show(action_busy(), cx);
         }
         self.panel.update(cx, |panel, cx| match op {
             FileOp::Apply => panel.apply(db, cx),
@@ -525,15 +550,20 @@ impl Workspace {
     /// True, with a status line saying why, while a chat message uses the index.
     fn panel_busy(&mut self, cx: &mut Context<Self>) -> bool {
         if self.panel.read(cx).is_busy() {
-            self.set_status("Wait for the agent run, Apply or Undo to finish.", cx);
+            self.show(chat_busy(), cx);
             return true;
         }
         false
     }
 
-    fn set_status(&mut self, text: &str, cx: &mut Context<Self>) {
+    fn show(&mut self, message: FooterMessage, cx: &mut Context<Self>) {
         self.library
-            .update(cx, |library, cx| library.set_status(text, cx));
+            .update(cx, |library, cx| library.show(message, cx));
+    }
+
+    fn clear_footer(&mut self, cx: &mut Context<Self>) {
+        self.library
+            .update(cx, |library, cx| library.clear_footer(cx));
     }
 
     fn toggle_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {

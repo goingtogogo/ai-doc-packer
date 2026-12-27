@@ -19,6 +19,7 @@ use crate::preview::OnScreen;
 use crate::preview::test_pdf::{A4, blank_pdf};
 use crate::settings::{Settings, db_path, settings_path};
 
+mod footer_tests;
 mod form_tests;
 mod print_tests;
 mod text;
@@ -279,10 +280,11 @@ impl TestWindow {
             .update(|_, cx| self.workspace.read(cx).library.read(cx).is_acting())
     }
 
+    /// All the footer has to tell, as on hover.
     fn status(&mut self) -> String {
         self.cx.update(|_, cx| {
             let library = self.workspace.read(cx).library.read(cx);
-            library.status().to_string()
+            library.footer().hover()
         })
     }
 

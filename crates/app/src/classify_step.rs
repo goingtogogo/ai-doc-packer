@@ -18,8 +18,10 @@ use doc_packer_core::pricing::Pricing;
 use doc_packer_core::provider::{Provider, ProviderConfig};
 use doc_packer_core::telemetry::{Step, TraceContext};
 
+use crate::footer::FooterMessage;
 use crate::meter::SessionMeter;
 use crate::pipeline::{Event, RunInput};
+use crate::user_actions::count_text;
 
 /// What classifying needs besides the provider: shared by a chat message and the run that
 /// follows adding a folder.
@@ -121,6 +123,18 @@ pub struct ClassifyReport {
 }
 
 impl ClassifyReport {
+    /// For the footer: `None` if every file got a label. The cost beside it has a dot when a
+    /// fallback answered.
+    pub fn problem(&self, total: usize) -> Option<FooterMessage> {
+        let count = self.failed.len() + self.images_skipped;
+        if count == 0 {
+            return None;
+        }
+        let short = format!("{} not labelled. Point here to see why.", count_text(count));
+        let full = self.summary(total)?;
+        Some(FooterMessage::problem(short, full.trim()))
+    }
+
     /// A note for the chat; `None` when nothing was new, so a question stays quiet.
     pub fn summary(&self, total: usize) -> Option<String> {
         if total == 0 {
@@ -286,5 +300,26 @@ mod tests {
             "Classified 3 of 5 new documents. 1 answered by a fallback (retry, second model \
              or keyword rules). Not read: 2 × the PDF could not be read.\n\n"
         );
+        let problem = report.problem(5).unwrap();
+        crate::footer::assert_short(&problem);
+        assert_eq!(
+            problem.short,
+            "2 files not labelled. Point here to see why."
+        );
+        assert!(problem.full.contains("2 × the PDF could not be read"));
+    }
+
+    #[test]
+    fn labels_that_worked_need_no_message_but_images_left_out_do() {
+        let mut report = ClassifyReport {
+            classified: 3,
+            fallback: 1,
+            ..ClassifyReport::default()
+        };
+        assert_eq!(report.problem(3), None);
+        report.images_skipped = 1;
+        let problem = report.problem(4).unwrap();
+        assert!(problem.short.starts_with("1 file not labelled"));
+        assert!(problem.full.contains("1 images not sent"));
     }
 }
