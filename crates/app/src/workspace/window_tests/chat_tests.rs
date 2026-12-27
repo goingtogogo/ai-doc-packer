@@ -32,9 +32,13 @@ impl TestWindow {
     }
 
     fn search(&mut self, text: &str) {
+        self.cx.update(|window, cx| {
+            let list = self.workspace.read(cx).file_list.clone();
+            list.update(cx, |list, cx| list.focus(window, cx));
+        });
         self.press("/");
         self.paste(text);
-        self.press("enter");
+        assert_eq!(self.search_text(), text);
     }
 }
 
@@ -112,9 +116,7 @@ fn open_in_the_chat_asks_again_when_the_search_hides_the_form(cx: &mut TestAppCo
     let mut window = TestWindow::with_form(cx, WIDE);
     window.click_middle(NAME);
     window.type_text("Jordan");
-    window.press("escape");
-    window.press("/");
-    window.paste("c.pdf");
+    window.search("c.pdf");
     window.answer_cites("visa/c.pdf");
     for answer in ["Cancel", "Discard"] {
         window.click_open();
