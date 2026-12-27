@@ -19,6 +19,7 @@ use crate::preview::OnScreen;
 use crate::preview::test_pdf::{A4, blank_pdf};
 use crate::settings::{Settings, db_path, settings_path};
 
+mod chat_tests;
 mod form_tests;
 mod print_tests;
 mod text;
