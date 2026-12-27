@@ -64,20 +64,27 @@ Then update the model, the date and the cassette counts in the first paragraph u
 
 ## any-file (not recorded yet)
 
-One agent run on `fixtures/any-file`: "a pack that includes my filled form and right to rent"
-(#167). The labels come from a mock script, so only the agent's few turns are live. From the
-repo root (owner only, live; it reads the key from Keychain):
+Two agent runs on `fixtures/any-file` for #167: the owner's request, and one that fits two
+files, so the chat must ask. The labels come from a mock script, so only the agent's turns
+are live. From the repo root (owner only, live; each run reads the key from Keychain):
 
 ```sh
 cargo build -p doc-packer-cli
 DOCPACK="${CARGO_TARGET_DIR:-target}/debug/docpack"
-rm -f /tmp/any-file.sqlite
+# Recording never replaces a cassette, so an earlier try must go first.
+rm -rf /tmp/any-file.sqlite evals/cassettes/any-file
 "$DOCPACK" index fixtures/any-file --db /tmp/any-file.sqlite
 # The config file does not exist on purpose, so your own provider.toml is not used.
 "$DOCPACK" classify --db /tmp/any-file.sqlite --config /tmp/no-such-provider.toml \
   --provider mock --mock-script fixtures/any-file/classify-mock.json
-"$DOCPACK" ask "a pack that includes my filled form and right to rent" \
-  --owner "Jordan Fixture" --as-of 2026-12-10 --packs-dir packs \
-  --db /tmp/any-file.sqlite --config /tmp/no-such-provider.toml --json \
-  --provider live --record evals/cassettes/any-file
+for QUESTION in "a pack that includes my filled form and right to rent" \
+  "a pack with my tenancy application form and right to rent"; do
+  "$DOCPACK" ask "$QUESTION" --owner "Jordan Fixture" --as-of 2026-12-10 --packs-dir packs \
+    --db /tmp/any-file.sqlite --config /tmp/no-such-provider.toml --json \
+    --provider live --record evals/cassettes/any-file
+done
+# Checks the recording, with no live call.
+cargo test -p doc-packer-cli --test replay_any_file -- --ignored
 ```
+
+Once it passes, remove the two `#[ignore]` lines in `crates/cli/tests/replay_any_file.rs`.
