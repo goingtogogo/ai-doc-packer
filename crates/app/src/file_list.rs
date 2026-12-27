@@ -336,6 +336,26 @@ impl FileList {
         }
     }
 
+    /// Selects this file wherever it is: opens its folder and clears a search that hides it.
+    /// False if the list does not have it.
+    pub fn show_file(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(row) = self.rows.iter().position(|row| row.path == path) else {
+            return false;
+        };
+        if self.matches.as_ref().is_some_and(|matches| !matches[row]) {
+            // This sends no `Change`, so `apply_filter` does not run.
+            self.filter
+                .update(cx, |input, cx| input.set_value("", window, cx));
+            self.matches = None;
+        }
+        let library = self.library.read(cx);
+        self.open.open_to(path, &library.settings().folders);
+        self.refresh_lines();
+        self.search_typed = false;
+        self.select_path(path, cx);
+        true
+    }
+
     pub fn row(&self, path: &Path) -> Option<&Row> {
         self.rows.iter().find(|row| row.path == path)
     }

@@ -117,6 +117,12 @@ impl Workspace {
         }
     }
 
+    /// The user asked for a file themselves, so they are asked again even if they chose to stay
+    /// before.
+    pub(super) fn ask_again(&mut self) {
+        self.unsaved.stayed_from = None;
+    }
+
     /// The form was deleted or renamed on disk, so the list has another file selected. The user
     /// did nothing, so there is no question.
     pub(super) fn stay_if_only_the_disk_changed(&mut self, cx: &App) {
