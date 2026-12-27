@@ -139,7 +139,7 @@ fn month(word: &str) -> Option<u32> {
         "december",
     ];
     let is_it = |month: &&str| word.len() >= 3 && month.starts_with(word);
-    Some(months.iter().position(|month| is_it(&month))? as u32 + 1)
+    Some(months.iter().position(is_it)? as u32 + 1)
 }
 
 /// "Saturday, 26th of December"

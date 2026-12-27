@@ -204,6 +204,7 @@ impl AgentPanel {
                 if !reply.links.is_empty() {
                     column = column.child(FileLinks {
                         links: reply.links.clone(),
+                        panel: cx.entity(),
                     });
                 }
                 if let Some(undo) = reply.undo {
