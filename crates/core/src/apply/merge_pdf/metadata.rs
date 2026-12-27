@@ -24,6 +24,14 @@ fn clean_picture(stream: &Stream) -> Option<Vec<u8>> {
     let clean = match stream.filters().ok()?[..] {
         [b"DCTDecode"] => clean_jpeg(&stream.content),
         [b"JPXDecode"] => clean_jpeg_2000(&stream.content),
+        // Packed once more. CoreGraphics doesn't write that, and it could not be cleaned.
+        ref filters
+            if filters
+                .iter()
+                .any(|name| [&b"DCTDecode"[..], b"JPXDecode"].contains(name)) =>
+        {
+            None
+        }
         _ => return None,
     };
     Some(clean.unwrap_or_default())

@@ -21,6 +21,7 @@ struct Amount {
     /// The number, and how many digits it has after the point. "1,234" is 1234 in some countries
     /// and 1.234 in others, so both are kept.
     readings: Vec<(f64, usize)>,
+    may_be_thousands: bool,
     words: String,
     is_percent: bool,
 }
@@ -37,9 +38,15 @@ fn is_same_number(value: &str, look: &str) -> bool {
     } else {
         1.0
     };
+    let value_may_be_thousands = value.may_be_thousands;
     let is_near = |value: f64, (look, decimals): (f64, usize)| {
-        // The look may be rounded.
-        let rounding = 0.5 * 0.1_f64.powi(decimals as i32) + 1e-9;
+        // The look may be rounded. But "1,500" is not "2".
+        let is_exact = value_may_be_thousands && decimals == 0;
+        let rounding = if is_exact {
+            0.0
+        } else {
+            0.5 * 0.1_f64.powi(decimals as i32)
+        } + 1e-9;
         (value - look).abs() <= rounding || (value * factor - look).abs() <= rounding
     };
     let mut readings = value.readings.iter();
@@ -72,13 +79,17 @@ fn amount(text: &str) -> Option<Amount> {
     if !is_repeated {
         readings.push((format!("0{with_point}").parse().ok()?, after.len()));
     }
-    let may_be_thousands = after.len() == 3 && !has_other_mark;
+    let may_be_thousands = after.len() == 3
+        && !has_other_mark
+        && (1..=3).contains(&before.len())
+        && !before.starts_with('0');
     if is_repeated || may_be_thousands {
         readings.push((whole(&kept).parse().ok()?, 0));
     }
     let words = [&text[..number.start()], &text[number.end()..]].concat();
     Some(Amount {
         readings,
+        may_be_thousands,
         words: letters_and_digits(&words),
         is_percent: words.contains('%'),
     })
@@ -108,6 +119,13 @@ fn date_parts(text: &str) -> Option<Vec<u32>> {
     let mut parts = Vec::new();
     for part in PARTS.find_iter(text) {
         let part = part.as_str().to_lowercase();
+        // 20261226
+        if part.len() == 8 && part.bytes().all(|byte| byte.is_ascii_digit()) {
+            for place in [2..4, 4..6, 6..8] {
+                parts.push(part[place].parse().ok()?);
+            }
+            continue;
+        }
         if let Ok(number) = part.parse::<u32>() {
             parts.push(if part.len() == 4 {
                 number % 100
@@ -176,12 +194,18 @@ mod tests {
             ("1.234", "1,234"),
             ("1234.567", "1,234.57"),
             ("1234.5", "1,235"),
+            ("1234.567", "1,235"),
+            ("1.234", "1.23"),
+            ("0.125", "0.13"),
+            ("1,500", "1500.00"),
             ("-1234.5", "(1,234.50)"),
             (".5", "0.50"),
             ("100", "100.00"),
             ("0.2", "20%"),
             ("20", "20 %"),
             ("2026-12-26", "26/12/2026"),
+            ("20261226", "26/12/2026"),
+            ("20261226", "26 December 2026"),
             ("2026-12-26", "12/26/26"),
             ("2026-12-26", "26 Dec 2026"),
             ("2026-12-26", "Saturday, 26th of December 2026"),
@@ -202,6 +226,9 @@ mod tests {
         for (value, look) in [
             ("100", "900"),
             ("100", "Look says 900"),
+            ("1,500", "2"),
+            ("1,234", "1"),
+            ("20261226", "27/12/2026"),
             ("1234.5", "1,234.60"),
             ("1234.5", "12,345.00"),
             ("100 GBP", "100 USD"),

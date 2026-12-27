@@ -428,3 +428,12 @@ fn a_document_that_would_look_different_is_left_out_and_the_others_stay() {
     assert_eq!(merged.skipped, [(1, ExportSkip::LooksDifferent)]);
     assert_eq!(merged.pages, 4);
 }
+
+#[test]
+fn a_pdf_that_is_cut_short_is_left_out() {
+    let pdf = save(&mut build_pdf(&[Some("words"); 6]));
+    for length in [pdf.len() * 3 / 10, pdf.len() * 6 / 10, pdf.len() * 95 / 100] {
+        let merged = merge(vec![(FileKind::Pdf, pdf[..length].to_vec())]).unwrap();
+        assert_eq!(merged.skipped, [(0, ExportSkip::Unreadable)], "{length}");
+    }
+}

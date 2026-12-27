@@ -151,23 +151,58 @@ fn nothing_but_the_picture_of_a_photo_gets_into_the_pdf() {
 #[test]
 fn the_picture_and_its_colours_stay_byte_for_byte() {
     let jpeg = corpus("passport-photo.jpg");
-    let profile = [b"ICC_PROFILE\0\x01\x01", &[7; 200][..]].concat();
-    let with_profile = with_parts(&jpeg, &[(0xE2, &profile), (0xFE, b"comment")]);
+    let place = |part: &[u8]| jpeg.windows(part.len()).position(|bytes| bytes == part);
+    // The profile's first number is its length.
+    let profile = place(b"ICC_PROFILE\0").unwrap() + 14;
+    let length = u32::from_be_bytes(*jpeg[profile..].first_chunk().unwrap());
+    let profile = &jpeg[profile..profile + length as usize];
     // From the first table to the end.
-    let tables = jpeg
-        .windows(2)
-        .position(|pair| pair == [0xFF, 0xDB])
-        .unwrap();
-    for file in [jpeg.clone(), with_profile] {
-        let has_profile = holds(&file, &profile);
-        let photo = merge_one(FileKind::Jpeg, file);
-        // And from a PDF that holds it, such as a scan.
-        let scan = merge_one(FileKind::Pdf, photo.clone());
-        for pdf in [&photo, &scan] {
-            assert!(holds(pdf, &jpeg[tables..]));
-            // macOS may move the profile into the PDF itself.
-            assert!(!has_profile || !holds(pdf, b"comment"));
+    let picture = &jpeg[place(&[0xFF, 0xDB]).unwrap()..];
+
+    let photo = merge_one(FileKind::Jpeg, with_parts(&jpeg, &[(0xFE, b"Secret")]));
+    // And from a PDF that holds it, such as a scan.
+    let scan = merge_one(FileKind::Pdf, photo.clone());
+    for pdf in [&photo, &scan] {
+        assert!(holds(pdf, picture) && holds(pdf, profile) && !holds(pdf, b"Secret"));
+    }
+}
+
+/// Some PDFs pack a photo once more. The details must not hide in there.
+#[test]
+fn a_photo_packed_twice_in_a_pdf_comes_out_without_its_details() {
+    let jpeg = jpeg_of(400, 300, |x, y| [(x / 2) as u8, (y / 2) as u8, 90]);
+    let jpeg = with_parts(&jpeg, &[(0xFE, b"SecretComment")]);
+    let hex: String = jpeg.iter().map(|byte| format!("{byte:02x}")).collect();
+    let mut zipped = Stream::new(Dictionary::new(), jpeg);
+    zipped.compress().unwrap();
+    for (packing, bytes) in [
+        ("ASCIIHexDecode", format!("{hex}>").into_bytes()),
+        ("FlateDecode", zipped.content),
+    ] {
+        let pdf = pdf_with_photo(bytes, "DCTDecode", 400, 300);
+        let mut doc = Document::load_mem(&pdf).unwrap();
+        let is_image = |stream: &&mut Stream| stream.dict.has(b"Width");
+        let streams = doc.objects.values_mut();
+        let mut streams = streams.filter_map(|object| object.as_stream_mut().ok());
+        let filters = [packing, "DCTDecode"].map(Object::from).to_vec();
+        let image = streams.find(is_image).unwrap();
+        image.dict.set("Filter", filters);
+
+        let merged = merge_one(FileKind::Pdf, save(&mut doc));
+
+        // Not packed twice any more, so the search sees everything.
+        let merged = Document::load_mem(&merged).unwrap();
+        let mut photos = 0;
+        for object in merged.objects.values() {
+            if let Object::Stream(stream) = object
+                && stream.dict.has(b"Width")
+            {
+                assert_eq!(stream.filters().unwrap(), [b"DCTDecode"]);
+                assert!(!holds(&stream.content, b"Secret"));
+                photos += 1;
+            }
         }
+        assert_eq!(photos, 1);
     }
 }
 
