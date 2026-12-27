@@ -64,6 +64,11 @@ impl TestWindow {
     fn let_go(&mut self, position: Point<Pixels>) {
         self.cx.simulate_event(FileDropEvent::Submit { position });
         self.wait_for("the copy", |window| !window.is_acting());
+        self.index_now();
+    }
+
+    /// What the folder watcher starts a moment after a change.
+    fn index_now(&mut self) {
         self.cx.update(|_, cx| {
             let library = self.workspace.read(cx).library.clone();
             library.update(cx, |library, cx| {
@@ -88,11 +93,8 @@ impl TestWindow {
     /// The middle of this file's or folder's line.
     fn line(&mut self, name: &str) -> Point<Pixels> {
         let path = self.path_of(name);
-        let ix = self.cx.update(|window, cx| {
-            window.render_frame(cx);
-            let list = self.workspace.read(cx).file_list.read(cx);
-            list.shown_paths().iter().position(|shown| *shown == path)
-        });
+        self.cx.update(|window, cx| window.render_frame(cx));
+        let ix = self.shown().iter().position(|shown| *shown == path);
         let ix = ix.unwrap_or_else(|| panic!("{name} is not shown"));
         self.cx
             .update(|window, _| window.find(ix).bounds().center())
@@ -101,6 +103,13 @@ impl TestWindow {
     /// Far below the last line, but still in the list.
     fn empty_space(&self) -> Point<Pixels> {
         point(px(200.0), px(650.0))
+    }
+
+    fn shown(&mut self) -> Vec<PathBuf> {
+        self.cx.update(|_, cx| {
+            let list = self.workspace.read(cx).file_list.read(cx);
+            list.shown_paths()
+        })
     }
 
     fn selected(&mut self) -> Vec<PathBuf> {
@@ -235,6 +244,19 @@ fn with_no_folder_the_footer_says_to_add_one(cx: &mut TestAppContext) {
     window.drop_at(&Finder::with(&["new.pdf"]), empty);
     assert_eq!(window.status(), "Add a folder first (⌘O)");
     assert_eq!(window.files_in_folder(), before);
+}
+
+#[gpui_kit::test]
+fn a_drop_on_a_list_without_documents_goes_into_its_folder(cx: &mut TestAppContext) {
+    let mut window = TestWindow::nothing_selected(cx);
+    for name in ["a.pdf", "b.pdf", "visa/c.pdf"] {
+        fs::remove_file(window.path_of(name)).unwrap();
+    }
+    window.index_now();
+    assert!(!window.shown().contains(&window.path_of("a.pdf")));
+    let empty = window.empty_space();
+    window.drop_at(&Finder::with(&["new.pdf"]), empty);
+    assert_eq!(window.selected(), window.paths(&["new.pdf"]));
 }
 
 #[gpui_kit::test]

@@ -45,7 +45,8 @@ file tree (Zed's project panel): drag a file to a folder, copy or cut and paste 
 
 ## Later: files dropped from Finder (#136)
 PDFs and photos can be dragged from Finder onto a folder in the list, or onto a file for its
-folder. They are copied, never moved, by the same rules, and ⌘Z removes the copy. This is the
+folder. Anywhere else on the list they go into the selected line's folder, or the first one
+(#166). They are copied, never moved, by the same rules, and ⌘Z removes the copy. This is the
 one case where a source may be outside the added folders: the user picked it by hand. The
 target must still be inside one. The copy is then found and labelled like any new file.
 
