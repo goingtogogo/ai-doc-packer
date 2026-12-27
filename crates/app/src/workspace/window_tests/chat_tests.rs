@@ -135,4 +135,99 @@ fn open_in_the_chat_says_when_the_file_is_gone(cx: &mut TestAppContext) {
     window.click_open();
     window.check_file("a.pdf");
     assert_eq!(window.status(), FILE_GONE);
+
+    // The message goes once an Open works.
+    window.answer_cites("visa/c.pdf");
+    window.click_open();
+    window.check_file("visa/c.pdf");
+    assert_eq!(window.status(), "");
+}
+
+/// Nothing opens, so nothing the user filled in is at risk.
+#[gpui_kit::test]
+fn open_for_a_deleted_form_does_not_ask(cx: &mut TestAppContext) {
+    let mut window = TestWindow::with_form(cx, WIDE);
+    window.click_middle(NAME);
+    window.type_text("Jordan");
+    window.answer_cites("a.pdf");
+    fs::remove_file(window.path_of("a.pdf")).unwrap();
+    window.index_again();
+    assert!(!window.cx.has_pending_prompt());
+
+    window.click_open();
+    assert_eq!(window.status(), FILE_GONE);
+    assert!(!window.cx.has_pending_prompt());
+    assert!(window.is_unsaved());
+    assert_eq!(window.preview_file().as_deref(), Some("a.pdf"));
+}
+
+#[gpui_kit::test]
+fn open_for_the_form_already_shown_does_not_ask(cx: &mut TestAppContext) {
+    let mut window = TestWindow::with_form(cx, WIDE);
+    window.click_middle(NAME);
+    window.type_text("Jordan");
+    window.answer_cites("a.pdf");
+    window.click_open();
+    assert!(!window.cx.has_pending_prompt());
+    assert!(window.is_unsaved());
+    window.check_file("a.pdf");
+}
+
+/// The form was found with the search, and its folder is shut.
+#[gpui_kit::test]
+fn after_cancel_the_list_is_back_on_the_form(cx: &mut TestAppContext) {
+    let mut window = TestWindow::with_form(cx, WIDE);
+    window.act(FileAction::Move {
+        files: vec![window.path_of("a.pdf")],
+        target: window.path_of("visa"),
+    });
+    window.check_file("visa/a.pdf");
+    // To the folder's line, then shut it.
+    window.press("left");
+    window.press("left");
+    window.search("a.pdf");
+    window.press("enter");
+    window.go_to("a.pdf", "down");
+    window.wait_for("the boxes", |window| window.boxes().len() == 6);
+    window.click_middle(NAME);
+    window.type_text("Jordan");
+
+    window.answer_cites("b.pdf");
+    window.click_open();
+    assert_eq!(window.search_text(), "");
+    window.cx.simulate_prompt_answer("Cancel");
+    window.cx.run_until_parked();
+    window.check_file("visa/a.pdf");
+    assert!(window.is_unsaved());
+}
+
+/// Labelling is a job like the index run here, and Apply keeps the panel busy like the undo.
+#[gpui_kit::test]
+fn open_works_while_the_app_is_busy(cx: &mut TestAppContext) {
+    let mut window = TestWindow::open(cx, WIDE);
+    for (name, undo) in [("visa/c.pdf", false), ("b.pdf", true)] {
+        window.answer_cites(name);
+        window.cx.update(|window_, cx| {
+            window.workspace.update(cx, |workspace, cx| {
+                if undo {
+                    let db = workspace.library.read(cx).db_path().unwrap();
+                    // No such apply, so it changes nothing.
+                    workspace
+                        .panel
+                        .update(cx, |panel, cx| panel.undo(db, Some(999), cx));
+                } else {
+                    workspace
+                        .library
+                        .update(cx, |library, cx| library.start_sync(cx));
+                }
+                assert!(workspace.index_in_use(cx));
+            });
+            window_.click(("open-file", 0_usize), cx);
+            let workspace = window.workspace.clone();
+            let busy = workspace.update(cx, |workspace, cx| workspace.index_in_use(cx));
+            assert!(busy, "it had ended already");
+        });
+        window.cx.run_until_parked();
+        window.check_file(name);
+    }
 }
