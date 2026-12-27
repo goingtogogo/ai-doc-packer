@@ -635,6 +635,13 @@ impl Library {
         );
     }
 
+    /// The chat's "Open" worked.
+    pub fn file_opened(&mut self, cx: &mut Context<Self>) {
+        if self.footer.forget(Kind::NotOpened) {
+            cx.notify();
+        }
+    }
+
     /// The app is free again, so "try again in a moment" is over.
     pub fn end_wait(&mut self, cx: &mut Context<Self>) {
         if self.footer.forget(Kind::Wait) {

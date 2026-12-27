@@ -32,6 +32,9 @@ use columns::{Columns, Mode};
 use unsaved_form::{Leave, Unsaved};
 use window_size::Widened;
 
+/// The user moved, renamed or deleted it after the answer.
+const FILE_GONE: &str = "This file was moved, renamed or deleted; ask again in the chat";
+
 /// Which of the Plan card's file actions was asked for.
 enum FileOp {
     Apply,
@@ -210,6 +213,7 @@ impl Workspace {
             PanelEvent::UndoRequested(operation) => {
                 self.request_file_op(FileOp::Undo(*operation), cx)
             }
+            PanelEvent::OpenFile(path) => self.open_from_chat(path, window, cx),
         }
     }
 
@@ -374,6 +378,22 @@ impl Workspace {
         });
         self.fit_window_to_preview(cx);
         cx.notify();
+    }
+
+    /// "Open" in the chat does what a double-click in the list does.
+    fn open_from_chat(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let shown = self
+            .file_list
+            .update(cx, |list, cx| list.show_file(path, window, cx));
+        if !shown {
+            let message = FooterMessage::new(Kind::NotOpened, FILE_GONE, FILE_GONE);
+            return self.show(message, cx);
+        }
+        self.ask_again();
+        self.library
+            .update(cx, |library, cx| library.file_opened(cx));
+        self.file_list.update(cx, |list, cx| list.focus(window, cx));
+        self.open_preview(window, cx);
     }
 
     /// ⤢: the document fills the window, or goes back to its column.

@@ -17,6 +17,8 @@ pub enum Kind {
     NotLabelled,
     /// Over once the settings are saved.
     SettingsNotSaved,
+    /// The chat's "Open" found no file. Over once it opens one.
+    NotOpened,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

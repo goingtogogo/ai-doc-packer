@@ -8,21 +8,23 @@ use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, h_flex, v_flex,
 };
 use gpui_kit::{
-    App, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce,
+    App, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce,
     StatefulInteractiveElement as _, Styled as _, Window, div,
 };
 
+use crate::agent_panel::{AgentPanel, PanelEvent};
 use crate::file_kind::FileKind;
 use crate::pipeline::FileLink;
 use crate::plan_card::PlanCard;
 use crate::theme::{color, tokens};
 use crate::ui::{ClickHandler, hint, notice_box, wrapping_line};
 
-/// The files an answer cites, each a small white card (like the file list's) to open or
-/// show in Finder.
+/// The files an answer cites, each a small white card (like the file list's) to open in the
+/// preview or show in Finder.
 #[derive(IntoElement)]
 pub struct FileLinks {
     pub links: Vec<FileLink>,
+    pub panel: Entity<AgentPanel>,
 }
 
 impl RenderOnce for FileLinks {
@@ -30,6 +32,7 @@ impl RenderOnce for FileLinks {
         let theme = cx.theme();
         let mut column = v_flex().gap_1p5();
         for (ix, link) in self.links.into_iter().enumerate() {
+            let panel = self.panel.clone();
             let open = link.path.clone();
             let icon = FileKind::of(&link.path).icon();
             let reveal = link.path;
@@ -63,7 +66,10 @@ impl RenderOnce for FileLinks {
                             .ghost()
                             .small()
                             .label("Open")
-                            .on_click(move |_, _, cx| cx.open_with_system(&open)),
+                            .on_click(move |_, _, cx| {
+                                panel
+                                    .update(cx, |_, cx| cx.emit(PanelEvent::OpenFile(open.clone())))
+                            }),
                     )
                     .child(
                         Button::new(("reveal-file", ix))
