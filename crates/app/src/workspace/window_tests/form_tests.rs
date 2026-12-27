@@ -16,7 +16,7 @@ const SHORT: &str = "box-0-3";
 const LONG: &str = "box-0-4";
 const ANSWER: &str = "box-0-5";
 
-const QUESTION: &str = "Save a copy of this form?";
+pub(super) const QUESTION: &str = "Save a copy of this form?";
 
 impl TestWindow {
     /// `a.pdf` is a form, and its boxes are known.
@@ -26,7 +26,7 @@ impl TestWindow {
         window
     }
 
-    fn boxes(&mut self) -> Vec<String> {
+    pub(super) fn boxes(&mut self) -> Vec<String> {
         self.boxes_on(0)
     }
 
@@ -35,7 +35,7 @@ impl TestWindow {
             .update(|_, cx| self.workspace.read(cx).preview.read(cx).boxes_on(page))
     }
 
-    fn is_unsaved(&mut self) -> bool {
+    pub(super) fn is_unsaved(&mut self) -> bool {
         self.cx
             .update(|_, cx| self.workspace.read(cx).has_unsaved_form(cx))
     }
@@ -103,7 +103,7 @@ impl TestWindow {
     }
 
     /// An index run, and the list with what it found.
-    fn index_again(&mut self) {
+    pub(super) fn index_again(&mut self) {
         let app_dir = self._dirs[1].path().to_path_buf();
         let folders = vec![self._dirs[0].path().canonicalize().unwrap()];
         run_index(&db_path(&app_dir), &folders, &IndexJob::default(), None).unwrap();

@@ -312,6 +312,8 @@ impl Library {
             return;
         };
         let operation_id = step.operation_id;
+        // Another file with this name must not be taken for the copy later.
+        self.dropped.retain(|file| !step.paths.contains(file));
         self.acting = true;
         let db = paths.db.clone();
         let roots = self.settings.folders.clone();

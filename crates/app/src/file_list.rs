@@ -192,6 +192,20 @@ impl FileList {
         for file in files {
             self.open.open_to(file, &library.settings().folders);
         }
+        self.clear_search_hiding(files, window, cx);
+        self.refresh_lines();
+        self.selection = reselect(&self.tree, &self.rows, &self.lines, None, files);
+        self.search_typed = false;
+        self.show_head(cx);
+    }
+
+    /// Clears the search if it hides one of these files. The caller refreshes the lines.
+    fn clear_search_hiding(
+        &mut self,
+        files: &[PathBuf],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let hides_one = self.matches.as_ref().is_some_and(|matches| {
             let mut rows = self.rows.iter().zip(matches);
             rows.any(|(row, shown)| !shown && files.contains(&row.path))
@@ -202,10 +216,6 @@ impl FileList {
                 .update(cx, |input, cx| input.set_value("", window, cx));
             self.matches = None;
         }
-        self.refresh_lines();
-        self.selection = reselect(&self.tree, &self.rows, &self.lines, None, files);
-        self.search_typed = false;
-        self.show_head(cx);
     }
 
     fn path_of(&self, ix: usize) -> Option<PathBuf> {
@@ -362,12 +372,30 @@ impl FileList {
         }
     }
 
-    /// Selects this file, if the list shows it.
+    /// Selects this file and opens its folder, unless a search hides it or it is gone.
     pub fn select_path(&mut self, path: &Path, cx: &mut Context<Self>) {
+        if self.row(path).is_none() {
+            return;
+        }
+        let library = self.library.read(cx);
+        self.open.open_to(path, &library.settings().folders);
+        self.refresh_lines();
         let line = (0..self.lines.len()).find(|ix| self.path_of(*ix).as_deref() == Some(path));
         if line.is_some() {
             self.select(line, cx);
         }
+    }
+
+    /// Selects this file wherever it is: opens its folder and clears a search that hides it.
+    /// False if the list does not have it.
+    pub fn show_file(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.row(path).is_none() {
+            return false;
+        }
+        self.clear_search_hiding(&[path.to_path_buf()], window, cx);
+        self.search_typed = false;
+        self.select_path(path, cx);
+        true
     }
 
     pub fn row(&self, path: &Path) -> Option<&Row> {

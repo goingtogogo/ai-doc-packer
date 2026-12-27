@@ -52,6 +52,8 @@ pub enum PanelEvent {
     /// The user typed their name in the chat's prompt: the root saves it. The waiting
     /// message follows as `RunRequested`.
     OwnerNamed(String),
+    /// "Open" next to a file in an answer: show it in the preview column.
+    OpenFile(PathBuf),
 }
 
 /// What the root hands over to start a run.
@@ -206,6 +208,23 @@ impl AgentPanel {
     #[cfg(test)]
     pub fn consent(&self) -> &Consent {
         &self.consent
+    }
+
+    /// An answer that cites these files.
+    #[cfg(test)]
+    pub fn answer_with_files(&mut self, files: &[PathBuf], cx: &mut Context<Self>) {
+        let links = files.iter().map(|path| crate::pipeline::FileLink {
+            id: String::new(),
+            name: doc_packer_core::index::file_name(path),
+            path: path.clone(),
+        });
+        self.ending = Some(Ending::Replied(Reply {
+            text: String::new(),
+            card: None,
+            links: links.collect(),
+            undo: None,
+        }));
+        cx.notify();
     }
 
     /// A model call waits for the user's answer to the first-run notice.

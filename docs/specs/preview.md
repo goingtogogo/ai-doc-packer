@@ -243,6 +243,7 @@ Turned pages and form values count as a new version in the cache, so an old pict
 |---|---|
 | `Space` | Opens or closes the column |
 | Double-click a file | Opens the column on that file |
+| Open next to a file in the chat | The same, and the list selects the file |
 | `↑` / `↓` | Previous or next file, also when the preview has focus or is expanded |
 | `Page Up` / `Page Down`, `Home` / `End` | Scroll the preview |
 | `⌘+` (also `⌘=`), `⌘−`, `⌘0` | Zoom in, out, reset |

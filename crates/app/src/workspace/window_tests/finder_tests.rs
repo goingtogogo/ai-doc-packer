@@ -24,14 +24,18 @@ impl Finder {
 }
 
 impl TestWindow {
-    /// No line is selected and the preview is shut.
     fn nothing_selected(cx: &mut TestAppContext) -> TestWindow {
         let mut window = TestWindow::open(cx, WIDE);
-        window.press("space");
-        window.type_search("a");
-        window.type_search("");
-        assert_eq!(window.selected(), Vec::<PathBuf>::new());
+        window.select_nothing();
         window
+    }
+
+    /// No line is selected and the preview is shut.
+    fn select_nothing(&mut self) {
+        self.press("space");
+        self.type_search("a");
+        self.type_search("");
+        assert_eq!(self.selected(), Vec::<PathBuf>::new());
     }
 
     /// What the user types in the search box.
@@ -90,12 +94,16 @@ impl TestWindow {
         self.let_go(position);
     }
 
-    /// The middle of this file's or folder's line.
-    fn line(&mut self, name: &str) -> Point<Pixels> {
+    fn line_ix(&mut self, name: &str) -> usize {
         let path = self.path_of(name);
         self.cx.update(|window, cx| window.render_frame(cx));
         let ix = self.shown().iter().position(|shown| *shown == path);
-        let ix = ix.unwrap_or_else(|| panic!("{name} is not shown"));
+        ix.unwrap_or_else(|| panic!("{name} is not shown"))
+    }
+
+    /// The middle of this file's or folder's line.
+    fn line(&mut self, name: &str) -> Point<Pixels> {
+        let ix = self.line_ix(name);
         self.cx
             .update(|window, _| window.find(ix).bounds().center())
     }
@@ -222,6 +230,60 @@ fn a_drop_leaves_a_form_with_unsaved_values_open(cx: &mut TestAppContext) {
     assert!(!window.cx.has_pending_prompt());
     assert_eq!(window.selected(), window.paths(&["new.pdf"]));
     assert_eq!(window.preview_file().as_deref(), Some("a.pdf"));
+
+    // The user wants to see it: now it asks.
+    let ix = window.line_ix("new.pdf");
+    window.cx.update(|window, cx| window.double_click(ix, cx));
+    window.cx.run_until_parked();
+    assert!(window.cx.has_pending_prompt());
+    window.cx.simulate_prompt_answer("Discard");
+    window.cx.run_until_parked();
+    window.check_file("new.pdf");
+}
+
+/// The folder added first is last by name.
+#[gpui_kit::test]
+fn with_two_folders_and_nothing_selected_the_first_added_one_gets_the_files(
+    cx: &mut TestAppContext,
+) {
+    let second = tempfile::Builder::new().prefix(".a").tempdir().unwrap();
+    let second_path = second.path().canonicalize().unwrap();
+    fs::write(second_path.join("s.pdf"), blank_pdf(1, A4)).unwrap();
+    let folders = [second_path.clone()];
+    let mut window = TestWindow::with_more_folders(cx, WIDE, A4, blank_pdf(1, A4), &folders);
+    window.select_nothing();
+    assert!(window.shown().contains(&second_path.join("s.pdf")));
+
+    let empty = window.empty_space();
+    let finder = Finder::with(&["new.pdf"]);
+    window.drag_in(&finder, empty);
+    let marked = window.marked();
+    assert!(marked.contains(&window.path_of("a.pdf")));
+    assert!(!marked.contains(&second_path));
+    window.let_go(empty);
+    assert!(window.path_of("new.pdf").exists());
+    assert!(!second_path.join("new.pdf").exists());
+}
+
+#[gpui_kit::test]
+fn a_drop_undone_at_once_is_forgotten(cx: &mut TestAppContext) {
+    let mut window = TestWindow::open(cx, WIDE);
+    let b = window.line("b.pdf");
+    let finder = Finder::with(&["new.pdf"]);
+    window.drag_in(&finder, b);
+    window
+        .cx
+        .simulate_event(FileDropEvent::Submit { position: b });
+    window.wait_for("the copy", |window| !window.is_acting());
+    window.press("cmd-z");
+    window.wait_for("the undo", |window| !window.is_acting());
+    assert!(!window.path_of("new.pdf").exists());
+
+    // Another file with that name, not dropped here.
+    fs::write(window.path_of("new.pdf"), blank_pdf(1, A4)).unwrap();
+    window.index_now();
+    assert!(window.shown().contains(&window.path_of("new.pdf")));
+    assert_eq!(window.selected(), window.paths(&["a.pdf"]));
 }
 
 #[gpui_kit::test]
