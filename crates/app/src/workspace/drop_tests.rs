@@ -148,4 +148,19 @@ fn where_the_last_copy_is_stays_in_the_footer_through_the_first_runs(cx: &mut Te
             assert!(full.contains(hidden.to_str().unwrap()), "{full}");
         });
     });
+
+    // The user's next action takes the line, but the way to the file stays on hover.
+    let list = workspace.read_with(cx, |workspace, _| workspace.file_list.clone());
+    let rename = FileAction::Rename {
+        file: setup.docs.join("new.pdf"),
+        new_name: "newer.pdf".into(),
+    };
+    list.update(cx, |_, cx| cx.emit(FileListEvent::Act(rename)));
+    cx.run_until_parked();
+    workspace.read_with(cx, |workspace, cx| {
+        let footer = workspace.library.read(cx).footer();
+        assert_eq!(footer.text(), "Renamed");
+        let full = footer.hover();
+        assert!(full.contains(hidden.to_str().unwrap()), "{full}");
+    });
 }

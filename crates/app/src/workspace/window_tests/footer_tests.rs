@@ -1,7 +1,7 @@
 //! The footer in the real window: what stays, what goes, and what the hover shows.
 
 use super::*;
-use crate::footer::FooterMessage;
+use crate::footer::{FooterMessage, Kind, assert_short};
 
 impl TestWindow {
     fn footer(&mut self) -> String {
@@ -83,26 +83,61 @@ fn a_success_shows_no_file_name(cx: &mut TestAppContext) {
     assert_eq!(window.footer(), "Undone");
 }
 
+impl TestWindow {
+    /// Where the hover text is, with the mouse on the footer.
+    fn hover_bounds(&mut self) -> Bounds<Pixels> {
+        let at = self.bounds("footer-text").center();
+        self.cx.simulate_mouse_move(at, None, Modifiers::default());
+        self.cx.executor().advance_clock(Duration::from_secs(1));
+        self.cx.run_until_parked();
+        self.bounds("footer-hover")
+    }
+}
+
 /// The way to a kept file is only on hover, so none of it may be outside the window.
 #[gpui_kit::test]
-fn a_long_hover_text_wraps_inside_the_window(cx: &mut TestAppContext) {
-    let mut window = TestWindow::open(cx, SMALL);
-    let long = "The whole copy is in the hidden file, and this is how to keep it. ".repeat(12);
-    window.show(FooterMessage::problem("Kept", long));
-    let at = window.bounds("footer-text").center();
-    window
-        .cx
-        .simulate_mouse_move(at, None, Modifiers::default());
-    window
-        .cx
-        .executor()
-        .advance_clock(Duration::from_millis(1000));
+fn a_hover_text_about_many_kept_files_is_all_in_the_window(cx: &mut TestAppContext) {
+    let mut window = TestWindow::open(cx, WIDE);
+    let layout = &tokens().layout;
+    let (width, height) = (px(layout.window_width), px(layout.window_height));
+    window.cx.simulate_resize(size(width, height));
     window.cx.run_until_parked();
-    let hover = window.bounds("footer-hover");
+    window.show(crate::user_actions::kept_by_undo_for_test(30));
+    let hover = window.hover_bounds();
     assert!(hover.size.width <= px(480.0), "{hover:?}");
     assert!(hover.size.height > px(60.0), "several lines: {hover:?}");
-    assert!(hover.left() >= px(0.0) && hover.right() <= px(SMALL));
-    assert!(hover.top() >= px(0.0) && hover.bottom() <= px(800.0));
+    assert!(hover.left() >= px(0.0) && hover.right() <= width);
+    assert!(
+        hover.top() >= px(0.0) && hover.bottom() <= height,
+        "{hover:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn a_click_while_the_app_works_is_answered_until_it_is_free(cx: &mut TestAppContext) {
+    for message in [files_busy(), action_busy(), chat_busy()] {
+        assert_eq!(message.kind, Kind::Wait);
+        assert_short(&message);
+    }
+    let mut window = TestWindow::open(cx, WIDE);
+    window.show(FooterMessage::problem("Not copied", "a.pdf: not copied"));
+    window.cx.update(|_, cx| {
+        window.workspace.update(cx, |workspace, cx| {
+            let library = workspace.library.clone();
+            library.update(cx, |library, cx| library.start_sync(cx));
+            assert!(workspace.index_busy(cx));
+            let footer = library.read(cx).footer();
+            assert_eq!(footer.text(), files_busy().short);
+            assert!(footer.hover().contains("a.pdf: not copied"));
+        });
+    });
+    window.wait_for("the reading", |window| {
+        let workspace = window.workspace.clone();
+        window
+            .cx
+            .update(|_, cx| !workspace.read(cx).library.read(cx).is_busy())
+    });
+    assert_eq!(window.footer(), "Not copied");
 }
 
 #[gpui_kit::test]

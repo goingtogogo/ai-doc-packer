@@ -17,7 +17,7 @@ use doc_packer_core::file_actions::{
 use doc_packer_core::index::{file_name, hash_file};
 use doc_packer_core::types::DocType;
 
-use crate::footer::{FooterMessage, fit};
+use crate::footer::{FooterMessage, Kind, fit};
 
 /// What the user asked the list to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -231,7 +231,7 @@ fn kept_message(kept: &[KeptCopy]) -> Option<FooterMessage> {
         many => format!("{many} unfinished copies are in hidden files. Point here to find them."),
     };
     let lines: Vec<String> = kept.iter().map(kept_copy_text).collect();
-    Some(FooterMessage::problem(short, lines.join("\n")))
+    Some(FooterMessage::new(Kind::KeptFile, short, lines.join("\n")))
 }
 
 fn kept_copy_text(kept: &KeptCopy) -> String {
@@ -304,6 +304,14 @@ pub fn failure(what: &str, next: &str, err: &anyhow::Error) -> FooterMessage {
         format!("{what}: {next}")
     };
     FooterMessage::problem(short, format!("{what}: {}", error_text(err)))
+}
+
+pub fn undo_failure(err: &anyhow::Error) -> FooterMessage {
+    failure(
+        "Not undone",
+        "something went wrong; press ⌘Z to try again",
+        err,
+    )
 }
 
 /// An action that did nothing at all; `not_done` is from [`FileAction::not_done`].
@@ -429,22 +437,30 @@ pub fn undo(db_path: &Path, roots: &[PathBuf], operation_id: i64) -> anyhow::Res
         }
         ActionKind::Copy | ActionKind::Fill => Vec::new(),
     };
+    let retry_possible = report.kept.iter().any(|kept| can_retry(&kept.reason));
+    let mut message = undo_message(&report);
+    if message.is_problem() && !retry_possible {
+        // The next ⌘Z goes on to another step, so nothing tells the user about it again.
+        message.kind = Kind::KeptFile;
+    }
     Ok(UndoOutcome {
-        message: undo_message(&report),
+        message,
         moved,
-        retry_possible: report.kept.iter().any(|kept| {
-            matches!(
-                kept.reason,
-                UndoKeep::Failed(_)
-                    | UndoKeep::SourceUnreadable
-                    | UndoKeep::SourceNoPermission
-                    | UndoKeep::DriveMissing
-                    | UndoKeep::DiskChanged
-                    | UndoKeep::Unreadable
-                    | UndoKeep::IndexBusy
-            )
-        }),
+        retry_possible,
     })
+}
+
+fn can_retry(reason: &UndoKeep) -> bool {
+    matches!(
+        reason,
+        UndoKeep::Failed(_)
+            | UndoKeep::SourceUnreadable
+            | UndoKeep::SourceNoPermission
+            | UndoKeep::DriveMissing
+            | UndoKeep::DiskChanged
+            | UndoKeep::Unreadable
+            | UndoKeep::IndexBusy
+    )
 }
 
 fn outcome(verb: &str, report: &ActionReport) -> ActionOutcome {
@@ -462,13 +478,10 @@ fn outcome(verb: &str, report: &ActionReport) -> ActionOutcome {
             folder_name(&many[0].to)
         )),
     }
-    for skip in &report.skipped {
-        parts.push(format!(
-            "{}: {}",
-            file_name(&skip.path),
-            skip_text(verb, &skip.reason)
-        ));
-    }
+    let skipped = report.skipped.iter();
+    parts.extend(by_reason(
+        skipped.map(|skip| (file_name(&skip.path), skip_text(verb, &skip.reason))),
+    ));
     if !report.done.is_empty() {
         parts.push("⌘Z undoes it".to_string());
     }
@@ -484,13 +497,30 @@ fn outcome(verb: &str, report: &ActionReport) -> ActionOutcome {
     }
 }
 
+/// "a.pdf, b.pdf: why", one line for each reason, so that many files still fit on hover.
+fn by_reason(files: impl Iterator<Item = (String, String)>) -> Vec<String> {
+    let mut groups: Vec<(String, String)> = Vec::new();
+    for (name, why) in files {
+        match groups.iter_mut().find(|(_, reason)| *reason == why) {
+            Some((names, _)) => names.push_str(&format!(", {name}")),
+            None => groups.push((name, why)),
+        }
+    }
+    let line = |(names, why)| format!("{names}: {why}");
+    groups.into_iter().map(line).collect()
+}
+
 fn action_message(verb: &str, report: &ActionReport, full: String) -> FooterMessage {
     if !report.skipped.is_empty() {
         let reasons: Vec<&SkipReason> = report.skipped.iter().map(|skip| &skip.reason).collect();
-        return FooterMessage::problem(
-            skipped_short(verb, !report.done.is_empty(), &reasons),
-            full,
-        );
+        // ⌘Z can't undo that file, so nothing tells the user about it again.
+        let is_kept = |reason: &&SkipReason| matches!(reason, SkipReason::ChangedMeanwhile(_));
+        let kind = match reasons.iter().any(is_kept) {
+            true => Kind::KeptFile,
+            false => Kind::Problem,
+        };
+        let short = skipped_short(verb, !report.done.is_empty(), &reasons);
+        return FooterMessage::new(kind, short, full);
     }
     let count = count_text(report.done.len());
     let short = match report.done.as_slice() {
@@ -662,14 +692,14 @@ fn undo_text(report: &ActionUndoReport) -> String {
         ActionKind::Move | ActionKind::Rename => format!("put back {count}"),
     };
     let mut parts = vec![format!("Undo {did}")];
-    for kept in &report.kept {
-        let name = file_name(&kept.path);
+    parts.extend(by_reason(report.kept.iter().map(|kept| {
         let why = keep_text(&kept.reason);
-        parts.push(match kept.reason {
-            UndoKeep::Gone => format!("{name}: {why}"),
-            _ => format!("{name}: kept, {why}"),
-        });
-    }
+        let why = match kept.reason {
+            UndoKeep::Gone => why,
+            _ => format!("kept, {why}"),
+        };
+        (file_name(&kept.path), why)
+    })));
     parts.join("\n")
 }
 
@@ -727,6 +757,22 @@ pub(crate) fn count_text(count: usize) -> String {
 
 fn folder_name(path: &Path) -> String {
     path.parent().map(file_name).unwrap_or_default()
+}
+
+/// `count` files undo could not remove, with the longest reason.
+#[cfg(test)]
+pub fn kept_by_undo_for_test(count: usize) -> FooterMessage {
+    use doc_packer_core::file_actions::KeptAction;
+    let kept = (0..count).map(|n| KeptAction {
+        path: format!("/docs/bank-statement-2026-{n}.pdf").into(),
+        reason: UndoKeep::DiskChanged,
+    });
+    undo_message(&ActionUndoReport {
+        kind: ActionKind::Copy,
+        undone: Vec::new(),
+        kept: kept.collect(),
+        already_undone: 0,
+    })
 }
 
 #[cfg(test)]
@@ -1018,6 +1064,7 @@ mod tests {
             done.message.full,
             "Saved passport (filled).pdf next to passport.pdf"
         );
+        assert_short(&done.message);
         let copy = root.join("passport (filled).pdf");
         assert_eq!(fs::read(&copy).unwrap(), b"filled");
         let operation = done.operation_id.unwrap();
@@ -1048,6 +1095,7 @@ mod tests {
         let failed = run_action(&db, std::slice::from_ref(&root), &save).unwrap();
         set_mode(0o755);
         assert_eq!(failed.operation_id, None);
+        assert_short(&failed.message);
         assert_eq!(
             failed.message.full,
             "The filled copy of passport.pdf: not saved, files can't be saved in its folder; \
@@ -1059,6 +1107,7 @@ mod tests {
             pdf: PdfBytes(Arc::default()),
         };
         let failed = run_action(&db, std::slice::from_ref(&root), &gone).unwrap();
+        assert_short(&failed.message);
         assert_eq!(
             failed.message.full,
             "The filled copy was not saved: the form's folder is gone or no longer added; bring \
@@ -1227,6 +1276,11 @@ mod tests {
         assert_eq!(first.copying_text().unwrap(), "Copying 1 file to visa");
         let second = waiting.next(false).unwrap();
         assert_eq!(second.copying_text().unwrap(), "Copying 2 files to visa");
+        let long = FileAction::CopyDropped {
+            files: vec!["/a.pdf".into()],
+            target: Path::new("/docs").join(LONG),
+        };
+        assert_eq!(long.copying_text().unwrap(), "Copying 1 file");
         assert_eq!(waiting.next(false), None);
         assert!(waiting.is_empty());
     }
@@ -1281,7 +1335,7 @@ mod tests {
             };
             let message = outcome(verb, &report).message;
             assert_eq!(message.short, short);
-            assert!(!message.is_problem);
+            assert!(!message.is_problem());
             assert!(message.full.contains("⌘Z undoes it"));
             assert_short(&message);
         }
@@ -1327,10 +1381,10 @@ mod tests {
         for reason in every_skip_reason() {
             for (count, done) in [(1, 0), (1, 2), (999, 2)] {
                 let message = skipped(&vec![reason.clone(); count], done);
-                assert!(message.is_problem);
+                assert!(message.is_problem());
                 assert_short(&message);
                 for n in 0..count {
-                    let name = format!("skipped-{n}.pdf: ");
+                    let name = format!("skipped-{n}.pdf");
                     assert!(message.full.contains(&name), "{name}");
                 }
             }
@@ -1380,9 +1434,10 @@ mod tests {
         for reason in &reasons {
             for (count, undone) in [(1, 0), (999, 1)] {
                 let message = message(&vec![reason.clone(); count], undone);
-                assert!(message.is_problem);
+                assert!(message.is_problem());
                 assert_short(&message);
-                assert_eq!(message.full.matches("kept.pdf: ").count(), count);
+                assert_eq!(message.full.matches("kept.pdf").count(), count);
+                assert_eq!(message.full.lines().count(), 2, "each reason once");
             }
         }
         assert_eq!(
@@ -1410,8 +1465,15 @@ mod tests {
                 "full",
             ));
         }
+        let raw = anyhow::anyhow!("raw");
+        messages.push(undo_failure(&raw));
+        messages.push(failure(
+            "The file list can't be read",
+            "restart the app",
+            &raw,
+        ));
         for message in &messages {
-            assert!(message.is_problem);
+            assert!(message.is_problem());
             assert_short(message);
         }
     }

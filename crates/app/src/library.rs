@@ -13,7 +13,7 @@ use gpui_kit::{AppContext as _, Context, EventEmitter, PathPromptOptions, Task};
 use crate::agent_panel::RunSettings;
 use crate::backend::key_problem_text;
 use crate::folders::{AddedFolder, added_messages, plan_add, skipped_messages, without};
-use crate::footer::{Footer, FooterMessage};
+use crate::footer::{Footer, FooterMessage, Kind};
 use crate::indexer::{
     ClassifyOutcome, ClassifyRun, IndexJob, IndexOutcome, canonical_folders, files_of_added,
     hashes, read_rows, run_classify, run_sync,
@@ -22,6 +22,7 @@ use crate::rows::{ListGeneration, Row};
 use crate::settings::{self, Settings};
 use crate::user_actions::{
     FileAction, Moved, action_failure, clean_up, count_text, failure, new_path, run_action, undo,
+    undo_failure,
 };
 
 /// Why a chat message can't start: something to wait for or do first, or a real fault.
@@ -130,10 +131,7 @@ impl Library {
         };
         let settings = match &paths {
             Some(paths) => Settings::load(&paths.settings).unwrap_or_else(|err| {
-                footer.add(FooterMessage::problem(
-                    "Your settings can't be read. Point here to see the file.",
-                    format!("{err:#}"),
-                ));
+                footer.add(settings_not_read(&err));
                 Settings::default()
             }),
             None => Settings::default(),
@@ -319,11 +317,7 @@ impl Library {
                     }
                     Err(err) => {
                         library.actions.push(step);
-                        failure(
-                            "Not undone",
-                            "something went wrong; press ⌘Z to try again",
-                            &err,
-                        )
+                        undo_failure(&err)
                     }
                 };
                 library.footer.add(message);
@@ -348,8 +342,8 @@ impl Library {
         cx.notify();
     }
 
-    /// Call it when the user starts something new. Not for work that starts by itself: a
-    /// problem they may not have seen yet must stay.
+    /// Call it when the user starts something new with their files. Not for work that starts by
+    /// itself: a problem they may not have seen yet must stay.
     pub fn clear_footer(&mut self, cx: &mut Context<Self>) {
         self.footer.clear();
         cx.notify();
@@ -405,10 +399,7 @@ impl Library {
                     let _ = this.update(cx, |library, cx| library.add_chosen(&chosen, cx));
                 }
                 Ok(Err(err)) => {
-                    let message = FooterMessage::problem(
-                        "The folder window can't be opened; try again",
-                        format!("Cannot open the folder dialog: {err:#}"),
-                    );
+                    let message = no_folder_window(&format!("{err:#}"));
                     let _ = this.update(cx, |library, cx| library.show(message, cx));
                 }
                 // The user closed the dialog without choosing.
@@ -429,8 +420,7 @@ impl Library {
         let new = match canonical_folders(chosen) {
             Ok(new) => new,
             Err(err) => {
-                let next = "check in Finder that it is still there";
-                return self.show(failure("Folder not added", next, &err), cx);
+                return self.show(folder_not_added(&err), cx);
             }
         };
         let plan = plan_add(&self.settings.folders, &new);
@@ -516,10 +506,7 @@ impl Library {
                     new_files: hashes(&new_files),
                 });
             }
-            Ok((IndexOutcome::Cancelled, _)) => self.footer.add(FooterMessage::done(
-                "Stopped; the list may be out of date",
-                "You stopped the reading; the list may not match your folders.",
-            )),
+            Ok((IndexOutcome::Cancelled, _)) => self.footer.add(sync_stopped()),
             Err(err) => self.footer.add(folders_failure(&err)),
         }
         cx.notify();
@@ -587,10 +574,7 @@ impl Library {
                 });
             }
             Ok((IndexOutcome::Cancelled, _)) => {
-                self.footer.add(FooterMessage::done(
-                    "Stopped; nothing changed",
-                    "You stopped the reading; your list of folders is as it was.",
-                ));
+                self.footer.add(index_stopped());
             }
             Err(err) => self.footer.add(folders_failure(&err)),
         }
@@ -642,14 +626,20 @@ impl Library {
         self.set_rows(rows, true, cx);
     }
 
-    /// Called after Settings saves a key, just before labelling starts. Clears the old "No API
-    /// key" line.
+    /// Called after Settings saves a key, just before labelling starts.
     pub fn key_saved(&mut self, cx: &mut Context<Self>) {
-        self.footer.clear();
+        self.footer.forget(Kind::NotLabelled);
         self.show(
             FooterMessage::done("API key saved", "API key saved in the Keychain"),
             cx,
         );
+    }
+
+    /// The app is free again, so "try again in a moment" is over.
+    pub fn end_wait(&mut self, cx: &mut Context<Self>) {
+        if self.footer.forget(Kind::Wait) {
+            cx.notify();
+        }
     }
 
     pub fn cancel_index(&mut self, cx: &mut Context<Self>) {
@@ -666,7 +656,6 @@ impl Library {
     }
 
     fn set_owner(&mut self, name: String) {
-        self.footer.clear();
         self.settings.owner_name = name;
         if self.save_settings() {
             self.footer
@@ -695,12 +684,12 @@ impl Library {
             return false;
         };
         match self.settings.save(&paths.settings) {
-            Ok(()) => true,
+            Ok(()) => {
+                self.footer.forget(Kind::SettingsNotSaved);
+                true
+            }
             Err(err) => {
-                self.footer.add(FooterMessage::problem(
-                    "Settings not saved. Point here to see why.",
-                    format!("{err:#}"),
-                ));
+                self.footer.add(settings_not_saved(&err));
                 false
             }
         }
@@ -771,6 +760,50 @@ pub fn folders_failure(err: &anyhow::Error) -> FooterMessage {
     failure("Your folders can't be read", "restart the app", err)
 }
 
+fn settings_not_read(err: &anyhow::Error) -> FooterMessage {
+    FooterMessage::problem(
+        "Your settings can't be read. Point here to see the file.",
+        format!("{err:#}"),
+    )
+}
+
+fn settings_not_saved(err: &anyhow::Error) -> FooterMessage {
+    FooterMessage::new(
+        Kind::SettingsNotSaved,
+        "Settings not saved. Point here to see why.",
+        format!("{err:#}"),
+    )
+}
+
+fn no_folder_window(err: &str) -> FooterMessage {
+    FooterMessage::problem(
+        "The folder window can't be opened; try again",
+        format!("The folder window can't be opened: {err}"),
+    )
+}
+
+fn folder_not_added(err: &anyhow::Error) -> FooterMessage {
+    failure(
+        "Folder not added",
+        "check in Finder that it is still there",
+        err,
+    )
+}
+
+fn sync_stopped() -> FooterMessage {
+    FooterMessage::done(
+        "Stopped; the list may be out of date",
+        "You stopped the reading; the list may not match your folders.",
+    )
+}
+
+fn index_stopped() -> FooterMessage {
+    FooterMessage::done(
+        "Stopped; nothing changed",
+        "You stopped the reading; your list of folders is as it was.",
+    )
+}
+
 fn unreadable_message(count: usize) -> FooterMessage {
     let items = if count == 1 { "item" } else { "items" };
     FooterMessage::problem(
@@ -793,7 +826,8 @@ fn stopped_message(left: usize) -> FooterMessage {
 }
 
 fn not_labelled(why: &str) -> FooterMessage {
-    FooterMessage::problem(
+    FooterMessage::new(
+        Kind::NotLabelled,
         "Files not labelled. Point here to see why.",
         format!("Files not labelled: {why}"),
     )
@@ -998,6 +1032,24 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn saving_a_name_or_a_key_never_hides_a_file_problem(cx: &mut gpui_kit::TestAppContext) {
+        let dir = tempfile::TempDir::new().unwrap();
+        let library = cx.new(|cx| Library::new(Ok(dir.path().to_path_buf()), cx));
+        library.update(cx, |library, cx| {
+            library.show(
+                FooterMessage::problem("Not copied", "a.pdf: not copied"),
+                cx,
+            );
+            library.show(settings_not_saved(&anyhow::anyhow!("disk full")), cx);
+            library.save_owner("Sam Sample".into(), cx);
+            assert_eq!(library.footer.text(), "Not copied");
+            assert!(!library.footer.hover().contains("disk full"));
+            library.key_saved(cx);
+            assert_eq!(library.footer.text(), "Not copied");
+        });
+    }
+
+    #[gpui_kit::test]
     fn labelling_that_worked_says_nothing_and_hides_nothing(cx: &mut gpui_kit::TestAppContext) {
         let library = cx.new(|_| library(ready_settings()));
         let finished = |problem| {
@@ -1029,6 +1081,12 @@ mod tests {
         for message in [
             FooterMessage::problem(NO_DATA_FOLDER, "raw"),
             folders_failure(&raw),
+            settings_not_read(&raw),
+            settings_not_saved(&raw),
+            no_folder_window("raw"),
+            folder_not_added(&raw),
+            sync_stopped(),
+            index_stopped(),
             unreadable_message(1),
             unreadable_message(1234),
             stopped_message(1),

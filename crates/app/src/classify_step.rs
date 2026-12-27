@@ -18,7 +18,7 @@ use doc_packer_core::pricing::Pricing;
 use doc_packer_core::provider::{Provider, ProviderConfig};
 use doc_packer_core::telemetry::{Step, TraceContext};
 
-use crate::footer::FooterMessage;
+use crate::footer::{FooterMessage, Kind};
 use crate::meter::SessionMeter;
 use crate::pipeline::{Event, RunInput};
 use crate::user_actions::count_text;
@@ -132,7 +132,7 @@ impl ClassifyReport {
         }
         let short = format!("{} not labelled. Point here to see why.", count_text(count));
         let full = self.summary(total)?;
-        Some(FooterMessage::problem(short, full.trim()))
+        Some(FooterMessage::new(Kind::NotLabelled, short, full.trim()))
     }
 
     /// A note for the chat; `None` when nothing was new, so a question stays quiet.

@@ -11,7 +11,7 @@ use notify::RecommendedWatcher;
 use crate::agent_panel::{AgentPanel, PanelEvent};
 use crate::file_list::{FileList, FileListEvent};
 use crate::follow::Follower;
-use crate::footer::FooterMessage;
+use crate::footer::{FooterMessage, Kind};
 use crate::indexer::FilesToLabel;
 use crate::keymap::{OpenInQuickLook, is_key_repeat};
 use crate::library::{Library, LibraryEvent, NO_DATA_FOLDER, NotReady};
@@ -67,23 +67,25 @@ pub struct Workspace {
     _subscriptions: Vec<Subscription>,
 }
 
-// Not problems: the user only has to wait, and the next message may replace them.
 fn files_busy() -> FooterMessage {
-    FooterMessage::done(
+    FooterMessage::new(
+        Kind::Wait,
         "Busy with your files; try again in a moment",
         "The app is reading or labelling your files. Try again when it's done.",
     )
 }
 
 fn action_busy() -> FooterMessage {
-    FooterMessage::done(
+    FooterMessage::new(
+        Kind::Wait,
         "Still moving or copying; try again soon",
         "A move or copy is still running. Try again when it's done.",
     )
 }
 
 fn chat_busy() -> FooterMessage {
-    FooterMessage::done(
+    FooterMessage::new(
+        Kind::Wait,
         "The chat is busy; try again when it's done",
         "The chat is still working on your message, or on Apply or Undo. Try again when it's done.",
     )
@@ -119,6 +121,7 @@ impl Workspace {
                     .update(cx, |panel, cx| panel.redraw_notice(cx));
                 workspace.uncover_notice(window, cx);
                 workspace.check_waiting_drops(window, cx);
+                workspace.end_wait(cx);
                 cx.notify()
             }),
             cx.observe_in(&file_list, window, |workspace, _, window, cx| {
@@ -128,6 +131,7 @@ impl Workspace {
             cx.observe_in(&panel, window, |workspace, _, window, cx| {
                 workspace.uncover_notice(window, cx);
                 workspace.check_waiting_drops(window, cx);
+                workspace.end_wait(cx);
                 cx.notify()
             }),
             cx.observe_window_bounds(window, |workspace, _, cx| workspace.window_changed(cx)),
@@ -340,6 +344,12 @@ impl Workspace {
     fn check_waiting_drops(&self, window: &Window, cx: &mut Context<Self>) {
         if !self.waiting_drops.is_empty() {
             cx.defer_in(window, |workspace, _, cx| workspace.run_next_drop(cx));
+        }
+    }
+
+    fn end_wait(&self, cx: &mut Context<Self>) {
+        if !self.index_in_use(cx) {
+            self.library.update(cx, |library, cx| library.end_wait(cx));
         }
     }
 
