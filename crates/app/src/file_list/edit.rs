@@ -15,7 +15,7 @@ use gpui_kit::component::ActiveTheme as _;
 use crate::file_list::FileList;
 use crate::finder;
 use crate::rows::Row;
-use crate::tree::{Line, LineKind, Tree};
+use crate::tree::{Line, LineKind, Tree, line_path};
 use doc_packer_core::index::file_name;
 
 use crate::user_actions::{FileAction, count_text};
@@ -155,15 +155,39 @@ impl FileList {
         }));
     }
 
-    /// Files from Finder dropped on line `ix`: copied, so the originals stay in Finder.
-    pub(super) fn drop_from_finder(
-        &mut self,
-        ix: usize,
-        files: &[PathBuf],
-        cx: &mut Context<Self>,
-    ) {
-        let Some(target) = folder_of(&self.tree, &self.lines, &self.rows, Some(ix)) else {
-            return;
+    /// Files from Finder are over the list, not on a line: they would go into the selected
+    /// line's folder, or the first one.
+    pub(super) fn drag_over_list(&mut self, cx: &mut Context<Self>) {
+        let folder = |ix| folder_of(&self.tree, &self.lines, &self.rows, ix);
+        self.drop_target = folder(self.selection.head())
+            // The first line is the first added folder, or the first one a search shows.
+            .or_else(|| folder(Some(0)))
+            .or_else(|| self.library.read(cx).settings().folders.first().cloned());
+    }
+
+    /// Files from Finder are over line `ix`.
+    pub(super) fn drag_over_line(&mut self, ix: usize) {
+        self.drop_target = folder_of(&self.tree, &self.lines, &self.rows, Some(ix));
+    }
+
+    /// Whether line `ix` is the folder that gets the dragged files, or is in it. The folder's
+    /// own line may be scrolled away.
+    pub(super) fn is_in_drop_target(&self, ix: usize) -> bool {
+        let line = self.lines.get(ix);
+        let path = line.and_then(|line| line_path(&self.tree, &self.rows, line));
+        match (path, &self.drop_target) {
+            (Some(path), Some(target)) => path.starts_with(target),
+            _ => false,
+        }
+    }
+
+    /// Files from Finder dropped on the list: copied into the marked folder, so the originals
+    /// stay in Finder.
+    pub(super) fn drop_from_finder(&mut self, files: &[PathBuf], cx: &mut Context<Self>) {
+        let Some(target) = self.drop_target.take() else {
+            return self.library.update(cx, |library, cx| {
+                library.set_status("Add a folder first (⌘O)", cx)
+            });
         };
         cx.emit(FileListEvent::Act(FileAction::CopyDropped {
             files: files.to_vec(),

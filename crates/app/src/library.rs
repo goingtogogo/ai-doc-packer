@@ -70,6 +70,8 @@ pub enum LibraryEvent {
         keep_scroll: bool,
         /// The files the user moved or renamed since the last one.
         moved: Vec<Moved>,
+        /// Copies of files dropped from Finder that are in the rows for the first time.
+        dropped: Vec<PathBuf>,
     },
     /// An index run finished: the root starts classifying what is new (spec §7, steps 1–3).
     /// `agreed` are the hashes of the files in the folders the user just added.
@@ -102,6 +104,8 @@ pub struct Library {
     actions: Vec<UndoStep>,
     /// The user's moves and renames since the last `RowsChanged`.
     moved: Vec<Moved>,
+    /// Copies of files dropped from Finder that the index has not found yet.
+    dropped: Vec<PathBuf>,
     /// A move, rename, copy or its undo is running; only one at a time.
     acting: bool,
     /// The add-folder dialog is open; its answer starts an index run.
@@ -150,6 +154,7 @@ impl Library {
             generation: ListGeneration::default(),
             actions: Vec::new(),
             moved: Vec::new(),
+            dropped: Vec::new(),
             acting: false,
             choosing: false,
             _load: Task::ready(()),
@@ -272,6 +277,9 @@ impl Library {
                 let saved = matches!(&result, Ok(done) if done.operation_id.is_some());
                 match result {
                     Ok(outcome) => {
+                        if is_drop {
+                            library.dropped.extend(outcome.paths.iter().cloned());
+                        }
                         if let Some(operation_id) = outcome.operation_id {
                             library.actions.push(UndoStep {
                                 operation_id,
@@ -397,7 +405,15 @@ impl Library {
     fn set_rows(&mut self, rows: Vec<Row>, keep_scroll: bool, cx: &mut Context<Self>) {
         self.rows = rows.into();
         let moved = std::mem::take(&mut self.moved);
-        cx.emit(LibraryEvent::RowsChanged { keep_scroll, moved });
+        let (dropped, not_found_yet) = std::mem::take(&mut self.dropped)
+            .into_iter()
+            .partition(|file| self.rows.iter().any(|row| row.path == *file));
+        self.dropped = not_found_yet;
+        cx.emit(LibraryEvent::RowsChanged {
+            keep_scroll,
+            moved,
+            dropped,
+        });
         cx.notify();
     }
 
@@ -821,6 +837,7 @@ mod tests {
             generation: ListGeneration::default(),
             actions: Vec::new(),
             moved: Vec::new(),
+            dropped: Vec::new(),
             acting: false,
             choosing: false,
             _load: Task::ready(()),

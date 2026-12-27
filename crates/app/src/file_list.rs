@@ -53,6 +53,8 @@ pub struct FileList {
     clipboard: Option<edit::Clipboard>,
     /// The file whose name is being edited, if any.
     renaming: Option<edit::Renaming>,
+    /// The folder that gets the files being dragged in from Finder, while they are over the list.
+    drop_target: Option<PathBuf>,
     /// Typing in the search box cleared the selection, and no line was clicked since.
     search_typed: bool,
     _subscriptions: Vec<Subscription>,
@@ -77,9 +79,17 @@ impl FileList {
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
         let subscriptions = vec![
             cx.subscribe_in(&filter, window, Self::on_filter_event),
-            cx.subscribe(&library, |list, _, event, cx| {
-                if let LibraryEvent::RowsChanged { keep_scroll, moved } = event {
-                    list.rows_changed(*keep_scroll, moved, cx)
+            cx.subscribe_in(&library, window, |list, _, event, window, cx| {
+                if let LibraryEvent::RowsChanged {
+                    keep_scroll,
+                    moved,
+                    dropped,
+                } = event
+                {
+                    list.rows_changed(*keep_scroll, moved, cx);
+                    if !dropped.is_empty() {
+                        list.show_dropped(dropped, window, cx);
+                    }
                 }
             }),
             // The empty-list message depends on whether an index run is going.
@@ -100,6 +110,7 @@ impl FileList {
             fitting: view::Fitting::in_list(f32::MAX),
             clipboard: None,
             renaming: None,
+            drop_target: None,
             search_typed: false,
             _subscriptions: subscriptions,
         }
@@ -172,6 +183,29 @@ impl FileList {
         } else {
             self.show_head(cx);
         }
+    }
+
+    /// Selects the copies of files dropped from Finder: opens their folder and clears a search
+    /// that hides one of them.
+    fn show_dropped(&mut self, files: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+        let library = self.library.read(cx);
+        for file in files {
+            self.open.open_to(file, &library.settings().folders);
+        }
+        let hides_one = self.matches.as_ref().is_some_and(|matches| {
+            let mut rows = self.rows.iter().zip(matches);
+            rows.any(|(row, shown)| !shown && files.contains(&row.path))
+        });
+        if hides_one {
+            // This sends no `Change`, so `apply_filter` does not run.
+            self.filter
+                .update(cx, |input, cx| input.set_value("", window, cx));
+            self.matches = None;
+        }
+        self.refresh_lines();
+        self.selection = reselect(&self.tree, &self.rows, &self.lines, None, files);
+        self.search_typed = false;
+        self.show_head(cx);
     }
 
     fn path_of(&self, ix: usize) -> Option<PathBuf> {
@@ -338,6 +372,26 @@ impl FileList {
 
     pub fn row(&self, path: &Path) -> Option<&Row> {
         self.rows.iter().find(|row| row.path == path)
+    }
+
+    /// Every line's file or folder, top first.
+    #[cfg(test)]
+    pub fn shown_paths(&self) -> Vec<PathBuf> {
+        let lines = 0..self.lines.len();
+        lines.filter_map(|ix| self.path_of(ix)).collect()
+    }
+
+    #[cfg(test)]
+    pub fn selected_paths(&self) -> Vec<PathBuf> {
+        let lines = self.selection.marked();
+        lines.filter_map(|ix| self.path_of(ix)).collect()
+    }
+
+    /// The lines marked as the place files dragged from Finder go to.
+    #[cfg(test)]
+    pub fn marked_paths(&self) -> Vec<PathBuf> {
+        let lines = (0..self.lines.len()).filter(|ix| self.is_in_drop_target(*ix));
+        lines.filter_map(|ix| self.path_of(ix)).collect()
     }
 
     /// The files ↓ and ↑ reach next.

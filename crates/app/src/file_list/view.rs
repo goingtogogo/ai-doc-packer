@@ -11,9 +11,10 @@ use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMen
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity, ExternalPaths, FontWeight,
-    Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, RenderOnce,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px, uniform_list,
+    AnyElement, App, AppContext as _, ClickEvent, Context, Div, DragMoveEvent, Entity,
+    ExternalPaths, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
+    Pixels, PlatformInput, Render, RenderOnce, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Window, div, px, uniform_list,
 };
 
 use crate::file_kind::FileKind;
@@ -33,16 +34,21 @@ use crate::tree::{Guides, LineKind};
 use crate::ui::{ClickHandler, dark_button, hint};
 use crate::user_actions::FileAction;
 use gpui_kit::assets::IconName as AssetIcon;
+use gpui_kit::prelude::FluentBuilder as _;
 
 /// What a line does when files are dropped on it.
 type DropHandler = Box<dyn Fn(&DraggedFiles, &mut Window, &mut App)>;
-/// What a line does when files from Finder are dropped on it.
-type FinderDropHandler = Box<dyn Fn(&ExternalPaths, &mut Window, &mut App)>;
+/// What a line does while files from Finder are dragged anywhere in the window.
+type FinderDragHandler = Box<dyn Fn(&DragMoveEvent<ExternalPaths>, &mut Window, &mut App)>;
 /// Builds the right-click menu of a line.
 type MenuBuilder = Box<dyn Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu>;
 
 impl Render for FileList {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The files may have been dragged out of the window again.
+        if !cx.has_active_drag() {
+            self.drop_target = None;
+        }
         let empty = self.rows.is_empty() && !self.library.read(cx).shows_progress();
         let body = if empty {
             let folders = self.library.read(cx).settings().folders.len();
@@ -96,6 +102,28 @@ impl Render for FileList {
             .on_action(cx.listener(|this, _: &CopyPath, _, cx| this.copy_paths(cx)))
             .on_action(cx.listener(|this, _: &FocusFilter, window, cx| {
                 this.filter.update(cx, |input, cx| input.focus(window, cx));
+            }))
+            // Runs before the lines' own `on_drag_move`, which then name their folder. GPUI
+            // redraws on each move, so neither needs a `notify`.
+            .on_drag_move(
+                cx.listener(|this, drag: &DragMoveEvent<ExternalPaths>, window, cx| {
+                    let event = drag.event.clone();
+                    // After a key press GPUI ignores a drop until the mouse moves, and a drag
+                    // from Finder doesn't count.
+                    if window.last_input_was_keyboard() {
+                        window.defer(cx, |window, cx| {
+                            window.dispatch_event(PlatformInput::MouseMove(event), cx);
+                        });
+                    }
+                    if drag.bounds.contains(&drag.event.position) {
+                        this.drag_over_list(cx);
+                    } else {
+                        this.drop_target = None;
+                    }
+                }),
+            )
+            .on_drop(cx.listener(|this, dropped: &ExternalPaths, _, cx| {
+                this.drop_from_finder(dropped.paths(), cx)
             }))
             .child(header(self.fitting, cx))
             .child(body)
@@ -186,8 +214,12 @@ impl FileList {
         });
         let on_drop =
             cx.listener(move |this, dragged: &DraggedFiles, _, cx| this.drop_on(ix, dragged, cx));
-        let on_finder_drop = cx.listener(move |this, dropped: &ExternalPaths, _, cx| {
-            this.drop_from_finder(ix, dropped.paths(), cx)
+        let on_finder_drag = cx.listener(move |this, drag: &DragMoveEvent<ExternalPaths>, _, _| {
+            // A line at the edge reaches past the list, where nothing can be dropped.
+            let over_list = this.drop_target.is_some();
+            if over_list && drag.bounds.contains(&drag.event.position) {
+                this.drag_over_line(ix);
+            }
         });
         // The menu is built after the press, so it sees the selection the press made.
         let list = cx.weak_entity();
@@ -205,7 +237,8 @@ impl FileList {
             on_click: Box::new(on_click),
             drag: if editing { None } else { self.drag_payload(ix) },
             on_drop: Box::new(on_drop),
-            on_finder_drop: Box::new(on_finder_drop),
+            on_finder_drag: Box::new(on_finder_drag),
+            gets_drop: self.is_in_drop_target(ix),
             menu,
         }
     }
@@ -595,7 +628,9 @@ struct FileLine {
     /// What dragging this line carries; `None` for a folder.
     drag: Option<DraggedFiles>,
     on_drop: DropHandler,
-    on_finder_drop: FinderDropHandler,
+    on_finder_drag: FinderDragHandler,
+    /// Marked as the place the files dragged from Finder go to.
+    gets_drop: bool,
     menu: MenuBuilder,
 }
 
@@ -671,20 +706,19 @@ impl RenderOnce for FileLine {
         };
         // A ListItem only takes its content's width unless told otherwise; rows must span the header.
         let on_drop = self.on_drop;
-        let on_finder_drop = self.on_finder_drop;
+        let on_finder_drag = self.on_finder_drag;
         // The row's padding is in `row_line`, so guide lines can run its full height.
         let mut item = ListItem::new(self.ix)
             .w_full()
             .py_0()
             .rounded(cx.theme().radius)
-            .selected(self.selected)
+            // The selection's colour would cover the mark.
+            .selected(self.selected && !self.gets_drop)
+            .when(self.gets_drop, |item| item.bg(cx.theme().drop_target))
             .on_click(self.on_click)
             .drag_over::<DraggedFiles>(|style, _, _, cx| style.bg(cx.theme().drop_target))
             .on_drop(move |dragged: &DraggedFiles, window, cx| on_drop(dragged, window, cx))
-            .drag_over::<ExternalPaths>(|style, _, _, cx| style.bg(cx.theme().drop_target))
-            .on_drop(move |dropped: &ExternalPaths, window, cx| {
-                on_finder_drop(dropped, window, cx)
-            });
+            .on_drag_move(move |drag, window, cx| on_finder_drag(drag, window, cx));
         if let Some(drag) = self.drag {
             item = item.on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.label()));
         }
