@@ -61,3 +61,23 @@ cargo test && cargo test -p doc-packer
 ```
 
 Then update the model, the date and the cassette counts in the first paragraph under `## v1`.
+
+## any-file (not recorded yet)
+
+One agent run on `fixtures/any-file`: "a pack that includes my filled form and right to rent"
+(#167). The labels come from a mock script, so only the agent's few turns are live. From the
+repo root (owner only, live; it reads the key from Keychain):
+
+```sh
+cargo build -p doc-packer-cli
+DOCPACK="${CARGO_TARGET_DIR:-target}/debug/docpack"
+rm -f /tmp/any-file.sqlite
+"$DOCPACK" index fixtures/any-file --db /tmp/any-file.sqlite
+# The config file does not exist on purpose, so your own provider.toml is not used.
+"$DOCPACK" classify --db /tmp/any-file.sqlite --config /tmp/no-such-provider.toml \
+  --provider mock --mock-script fixtures/any-file/classify-mock.json
+"$DOCPACK" ask "a pack that includes my filled form and right to rent" \
+  --owner "Jordan Fixture" --as-of 2026-12-10 --packs-dir packs \
+  --db /tmp/any-file.sqlite --config /tmp/no-such-provider.toml --json \
+  --provider live --record evals/cassettes/any-file
+```

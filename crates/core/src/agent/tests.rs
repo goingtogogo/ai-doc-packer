@@ -617,10 +617,8 @@ fn the_owners_request_for_a_filled_form_and_a_right_to_rent() {
     let statuses: Vec<&str> = verified.items.iter().map(|i| i.status.as_str()).collect();
     assert_eq!(statuses, ["ok", "not_checked"]);
     let form = &proposed.documents[0];
-    assert_eq!(
-        crate::verify::files_to_copy(&verified.items[1]),
-        [form.hash.clone()]
-    );
+    let copied = crate::verify::files_to_copy(&verified.items[1]);
+    assert_eq!(copied, [form.hash.as_str()]);
 
     // Of the four `other` files only the filled one matched, and no request holds a name.
     let sent = mock.bodies()[1]["messages"].to_string();
