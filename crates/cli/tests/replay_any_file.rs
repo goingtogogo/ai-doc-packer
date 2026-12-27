@@ -175,7 +175,15 @@ fn an_expired_passport_asked_for_by_name_goes_in_and_the_reply_says_it_expired()
 
     let expected = [("d3".to_string(), "problem"), ("d4".to_string(), "ok")];
     assert_eq!(chosen(&answer), expected);
-    assert!(answer.text.contains("expired"), "{}", answer.text);
+    // As the exact file, not in a slot picked by type: there a failing file stays out.
+    let proposed = answer.proposal.as_ref().unwrap();
+    let mut items = proposed.plan.items.iter();
+    let passport = items.find(|item| item.doc_ids == ["d3"]).unwrap();
+    let mut slots = proposed.pack.requirements.iter();
+    let slot = slots.find(|req| req.id == passport.requirement_id);
+    assert!(slot.unwrap().by_file, "{passport:?}");
+    let reply = answer.text.to_lowercase();
+    assert!(reply.contains("expired"), "{reply}");
 }
 
 #[test]
