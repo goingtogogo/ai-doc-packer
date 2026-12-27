@@ -69,55 +69,6 @@ fn forget_old_data(doc: &mut Document) -> Option<()> {
     Some(())
 }
 
-/// A form box in the file, and whether other apps show it ticked.
-pub(super) struct Look {
-    /// Left, bottom, right and top, in the page's own points.
-    sides: [f64; 4],
-    pub(super) on: bool,
-}
-
-impl Look {
-    /// Some boxes are left out by PDFKit, so they can only be told apart by their place.
-    pub(super) fn is_at(&self, sides: [f64; 4]) -> bool {
-        let mut pairs = self.sides.iter().zip(sides);
-        pairs.all(|(a, b)| (a - b).abs() < 0.1)
-    }
-}
-
-/// The boxes of each page that have a look (`/AS`). PDFKit goes by the value of a box instead,
-/// and doesn't tell its look. `None` if the PDF can't be read.
-pub(super) fn looks(pdf: &[u8]) -> Option<Vec<Vec<Look>>> {
-    let doc = Document::load_mem(pdf).ok()?;
-    let of_page = |page: &ObjectId| -> Vec<Look> {
-        let notes = doc
-            .get_dictionary(*page)
-            .and_then(|page| page.get(b"Annots"));
-        let notes = notes.and_then(|notes| doc.dereference(notes)?.1.as_array());
-        let notes = notes.into_iter().flatten();
-        let notes = notes.filter_map(|note| doc.dereference(note).ok()?.1.as_dict().ok());
-        notes.filter_map(|note| look(&doc, note)).collect()
-    };
-    Some(doc.get_pages().values().map(of_page).collect())
-}
-
-fn look(doc: &Document, note: &Dictionary) -> Option<Look> {
-    let entry = |from: &Dictionary, key| Some(doc.dereference(from.get(key).ok()?).ok()?.1.clone());
-    let state = entry(note, b"AS")?;
-    let state = state.as_name().ok()?;
-    let drawings = entry(note, b"AP")?;
-    let Object::Dictionary(states) = entry(drawings.as_dict().ok()?, b"N")? else {
-        return None;
-    };
-    let sides = entry(note, b"Rect")?;
-    let sides = sides.as_array().ok()?.iter();
-    let sides = sides.map(|side| Some(f64::from(doc.dereference(side).ok()?.1.as_float().ok()?)));
-    let [x1, y1, x2, y2] = sides.collect::<Option<Vec<f64>>>()?.try_into().ok()?;
-    Some(Look {
-        sides: [x1.min(x2), y1.min(y2), x1.max(x2), y1.max(y2)],
-        on: state != OFF && states.has(state),
-    })
-}
-
 fn set_tick(doc: &mut Document, id: BoxId, on: bool) -> Option<()> {
     let widget = widget(doc, id)?;
     let field = field_of(doc, widget)?;

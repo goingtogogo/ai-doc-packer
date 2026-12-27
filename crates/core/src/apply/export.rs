@@ -40,14 +40,18 @@ pub enum ExportSkip {
     LooksDifferent,
     /// A tick shows in some apps and not in others, so the PDF could show the wrong one.
     UnclearTick,
+    /// The same for the text in a box.
+    UnclearText,
+    /// It has form boxes that only PDFKit can read, so it can't be told what other apps show.
+    Unchecked,
 }
 
 #[derive(Debug, thiserror::Error)]
 pub enum ExportError {
     #[error(transparent)]
     Apply(#[from] ApplyError),
-    #[error("none of the files can be opened (damaged or locked with a password)")]
-    NothingToExport,
+    #[error("none of the documents can go into the PDF")]
+    NothingToExport(Vec<SkippedDocument>),
     #[error("macOS could not build the PDF")]
     MergeFailed,
     #[error("the PDF was not saved: {0}")]
@@ -64,23 +68,29 @@ pub fn export_pdf(
     target_dir: &Path,
 ) -> Result<ExportReport, ExportError> {
     let mut documents = Vec::new();
+    let mut originals = Vec::new();
     for item in &plan.items {
         check_source(&item.source)?;
         // The index holds only these kinds, so another one is a file that is not ours to read.
         let kind = FileKind::of(&item.source).ok_or_else(|| ApplyError::BadSource {
             path: item.source.clone(),
         })?;
-        documents.push((kind, read_source(&item.source)?));
+        let bytes = read_source(&item.source)?;
+        originals.push(Original {
+            path: item.source.clone(),
+            hash: blake3::hash(&bytes).to_hex().to_string(),
+        });
+        documents.push((kind, bytes));
     }
-    let merged = merge(&documents)?;
-    let mut originals = Vec::new();
-    for (index, (_, bytes)) in documents.iter().enumerate() {
-        if !merged.skipped.iter().any(|(skipped, _)| *skipped == index) {
-            originals.push(Original {
-                path: plan.items[index].source.clone(),
-                hash: blake3::hash(bytes).to_hex().to_string(),
-            });
-        }
+    let merged = merge(documents)?;
+    let mut skipped = Vec::new();
+    // From the end, so the positions of the others stay the same.
+    for (index, reason) in merged.skipped.into_iter().rev() {
+        let source = originals.remove(index).path;
+        skipped.insert(0, SkippedDocument { source, reason });
+    }
+    if merged.pages == 0 {
+        return Err(ExportError::NothingToExport(skipped));
     }
     let (operation_id, file) = save(db, &plan.title, target_dir, &merged.bytes, &originals)?;
     Ok(ExportReport {
@@ -88,14 +98,7 @@ pub fn export_pdf(
         file,
         pages: merged.pages,
         size: merged.bytes.len() as u64,
-        skipped: merged
-            .skipped
-            .into_iter()
-            .map(|(index, reason)| SkippedDocument {
-                source: plan.items[index].source.clone(),
-                reason,
-            })
-            .collect(),
+        skipped,
     })
 }
 
@@ -104,7 +107,7 @@ use super::merge_pdf::merge;
 
 /// Elsewhere there is no PDFKit, so core still builds and the export says so.
 #[cfg(not(target_os = "macos"))]
-fn merge(_documents: &[(FileKind, Vec<u8>)]) -> Result<Merged, ExportError> {
+fn merge(_documents: Vec<(FileKind, Vec<u8>)>) -> Result<Merged, ExportError> {
     Err(ExportError::NotSupported)
 }
 

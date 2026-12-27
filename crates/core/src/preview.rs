@@ -15,11 +15,11 @@ mod tick;
 #[cfg(target_os = "macos")]
 pub use forms::{fill, may_change};
 #[cfg(target_os = "macos")]
-pub(crate) use forms::{has_unclear_tick, is_choice, is_hidden};
+pub(crate) use forms::{is_choice, is_hidden, string_value, widgets};
 #[cfg(target_os = "macos")]
 pub use macos::{PreviewFile, guarded};
 #[cfg(target_os = "macos")]
-pub(crate) use macos::{draw_on_white, notes, pdf_page_size};
+pub(crate) use macos::{draw_on_white, notes, pdf_page_size, upright_image};
 #[cfg(target_os = "macos")]
 pub(crate) use text::{area_on_page, kind_of, to_text};
 

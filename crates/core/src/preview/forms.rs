@@ -11,8 +11,7 @@ use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2_foundation::{NSArray, NSNumber, NSString};
 use objc2_pdf_kit::{
-    PDFAnnotation, PDFAnnotationKeyFlags, PDFDocument, PDFPage, PDFWidgetCellState,
-    PDFWidgetControlType,
+    PDFAnnotation, PDFAnnotationKeyFlags, PDFDocument, PDFWidgetCellState, PDFWidgetControlType,
 };
 
 use super::macos::{PreviewFile, guarded, notes, pdf_page};
@@ -220,60 +219,14 @@ fn widget(file: &PreviewFile, id: BoxId) -> Option<Retained<PDFAnnotation>> {
 }
 
 /// A page's form boxes of any kind, in the order they have in the file.
-fn widgets(notes: Option<Retained<NSArray<PDFAnnotation>>>) -> Vec<Retained<PDFAnnotation>> {
+pub(crate) fn widgets(
+    notes: Option<Retained<NSArray<PDFAnnotation>>>,
+) -> Vec<Retained<PDFAnnotation>> {
     let notes = notes.iter().flat_map(|notes| notes.iter());
     let is_widget = |note: &Retained<PDFAnnotation>| {
         guarded(|| kind_of(note)).flatten().as_deref() == Some("/Widget")
     };
     notes.filter(is_widget).collect()
-}
-
-/// True if a tick box on these pages, which are all of `pdf`, looks ticked in other apps and not
-/// in PDFKit, or the other way round. `None` if the PDF can't be read well enough to tell.
-pub(crate) fn has_unclear_tick(pages: &[&PDFPage], pdf: &[u8]) -> Option<bool> {
-    let ticks = pages.iter().map(|page| {
-        let boxes = widgets(notes(page));
-        boxes.iter().filter_map(|widget| tick(widget)).collect()
-    });
-    let ticks: Vec<Vec<([f64; 4], bool)>> = ticks.collect();
-    if ticks.iter().all(Vec::is_empty) {
-        return Some(false);
-    }
-    let looks = tick::looks(pdf)?;
-    let mut pages = ticks.iter().zip(&looks);
-    Some(pages.any(|(ticks, looks)| {
-        ticks.iter().any(|(sides, on)| {
-            let mut here = looks.iter().filter(|look| look.is_at(*sides));
-            here.any(|look| look.on != *on)
-        })
-    }))
-}
-
-/// The place of a tick box and if it is ticked. `None` for a hidden or damaged one, and for any
-/// other box.
-fn tick(widget: &PDFAnnotation) -> Option<([f64; 4], bool)> {
-    // SAFETY: as in `box_kind`.
-    guarded(|| unsafe {
-        let field: Option<Retained<NSString>> = objc2::msg_send![widget, widgetFieldType];
-        let can_be_ticked = to_text(&*field?) == "/Btn"
-            && widget.widgetControlType() != PDFWidgetControlType::PushButtonControl;
-        if !can_be_ticked || !widget.shouldDisplay() || is_hidden(widget) {
-            return None;
-        }
-        let place = widget.bounds();
-        let (left, bottom) = (place.origin.x, place.origin.y);
-        let sides = [
-            left,
-            bottom,
-            left + place.size.width,
-            bottom + place.size.height,
-        ];
-        Some((
-            sides,
-            widget.buttonWidgetState() == PDFWidgetCellState::OnState,
-        ))
-    })
-    .flatten()
 }
 
 /// True for a list to choose from. False for any other note.
@@ -284,7 +237,7 @@ pub(crate) fn is_choice(note: &PDFAnnotation) -> bool {
 }
 
 /// Raises for a damaged box, so only called in [`guarded`].
-fn string_value(widget: &PDFAnnotation) -> String {
+pub(crate) fn string_value(widget: &PDFAnnotation) -> String {
     // SAFETY: a plain read on the thread that owns the document.
     let value = unsafe { widget.widgetStringValue() };
     value.map(|value| to_text(&value)).unwrap_or_default()

@@ -22,9 +22,9 @@ fn hold_a_drawn_pdf() {
     };
     let good = save(&mut build_pdf(&[Some("good")]));
     let documents = [good, std::fs::read(path).unwrap()].map(|bytes| (FileKind::Pdf, bytes));
-    let merged = merge(&documents).unwrap();
+    let merged = merge(documents.to_vec()).unwrap();
     // `merge` lets go of its documents, so the same is done again with one that stays open.
-    let held = open(FileKind::Pdf, &documents[1].1).ok();
+    let held = open(FileKind::Pdf, documents[1].1.clone()).ok();
     let held: Vec<_> = held.map(|document| (0, document)).into_iter().collect();
     if let Drawn::Finished(bytes) = draw_all(&held).unwrap() {
         assert!(different_documents(&bytes, &held).unwrap().is_empty());
@@ -97,21 +97,4 @@ fn a_damaged_note_leaves_its_document_out_only_if_it_shows_and_never_closes_the_
             assert_eq!(thread.join().unwrap(), Some(expected), "{name}");
         }
     });
-}
-
-#[test]
-fn a_jpeg_goes_in_byte_for_byte() {
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../fixtures/corpus/v1/jordan/passport-photo.jpg"
-    );
-    let jpeg = std::fs::read(path).unwrap();
-    // The picture itself, without the header at its start.
-    let picture = &jpeg[jpeg.len() / 4..jpeg.len() - 2];
-    let has_picture = |pdf: &[u8]| pdf.windows(picture.len()).any(|bytes| bytes == picture);
-    let photo = merge(&[(FileKind::Jpeg, jpeg.clone())]).unwrap();
-    assert!(has_picture(&photo.bytes));
-    // And from a PDF that holds it, such as a scan.
-    let scan = merge(&[(FileKind::Pdf, photo.bytes)]).unwrap();
-    assert!(has_picture(&scan.bytes));
 }

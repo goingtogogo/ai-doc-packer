@@ -224,7 +224,20 @@ fn draw_image(
 ) -> Result<Pixels, PreviewError> {
     let turned = size.turned(turns);
     let (width, height) = size_in_pixels(turned, width_px.min(turned.width as u32))?;
-    let longest = CFNumber::new_i32(width.max(height) as i32);
+    let image = upright_image(source, width.max(height)).ok_or(PreviewError::CantShow)?;
+    // A damaged HEIC gives an image with no pixels, and drawing it would leave a blank page.
+    let provider = CGImage::data_provider(Some(&image));
+    if CGDataProvider::data(provider.as_deref()).is_none() {
+        return Err(PreviewError::CantShow);
+    }
+    draw_on_white((width, height), turns, |context, area| {
+        CGContext::draw_image(Some(context), area, Some(&image));
+    })
+}
+
+/// Decodes straight to this size and turns a phone photo the right way up.
+pub(crate) fn upright_image(source: &CGImageSource, longest: u32) -> Option<CFRetained<CGImage>> {
+    let longest = CFNumber::new_i32(longest as i32);
     let yes = CFBoolean::new(true);
     // SAFETY: reads immutable ImageIO constants.
     let keys = unsafe {
@@ -236,18 +249,8 @@ fn draw_image(
     };
     let values: [&CFType; 3] = [yes, yes, &longest];
     let options = CFDictionary::from_slices(&keys, &values);
-    // Decodes straight to this size and turns a phone photo the right way up.
     // SAFETY: the options hold the types ImageIO documents for those keys.
-    let image = unsafe { source.thumbnail_at_index(0, Some(options.as_opaque())) }
-        .ok_or(PreviewError::CantShow)?;
-    // A damaged HEIC gives an image with no pixels, and drawing it would leave a blank page.
-    let provider = CGImage::data_provider(Some(&image));
-    if CGDataProvider::data(provider.as_deref()).is_none() {
-        return Err(PreviewError::CantShow);
-    }
-    draw_on_white((width, height), turns, |context, area| {
-        CGContext::draw_image(Some(context), area, Some(&image));
-    })
+    unsafe { source.thumbnail_at_index(0, Some(options.as_opaque())) }
 }
 
 /// Runs `draw` on a white bitmap of this size and returns its pixels. White, as pages and

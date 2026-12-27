@@ -1,14 +1,14 @@
 //! Forms filled in with the app and then exported in a pack (#113 with ADR 0010).
 
-use pdf_extract::{Document, Object};
+use pdf_extract::{Dictionary, Document, Object, Permissions, Stream};
 
 use super::*;
-use crate::extract::pdf::tests::save;
+use crate::extract::pdf::tests::{build_pdf, save};
 use crate::extract::{Page as TextPage, pdf_pages};
 use crate::preview::form_tests::{
-    ANSWERS, DRAWN, TICK, area_of, at, form_pdf, id, ink, ink_in, question, text,
+    ANSWERS, DRAWN, TICK, area_of, at, form_pdf, id, ink, ink_in, protected, question, text,
 };
-use crate::preview::{Area, BoxId, Value, fill};
+use crate::preview::{Area, BoxId, PreviewFile, Value, fill};
 
 const CHOICE: usize = 3;
 
@@ -49,7 +49,7 @@ fn merge_all(forms: &[&[u8]]) -> Vec<u8> {
         .iter()
         .map(|form| (FileKind::Pdf, form.to_vec()))
         .collect();
-    let merged = merge(&documents).unwrap();
+    let merged = merge(documents).unwrap();
     assert_eq!(merged.skipped, []);
     // `form_pdf` always makes two pages.
     assert_eq!(merged.pages, 2 * forms.len());
@@ -201,7 +201,7 @@ fn a_page_shows_the_notes_that_show_on_screen() {
 }
 
 fn is_noticed(document: &[u8], finished: &[u8]) -> bool {
-    let document = open(FileKind::Pdf, document).ok().unwrap();
+    let document = open(FileKind::Pdf, document.to_vec()).ok().unwrap();
     let finished = merge_all(&[finished]);
     let different = different_documents(&finished, &[(5, document)]).unwrap();
     if !different.is_empty() {
@@ -254,7 +254,7 @@ fn a_form_with_a_tick_that_apps_disagree_about_is_left_out_and_named() {
         let form = form_pdf(&["/Subtype /Link /Rect [0 0 9 9]"], &[&boxes(entries)]);
         let documents = [&good, &form].map(|form| (FileKind::Pdf, form.clone()));
         let expected = is_unclear.then_some((1, ExportSkip::UnclearTick));
-        let skipped = merge(&documents).unwrap().skipped;
+        let skipped = merge(documents.to_vec()).unwrap().skipped;
         assert_eq!(skipped, Vec::from_iter(expected), "{entries}");
     }
     // PDFKit leaves out the box without a place, so the order alone is not enough.
@@ -295,4 +295,136 @@ fn an_open_comment_stays_out_and_its_icon_and_the_answers_stay() {
         height: 0.1,
     };
     assert!(ink_in(&merged, 0, icon) > 10);
+}
+
+/// `form` with another look for its first box, in the form's own font.
+fn with_text_look(form: &[u8], look: &str) -> Vec<u8> {
+    let mut doc = Document::load_mem(form).unwrap();
+    let mut entries = Dictionary::new();
+    entries.set("Type", "XObject");
+    entries.set("Subtype", "Form");
+    entries.set("BBox", [0, 0, 200, 20].map(Object::from).to_vec());
+    let content = format!("/Tx BMC q BT /Helv 12 Tf 0 g 2 6 Td ({look}) Tj ET Q EMC");
+    let look = doc.add_object(Stream::new(entries, content.into_bytes()));
+    let first_box = doc.get_dictionary_mut((8, 0)).unwrap();
+    let looks = Dictionary::from_iter([("N", Object::Reference(look))]);
+    first_box.set("AP", looks);
+    save(&mut doc)
+}
+
+/// PDFKit draws the value, and other apps show the look.
+#[test]
+fn a_form_with_a_text_that_apps_disagree_about_is_left_out_and_named() {
+    let good = form_pdf(&[&at(0, TICK)], &[]);
+    for (value, look, is_unclear) in [
+        ("", "Look only 900", true),
+        ("/V ()", "Look only 900", true),
+        ("/V (100)", "Look says 900", true),
+        ("/V (Anna)", "Boris", true),
+        ("/V (1234.5)", "GBP 1,234.50", false),
+        ("/V (2026-12-26)", "26 Dec 2026", false),
+        ("/V (Anna)", "Anna", false),
+        // Other apps then make the look from the value.
+        ("/V (Anna)", "", false),
+        ("", "", false),
+        ("/V (secret) /Ff 8192", "******", false),
+    ] {
+        let form = form_pdf(&[&at(0, &format!("/FT /Tx /T (t) {value}"))], &[]);
+        let form = with_text_look(&form, look);
+        let locked = protected(&form, Permissions::PRINTABLE);
+        let documents = vec![
+            (FileKind::Pdf, good.clone()),
+            (FileKind::Pdf, form),
+            (FileKind::Pdf, locked),
+        ];
+        let skipped = merge(documents).unwrap().skipped;
+        let expected = [1, 2].map(|index| (index, ExportSkip::UnclearText));
+        let expected = if is_unclear { &expected[..] } else { &[] };
+        assert_eq!(skipped, expected, "{value} and {look}");
+    }
+}
+
+#[test]
+fn a_long_answer_that_runs_out_of_its_box_is_the_same_answer() {
+    let long = "A very long answer ".repeat(20);
+    let form = form_pdf(&[&at(0, &format!("/FT /Tx /T (t) /V ({long})"))], &[]);
+    merge_all(&[&with_text_look(&form, &long)]);
+}
+
+/// PDFKit opens it, but it is not known what other apps show.
+#[test]
+fn a_form_that_could_not_be_checked_is_not_called_damaged() {
+    let damaged_end = |mut pdf: Vec<u8>| {
+        pdf.extend([b' '; 3000]);
+        pdf
+    };
+    let ticked = damaged_end(form_pdf(&[&at(0, TICK)], &[]));
+    let plain = damaged_end(form_pdf(&[], &[]));
+    assert!(Document::load_mem(&ticked).is_err() && Document::load_mem(&plain).is_err());
+    let documents = [ticked, plain].map(|pdf| (FileKind::Pdf, pdf));
+    let merged = merge(documents.to_vec()).unwrap();
+    assert_eq!(merged.skipped, [(0, ExportSkip::Unchecked)]);
+    assert_eq!(merged.pages, 2);
+}
+
+/// macOS leaves the missing pages out or draws blank ones.
+#[test]
+fn a_pdf_whose_pages_do_not_add_up_is_left_out() {
+    let pages = [Some("words"); 6];
+    let mut missing_page = build_pdf(&pages);
+    let third = missing_page.get_pages()[&3];
+    missing_page.objects.remove(&third);
+    let mut too_few = build_pdf(&pages);
+    let tree = too_few.catalog().unwrap().get(b"Pages").unwrap();
+    let tree = tree.as_reference().unwrap();
+    too_few.get_dictionary_mut(tree).unwrap().set("Count", 4);
+    // Its ticks can't be matched with the pages.
+    let unclear = at(
+        0,
+        "/FT /Btn /T (t) /V /Off /AS /Ja /AP << /N << /Ja 6 0 R /Off 7 0 R >> >>",
+    );
+    let mut no_type = Document::load_mem(&form_pdf(&[], &[&unclear])).unwrap();
+    let first = no_type.get_pages()[&1];
+    no_type.get_dictionary_mut(first).unwrap().remove(b"Type");
+    let good = build_pdf(&pages);
+    let documents =
+        [good, missing_page, too_few, no_type].map(|mut doc| (FileKind::Pdf, save(&mut doc)));
+
+    let merged = merge(documents.to_vec()).unwrap();
+
+    let expected = [1, 2, 3].map(|index| (index, ExportSkip::Unreadable));
+    assert_eq!(merged.skipped, expected);
+    assert_eq!(merged.pages, 6);
+}
+
+#[test]
+fn a_cropped_page_shows_only_what_the_reader_sees() {
+    let mut doc =
+        Document::load_mem(&form_pdf(&[&at(0, "/FT /Tx /T (t) /V (hello)")], &[])).unwrap();
+    let page = doc.get_pages()[&1];
+    let page = doc.get_dictionary_mut(page).unwrap();
+    // Its box is at 50 to 250 and 760 to 780.
+    page.set("CropBox", [40, 700, 300, 800].map(Object::from).to_vec());
+    let form = save(&mut doc);
+    for degrees in [0, 90, 180, 270] {
+        let form = turned(&form, degrees);
+        let merged = merge_all(&[&form]);
+        let sizes = |pdf: &[u8]| PreviewFile::from_pdf(pdf).unwrap().page_sizes();
+        assert_eq!(sizes(&merged), sizes(&form));
+        assert_same(&merged, 0, &form, 1);
+        assert!(ink(&form, id(0)) > 50);
+    }
+}
+
+/// PDFKit draws a very thick frame in another place on screen than in a PDF.
+#[test]
+fn a_document_that_would_look_different_is_left_out_and_the_others_stay() {
+    let good = form_pdf(&[&at(0, TICK)], &[]);
+    let frame = "/BS << /W 30 /S /S >> /MK << /BC [0 0 0] >>";
+    let thick = format!("/Subtype /Widget /FT /Tx /T (t) /F 4 /Rect [200 300 400 500] {frame}");
+    let thick = form_pdf(&[&thick], &[]);
+    let documents = [&good, &thick, &good].map(|pdf| (FileKind::Pdf, pdf.clone()));
+    let merged = merge(documents.to_vec()).unwrap();
+    assert_eq!(merged.skipped, [(1, ExportSkip::LooksDifferent)]);
+    assert_eq!(merged.pages, 4);
 }

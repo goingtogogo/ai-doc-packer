@@ -400,7 +400,7 @@ fn the_old_second_copy_of_the_form_is_not_kept() {
     }
 }
 
-fn protected(pdf: &[u8], permissions: Permissions) -> Vec<u8> {
+pub(crate) fn protected(pdf: &[u8], permissions: Permissions) -> Vec<u8> {
     let mut doc = Document::load_mem(pdf).unwrap();
     let file_id = Object::string_literal("a1b2c3d4e5f6a7b8");
     doc.trailer.set("ID", vec![file_id.clone(), file_id]);

@@ -6,7 +6,7 @@ use rusqlite_migration::Migrations;
 
 /// Schema changes, applied in order. The database's `user_version` counts how many have
 /// run, so opening an older database brings it up to date. Only ever append to this list.
-pub(super) const MIGRATIONS: [&str; 10] = [
+pub(super) const MIGRATIONS: [&str; 11] = [
     // 1. mtime_ns: nanoseconds since the Unix epoch, so an unchanged file compares equal
     // exactly. indexed_at: seconds since the Unix epoch.
     "CREATE TABLE files (
@@ -150,6 +150,12 @@ pub(super) const MIGRATIONS: [&str; 10] = [
         hash         TEXT NOT NULL,
         PRIMARY KEY (operation_id, path)
     );",
+    // 11. What index runs saw at the path of an exported PDF (#113): its size and time, or that
+    // it is gone. The hashes are those of the PDF after the user signed it.
+    "ALTER TABLE exports ADD COLUMN size INTEGER;
+    ALTER TABLE exports ADD COLUMN mtime_ns INTEGER;
+    ALTER TABLE exports ADD COLUMN gone INTEGER NOT NULL DEFAULT 0;
+    CREATE TABLE export_hashes (hash TEXT PRIMARY KEY NOT NULL);",
 ];
 
 /// Run every migration the database has not seen yet, in one transaction.

@@ -278,15 +278,20 @@ change: documents are labelled up front, so search and answers are fast.
    the one the apply made (same device and inode). Undo keeps a copy whose source is gone or
    changed, so it never removes the last copy of a document. A file it cannot delete is kept
    and reported; the undo goes on. Kept files are reported with the reason (ADR 0004).
-   - **Export as PDF** (app, macOS only) joins the plan's documents into one new PDF named after
+   - **Export as PDF** (app, macOS only) puts the plan's documents into one new PDF named after
      the pack, in a folder the user picks; Apply is not needed first. No cover page. Photos go
-     on A4 pages. Every page is drawn into the new PDF as the preview shows it, with its notes and
-     form answers, but without open comment windows. Text can still be selected and searched; links and editable form boxes are
-     lost. A picture of each finished page is compared with the document's own. Built locally
-     with PDFKit; no model sees it. A file that is locked, damaged or would look different is
-     skipped and named, and so is a form with a tick that shows in some apps and not in others. It is logged, written and undone like an apply. Undo keeps the PDF if any
-     document in it is gone or changed since, as it may hold the last copy. The index skips it,
-     so it is never classified or put in another pack.
+     on A4 pages, without their hidden details (place, phone, author, comments). Every page is
+     drawn into the new PDF as the preview shows it, with its notes and form answers, but without
+     open comment windows. Text can still be selected and searched, and so can text that the
+     original holds but does not show (cropped away or invisible). Links and editable form boxes
+     are lost. A picture of each finished page is compared with the document's own. Built locally
+     with PDFKit; no model sees it.
+     Left out and named, with the reason: a file that is locked, damaged or cut short; one that
+     would look different; and a form where the value of a tick or text box and its look
+     disagree, as other apps would show another answer. "1234.5" and "GBP 1,234.50" agree.
+     It is logged, written and undone like an apply. Undo keeps the PDF if any document in it is
+     gone or changed since, as it may hold the last copy. The index skips it, so it is never
+     classified or put in another pack.
 
 ### Fallback chain
 The chain applies to classify calls only. An image call has 60 s and no retry or fallback: if it

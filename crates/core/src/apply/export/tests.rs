@@ -130,6 +130,50 @@ fn an_export_that_takes_the_place_of_an_indexed_file_settles_after_one_index_run
     assert!(s.db.matches_disk(&[&s.docs]).unwrap());
 }
 
+fn indexed(db: &IndexDb) -> Vec<String> {
+    let files = db.current_files().unwrap();
+    let names = files.iter().map(|file| crate::index::file_name(&file.path));
+    names.collect()
+}
+
+#[test]
+fn an_export_that_was_signed_and_then_renamed_is_never_indexed() {
+    let mut s = setup();
+    let (_, file) = save(&s.db, "Pack", &s.docs, b"merged", &[]).unwrap();
+    s.db.reindex(&[&s.docs]).unwrap();
+    fs::write(&file.path, b"merged and signed").unwrap();
+    // Or no index run would see the signed one.
+    assert!(!s.db.matches_disk(&[&s.docs]).unwrap());
+    s.db.reindex(&[&s.docs]).unwrap();
+    assert!(s.db.matches_disk(&[&s.docs]).unwrap());
+
+    fs::rename(&file.path, s.docs.join("signed.pdf")).unwrap();
+    s.db.reindex(&[&s.docs]).unwrap();
+
+    assert!(indexed(&s.db).is_empty());
+    assert!(s.db.matches_disk(&[&s.docs]).unwrap());
+}
+
+#[test]
+fn a_document_saved_where_a_deleted_export_was_is_indexed() {
+    let mut s = setup();
+    let (_, file) = save(&s.db, "Pack", &s.docs, b"merged", &[]).unwrap();
+    s.db.reindex(&[&s.docs]).unwrap();
+    fs::remove_file(&file.path).unwrap();
+    assert!(!s.db.matches_disk(&[&s.docs]).unwrap());
+    s.db.reindex(&[&s.docs]).unwrap();
+    assert!(s.db.matches_disk(&[&s.docs]).unwrap());
+
+    fs::write(&file.path, b"my own document").unwrap();
+    s.db.reindex(&[&s.docs]).unwrap();
+
+    assert_eq!(indexed(&s.db), ["pack.pdf"]);
+    // Put back from the Trash, the pack is still a pack.
+    fs::write(&file.path, b"merged").unwrap();
+    s.db.reindex(&[&s.docs]).unwrap();
+    assert!(indexed(&s.db).is_empty());
+}
+
 #[test]
 fn a_missing_source_writes_nothing() {
     let s = setup();
@@ -160,7 +204,8 @@ fn off_macos_the_export_is_refused_and_writes_nothing() {
 #[cfg(target_os = "macos")]
 mod macos {
     use super::*;
-    use crate::apply::merge_pdf::convert_image;
+    use crate::apply::merge_pdf::image::convert_image;
+    use crate::apply::merge_pdf::photo_tests::jpeg_of;
     use crate::extract::pdf::tests::{build_pdf, save as pdf_bytes};
     use crate::extract::render::tests::Pixels;
     use crate::extract::{CoreGraphicsRenderer, Page, PdfRenderer as _, pdf_pages};
@@ -212,21 +257,7 @@ mod macos {
 
     /// A landscape JPEG, black on the left half and white on the right.
     fn half_black_jpeg() -> Vec<u8> {
-        let (width, height) = (400u32, 200u32);
-        let size = 54 + width * height * 3;
-        // An uncompressed BMP is a 54-byte header and the pixels; ImageIO makes it a JPEG.
-        let mut bmp = b"BM".to_vec();
-        for value in [size, 0, 54, 40, width, height] {
-            bmp.extend(value.to_le_bytes());
-        }
-        bmp.extend([1, 0, 24, 0]);
-        bmp.extend([0; 24]);
-        for _ in 0..height {
-            for x in 0..width {
-                bmp.extend([if x < width / 2 { 0 } else { 255 }; 3]);
-            }
-        }
-        convert_image(&bmp, "public.jpeg").unwrap()
+        jpeg_of(400, 200, |x, _| if x < 200 { [0; 3] } else { [255; 3] })
     }
 
     /// `jpeg` with an EXIF block that holds only the orientation, as a phone writes it.
@@ -448,7 +479,11 @@ mod macos {
         );
 
         let only_damaged = export_pdf(&s.db, &s.plan(&[("a.pdf", damaged())]), &s.out);
-        assert!(matches!(only_damaged, Err(ExportError::NothingToExport)));
+        let Err(ExportError::NothingToExport(skipped)) = only_damaged else {
+            panic!("{only_damaged:?}");
+        };
+        assert_eq!(skipped[0].source, s.docs.join("a.pdf"));
+        assert_eq!(skipped[0].reason, ExportSkip::Unreadable);
         assert_eq!(names(&s.out), ["uk-visa-application.pdf"]);
     }
 
@@ -459,7 +494,7 @@ mod macos {
 
         let result = export_pdf(&s.db, &plan, &s.out);
 
-        assert!(matches!(result, Err(ExportError::NothingToExport)));
+        assert!(matches!(result, Err(ExportError::NothingToExport(_))));
         assert!(names(&s.out).is_empty());
         assert_eq!(s.db.latest_apply().unwrap(), None);
     }
@@ -474,5 +509,28 @@ mod macos {
 
         assert!(report.skipped.is_empty());
         assert!(has_text(&exported_pages(&report)[0], "Bank statement"));
+    }
+
+    /// The same photo twice, with another one in between.
+    #[test]
+    fn photos_keep_their_order_and_one_file_can_be_in_the_pack_twice() {
+        let s = setup();
+        let photo = |shade: u8| jpeg_of(200, 300, move |_, _| [shade; 3]);
+        let (dark, light) = (photo(40), photo(200));
+        let mut plan = s.plan(&[("dark.jpg", dark), ("light.jpg", light)]);
+        plan.items.push(plan.items[0].clone());
+
+        let report = export_pdf(&s.db, &plan, &s.out).unwrap();
+
+        assert_eq!((report.pages, report.skipped.len()), (3, 0));
+        let shades = [1, 2, 3].map(|page| {
+            let pixels = render(&report, page);
+            pixels.rgbx[(pixels.height / 2 * pixels.width + pixels.width / 2) * 4]
+        });
+        assert!(
+            shades[0] < 80 && shades[1] > 160 && shades[2] < 80,
+            "{shades:?}"
+        );
+        assert_eq!(undo(&s.db, report.operation_id).unwrap().removed.len(), 1);
     }
 }

@@ -4,7 +4,9 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, bail};
-use doc_packer_core::apply::export::{ExportError, ExportReport, ExportSkip, export_pdf};
+use doc_packer_core::apply::export::{
+    ExportError, ExportReport, ExportSkip, SkippedDocument, export_pdf,
+};
 use doc_packer_core::apply::{
     ApplyError, ApplyPlan, KeepReason, PlanItem, UndoReport, apply, undo,
 };
@@ -94,25 +96,31 @@ pub fn export_saved_plan(db_path: &Path, plan_id: i64, pack: &Pack, target: &Pat
         },
         Err(err) => ApplyOutcome {
             operation_id: None,
-            lines: vec![no_pdf_text(err)],
+            lines: no_pdf_lines(err),
             failed: true,
         },
     }
 }
 
-fn no_pdf_text(err: anyhow::Error) -> String {
+fn no_pdf_lines(err: anyhow::Error) -> Vec<String> {
     let err = match err.downcast::<ExportError>() {
+        Ok(ExportError::NothingToExport(skipped)) => {
+            let mut lines =
+                vec!["No PDF was made, as none of the documents can go into it.".into()];
+            lines.extend(skipped.iter().map(skip_line));
+            return lines;
+        }
         Ok(ExportError::NotSaved(SkipReason::Failed(_))) => {
-            return "The PDF could not be saved; try again.".into();
+            return vec!["The PDF could not be saved; try again.".into()];
         }
         Ok(ExportError::NotSaved(reason)) => {
-            return format!("The pack PDF: {}.", skip_text("saved", &reason));
+            return vec![format!("The pack PDF: {}.", skip_text("saved", &reason))];
         }
         Ok(ExportError::Apply(err)) => err.into(),
         Ok(other) => other.into(),
         Err(err) => err,
     };
-    format!("No PDF was made: {}", error_text(&err))
+    vec![format!("No PDF was made: {}", error_text(&err))]
 }
 
 fn export_lines(report: &ExportReport, not_ok: usize) -> Vec<String> {
@@ -125,28 +133,34 @@ fn export_lines(report: &ExportReport, not_ok: usize) -> Vec<String> {
         report.file.path.display(),
         size_text(report.size)
     )];
-    for skip in &report.skipped {
-        let reason = match skip.reason {
-            ExportSkip::Locked => {
-                "it is locked with a password. Save a copy without the password, then ask for the pack again"
-            }
-            ExportSkip::Unreadable => {
-                "it is damaged and could not be read. Get a new copy of it, then ask for the pack again"
-            }
-            ExportSkip::UnclearTick => {
-                "a tick in it shows in some apps and not in others. Check its ticks, then send this document separately"
-            }
-            ExportSkip::LooksDifferent => {
-                "a page of it would not look the same there. Send this document separately"
-            }
-        };
-        lines.push(format!(
-            "{} is not in the PDF: {reason}.",
-            file_name(&skip.source)
-        ));
-    }
+    lines.extend(report.skipped.iter().map(skip_line));
     lines.extend(not_ok_line(not_ok));
     lines
+}
+
+/// Why a document is not in the PDF, and what to do about it.
+fn skip_line(skip: &SkippedDocument) -> String {
+    let reason = match skip.reason {
+        ExportSkip::Locked => {
+            "it is locked with a password. Save a copy without the password, then ask for the pack again"
+        }
+        ExportSkip::Unreadable => {
+            "it is damaged, and not all of it can be read. Get a new copy of it, then ask for the pack again"
+        }
+        ExportSkip::UnclearTick => {
+            "a tick in it shows in some apps and not in others. Check its ticks, then send this document separately"
+        }
+        ExportSkip::UnclearText => {
+            "the text in one of its boxes is not the same in every app. Check what its boxes say, then send this document separately"
+        }
+        ExportSkip::Unchecked => {
+            "its form boxes could not be checked. Look through them, then send this document separately"
+        }
+        ExportSkip::LooksDifferent => {
+            "a page of it would not look the same there. Send this document separately"
+        }
+    };
+    format!("{} is not in the PDF: {reason}.", file_name(&skip.source))
 }
 
 /// "840 KB" or "3.4 MB", counted in thousands as Finder and upload forms do.
@@ -564,7 +578,7 @@ requirements:
 
     #[test]
     fn a_pdf_that_cannot_be_saved_says_what_to_do() {
-        let text = |reason| no_pdf_text(ExportError::NotSaved(reason).into());
+        let text = |reason| no_pdf_lines(ExportError::NotSaved(reason).into()).concat();
         assert_eq!(
             text(SkipReason::DiskFull),
             "The pack PDF: not saved, the disk is full; free some space, then try again."
@@ -599,15 +613,15 @@ requirements:
             pages: 1,
             size: 3_440_000,
             skipped: vec![
-                doc_packer_core::apply::export::SkippedDocument {
+                SkippedDocument {
                     source: PathBuf::from("/docs/statement.pdf"),
                     reason: ExportSkip::Locked,
                 },
-                doc_packer_core::apply::export::SkippedDocument {
+                SkippedDocument {
                     source: PathBuf::from("/docs/form.pdf"),
                     reason: ExportSkip::LooksDifferent,
                 },
-                doc_packer_core::apply::export::SkippedDocument {
+                SkippedDocument {
                     source: PathBuf::from("/docs/ticks.pdf"),
                     reason: ExportSkip::UnclearTick,
                 },
@@ -620,6 +634,31 @@ requirements:
                 "statement.pdf is not in the PDF: it is locked with a password. Save a copy without the password, then ask for the pack again.",
                 "form.pdf is not in the PDF: a page of it would not look the same there. Send this document separately.",
                 "ticks.pdf is not in the PDF: a tick in it shows in some apps and not in others. Check its ticks, then send this document separately.",
+            ]
+        );
+    }
+
+    #[test]
+    fn when_every_document_is_left_out_each_is_named_with_its_true_reason() {
+        let skipped = [
+            ("ticks.pdf", ExportSkip::UnclearTick),
+            ("text.pdf", ExportSkip::UnclearText),
+            ("form.pdf", ExportSkip::Unchecked),
+            ("cut.jpg", ExportSkip::Unreadable),
+        ];
+        let skipped = skipped.map(|(name, reason)| SkippedDocument {
+            source: Path::new("/docs").join(name),
+            reason,
+        });
+        let lines = no_pdf_lines(ExportError::NothingToExport(skipped.to_vec()).into());
+        assert_eq!(
+            lines,
+            [
+                "No PDF was made, as none of the documents can go into it.",
+                "ticks.pdf is not in the PDF: a tick in it shows in some apps and not in others. Check its ticks, then send this document separately.",
+                "text.pdf is not in the PDF: the text in one of its boxes is not the same in every app. Check what its boxes say, then send this document separately.",
+                "form.pdf is not in the PDF: its form boxes could not be checked. Look through them, then send this document separately.",
+                "cut.jpg is not in the PDF: it is damaged, and not all of it can be read. Get a new copy of it, then ask for the pack again.",
             ]
         );
     }

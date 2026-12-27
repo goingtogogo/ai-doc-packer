@@ -13,7 +13,7 @@ use objc2_core_graphics::CGContext;
 use objc2_pdf_kit::{PDFAnnotation, PDFDisplayBox, PDFPage};
 
 use super::{
-    Content, Page, draw_image, draw_signature, draw_with_notes, is_comment_window, is_signature,
+    Content, Page, draw_signature, draw_with_notes, image, is_comment_window, is_signature,
     shown_notes,
 };
 use crate::preview::{
@@ -48,9 +48,11 @@ fn compare(page: &Page, new: &Page) -> Option<bool> {
     };
     let after = pixels(new.size, |context| draw_plain(new_page, context))?;
     let (pdf_page, notes) = match &page.content {
-        Content::Image(image, turns) => {
+        Content::Photo(photo) => {
+            let longest = size_in_pixels(page_size(page.size), WIDTH).ok()?;
+            let longest = longest.0.max(longest.1);
             let before = pixels(page.size, |context| {
-                draw_image(image, *turns, page.size, context);
+                image::draw_as_preview(photo, page.size, longest, context);
             })?;
             let is_near = || Picture::of(&before).is_near(&Picture::of(&after), &[]);
             return Some(before == after || is_near());
@@ -113,19 +115,26 @@ fn draw_plain(page: &PDFPage, context: &CGContext) {
     unsafe { page.drawWithBox_toContext(PDFDisplayBox::CropBox, context) };
 }
 
-fn pixels(size: CGSize, draw: impl FnOnce(&CGContext)) -> Option<Pixels> {
-    let page = PageSize {
+fn page_size(size: CGSize) -> PageSize {
+    PageSize {
         width: size.width,
         height: size.height,
-    };
-    let pixels = draw_on_white(size_in_pixels(page, WIDTH).ok()?, 0, |context, area| {
-        CGContext::scale_ctm(
-            Some(context),
-            area.size.width / size.width,
-            area.size.height / size.height,
-        );
-        draw(context);
-    });
+    }
+}
+
+fn pixels(size: CGSize, draw: impl FnOnce(&CGContext)) -> Option<Pixels> {
+    let pixels = draw_on_white(
+        size_in_pixels(page_size(size), WIDTH).ok()?,
+        0,
+        |context, area| {
+            CGContext::scale_ctm(
+                Some(context),
+                area.size.width / size.width,
+                area.size.height / size.height,
+            );
+            draw(context);
+        },
+    );
     pixels.ok()
 }
 
