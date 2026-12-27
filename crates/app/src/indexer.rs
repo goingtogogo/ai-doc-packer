@@ -273,7 +273,7 @@ pub fn run_classify(
         let left = run.files.pick(&db)?.len();
         return Ok(ClassifyOutcome::Stopped { rows, left });
     }
-    let problem = report.problem(files.len());
+    let problem = report.problem();
     Ok(ClassifyOutcome::Finished { rows, problem })
 }
 

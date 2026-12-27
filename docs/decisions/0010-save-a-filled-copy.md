@@ -25,12 +25,13 @@ document with new bytes, so it needs its own decision.
   signature. An empty signature box is fine.
 - **Undo never removes a filled copy.** It is the only place that holds what the user typed, also
   when the file is unchanged. When ⌘Z reaches it, nothing is deleted and that step is used up. The
-  footer names the copy and says it can be deleted in Finder. The next ⌘Z goes on to the step
-  before it.
+  footer says that the copy was kept and can be deleted in Finder, and names it on hover. The next
+  ⌘Z goes on to the step before it.
 - **Clean-up at the next start** never deletes a filled copy that may be whole. The log holds the
   hash and size of the finished bytes before the file exists. A hidden file is removed only if it
   is shorter than that and has no end of a PDF (`%%EOF`), or if the same copy is there under its
-  real name. Any other one stays, also if the user edited it, and the footer says where it is.
+  real name. Any other one stays, also if the user edited it, and the footer says so, with
+  its place on hover.
 
 ## Consequences
 - The app can now make a document that did not exist before, but only when the user asks.

@@ -223,9 +223,9 @@ Text, search, links, forms and thumbnails are for PDFs. Printing and rotating al
     macOS's own thread, where an error would close the app.
   - Every change makes a new PDF in memory from the original's bytes, and reads it back: every
     other box must read as before. A tick or a choice that can't go in goes back; a text stays in
-    its box, marked red, and must be changed or cleared before saving. The column, the footer and
-    the print message say so in the same words. The other values stay. A PDF with changed values
-    that are still "live" is never kept.
+    its box, marked red, and must be changed or cleared before saving. The column and the print
+    message say so in the same words; the footer says it shorter, with those words on hover. The
+    other values stay. A PDF with changed values that are still "live" is never kept.
   - If another app edits, moves or deletes the file while something is not saved, the column stays
     on the version the user filled in. Pages, text and search then come from its bytes in memory.
   - If the user renames the file in the list, the filled copy gets the new name.

@@ -14,7 +14,7 @@ use gpui_kit::component::ActiveTheme as _;
 
 use crate::file_list::FileList;
 use crate::finder;
-use crate::footer::FooterMessage;
+use crate::footer::{Cause, FooterMessage};
 use crate::rows::Row;
 use crate::tree::{Line, LineKind, Tree};
 use doc_packer_core::index::file_name;
@@ -108,8 +108,13 @@ impl FileList {
             finder::put_on_pasteboard(&files);
         }
         self.clipboard = Some(Clipboard { files, cut });
-        self.library
-            .update(cx, |library, cx| library.show(message, cx));
+        self.library.update(cx, |library, cx| {
+            // How an action that still runs went must show too.
+            if !library.is_acting() {
+                library.file_action_starts(cx);
+            }
+            library.show(message, cx);
+        });
     }
 
     /// ⌘V: into the selected folder, or the folder of the selected file.
@@ -235,6 +240,7 @@ fn picked_message(count: usize, cut: bool) -> FooterMessage {
         false => ("paste", "Copied", "paste copies"),
     };
     FooterMessage::done(
+        Cause::FileAction,
         format!("{files} ready to {short}"),
         format!("{verb} {files}; select a folder and press ⌘V to {to} here"),
     )

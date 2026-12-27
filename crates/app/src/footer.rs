@@ -5,56 +5,79 @@ pub const DONE_LIMIT: usize = 45;
 #[cfg(test)]
 pub const PROBLEM_LIMIT: usize = 80;
 
+/// What a message is about. It stays until this is over.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Kind {
-    Done,
-    /// The app was busy when the user asked for something, so nothing was done.
-    Wait,
-    Problem,
-    /// Files are left somewhere the user may not expect, and nothing else will tell them again.
+pub enum Cause {
+    /// The user asked for something while the app worked. Over once the app is free.
+    Busy,
+    /// A move, copy, rename, save or undo. Over once the user starts the next one.
+    FileAction,
+    /// Files are left somewhere the user may not expect. Kept until they quit, as nothing else
+    /// tells them again.
     KeptFile,
-    /// Files got no label. Over once the user saves a key.
-    NotLabelled,
-    /// Over once the settings are saved.
-    SettingsNotSaved,
-    /// The chat's "Open" found no file. Over once it opens one.
+    /// Files with no label. Over once every file has one, or a key is saved.
+    Labelling,
+    /// The chat's "Open" found no file. Over once it opens one, or the user asks again.
     NotOpened,
+    /// Over with the next folder added or removed.
+    FolderList,
+    /// Over once a check or read of the folders works.
+    FoldersRead,
+    /// Items in the folders that can't be read. Over once all of them can.
+    UnreadableItems,
+    /// Over once the file list can be read.
+    ListRead,
+    /// Over once the folders are watched.
+    Watching,
+    /// Over once the settings are saved.
+    Settings,
+    /// Over only with a restart.
+    DataFolder,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FooterMessage {
+    pub cause: Cause,
+    pub is_problem: bool,
     /// What the footer shows.
     pub short: String,
     /// What it shows on hover: names, reasons and what to do.
     pub full: String,
-    pub kind: Kind,
 }
 
 impl FooterMessage {
-    pub fn new(kind: Kind, short: impl Into<String>, full: impl Into<String>) -> FooterMessage {
+    pub fn done(cause: Cause, short: impl Into<String>, full: impl Into<String>) -> FooterMessage {
         FooterMessage {
+            cause,
+            is_problem: false,
             short: short.into(),
             full: full.into(),
-            kind,
         }
     }
 
-    pub fn done(short: impl Into<String>, full: impl Into<String>) -> FooterMessage {
-        FooterMessage::new(Kind::Done, short, full)
+    pub fn problem(
+        cause: Cause,
+        short: impl Into<String>,
+        full: impl Into<String>,
+    ) -> FooterMessage {
+        FooterMessage {
+            is_problem: true,
+            ..FooterMessage::done(cause, short, full)
+        }
     }
 
-    pub fn problem(short: impl Into<String>, full: impl Into<String>) -> FooterMessage {
-        FooterMessage::new(Kind::Problem, short, full)
+    /// The answer to a click that can't work until the app is free.
+    pub fn busy(short: impl Into<String>, full: impl Into<String>) -> FooterMessage {
+        FooterMessage::done(Cause::Busy, short, full)
     }
 
-    pub fn is_problem(&self) -> bool {
-        !matches!(self.kind, Kind::Done | Kind::Wait)
+    fn is_success(&self) -> bool {
+        !self.is_problem && self.cause != Cause::Busy
     }
 
-    /// Several at once: the first one shows, or the first problem. All are on hover.
+    /// Several at once about one cause: the first one shows. All are on hover.
     pub fn join(messages: Vec<FooterMessage>) -> Option<FooterMessage> {
-        let shown = messages.iter().find(|message| message.is_problem());
-        let mut joined = shown.or(messages.first())?.clone();
+        let mut joined = messages.first()?.clone();
         let full: Vec<String> = messages.into_iter().map(|message| message.full).collect();
         joined.full = full.join("\n");
         Some(joined)
@@ -70,69 +93,107 @@ pub fn fit(text: String, shorter: impl Into<String>) -> String {
     }
 }
 
-/// What there is to tell since the user last did something.
+/// One message for each cause, and the newest success. Only file actions and kept files can
+/// have several problems: files dropped one after the other, and every kept file.
 #[derive(Debug, Default)]
 pub struct Footer {
-    /// Every problem, then the newest message if that is not one. Oldest first.
+    /// Oldest first.
     messages: Vec<FooterMessage>,
-    /// The full texts about kept files from before that. Only on hover.
-    kept_files: Vec<String>,
+    /// About kept files from before the user's last action, oldest first. They show only when
+    /// there is nothing else to say.
+    seen_kept_files: Vec<FooterMessage>,
 }
 
 impl Footer {
+    /// Anything new replaces the last success, and a problem the last one with its cause. A busy
+    /// answer replaces nothing else, as it goes again by itself.
     pub fn add(&mut self, message: FooterMessage) {
-        self.messages
-            .retain(|old| old.is_problem() && *old != message);
-        self.kept_files.retain(|old| *old != message.full);
+        let may_have_several = matches!(message.cause, Cause::FileAction | Cause::KeptFile);
+        self.messages.retain(|old| {
+            let same_cause = old.cause == message.cause;
+            if message.cause == Cause::Busy {
+                !same_cause
+            } else if old.is_success() {
+                false
+            } else if message.is_success() || may_have_several {
+                *old != message
+            } else {
+                !same_cause
+            }
+        });
+        self.seen_kept_files.retain(|old| *old != message);
         self.messages.push(message);
     }
 
-    /// The user starts something new with their files, so what was said before is over. Where
-    /// a kept file is stays on hover.
-    pub fn clear(&mut self) {
-        for message in self.messages.drain(..) {
-            if message.kind == Kind::KeptFile {
-                self.kept_files.push(message.full);
+    /// The user starts something new, so what was said about the last one of its kind is over.
+    pub fn start(&mut self, cause: Cause) {
+        self.end(cause);
+        for message in std::mem::take(&mut self.messages) {
+            if message.cause == Cause::KeptFile {
+                self.seen_kept_files.push(message);
+            } else if !message.is_success() {
+                self.messages.push(message);
             }
         }
     }
 
-    /// Drops the messages of this kind, which are over now. False if there are none.
-    pub fn forget(&mut self, kind: Kind) -> bool {
+    /// This is over. False if there was no message about it.
+    pub fn end(&mut self, cause: Cause) -> bool {
         let before = self.messages.len();
-        self.messages.retain(|message| message.kind != kind);
+        self.messages.retain(|message| message.cause != cause);
         self.messages.len() < before
     }
 
-    /// The newest problem. A success shows only if there is none; the answer to a click that
-    /// came too early shows at once, until the app is free again.
+    /// The user ran into this problem again: it shows as the newest one.
+    pub fn show_again(&mut self, cause: Cause) {
+        if let Some(at) = self.messages.iter().position(|old| old.cause == cause) {
+            let message = self.messages.remove(at);
+            self.messages.push(message);
+        }
+    }
+
+    /// A click is waiting for an answer that the app is busy.
+    pub fn is_busy(&self) -> bool {
+        self.messages
+            .iter()
+            .any(|message| message.cause == Cause::Busy)
+    }
+
+    /// The answer to a click that came too early, else the newest problem, else the newest
+    /// success, else where the last kept file is.
     pub fn text(&self) -> &str {
-        self.shown_first().next().map_or("", |first| &first.short)
+        let newest = |shows: fn(&FooterMessage) -> bool| {
+            let mut messages = self.messages.iter().rev();
+            messages.find(|message| shows(message))
+        };
+        newest(|message| message.cause == Cause::Busy)
+            .or_else(|| newest(|message| message.is_problem))
+            .or_else(|| newest(FooterMessage::is_success))
+            .or(self.seen_kept_files.last())
+            .map_or("", |message| &message.short)
     }
 
-    /// All there is to tell, the message that shows first.
+    /// All there is to tell. The way to a kept file comes early, as a very long text may not
+    /// fit on the screen.
     pub fn hover(&self) -> String {
-        let now = self.shown_first().map(|message| message.full.as_str());
-        let before = self.kept_files.iter().rev().map(String::as_str);
-        now.chain(before).collect::<Vec<_>>().join("\n")
-    }
-
-    fn shown_first(&self) -> impl Iterator<Item = &FooterMessage> {
         let mut messages: Vec<&FooterMessage> = self.messages.iter().rev().collect();
+        messages.extend(self.seen_kept_files.iter().rev());
         // A stable sort, so each group stays newest first.
-        messages.sort_by_key(|message| match message.kind {
-            Kind::Wait => 0,
-            Kind::Done => 2,
-            _ => 1,
+        messages.sort_by_key(|message| match message.cause {
+            Cause::Busy => 0,
+            Cause::KeptFile => 1,
+            _ if message.is_problem => 2,
+            _ => 3,
         });
-        messages.into_iter()
+        let full: Vec<&str> = messages.iter().map(|message| &*message.full).collect();
+        full.join("\n")
     }
 }
 
 /// Fails if the footer could not show `message` at a glance.
 #[cfg(test)]
 pub fn assert_short(message: &FooterMessage) {
-    let limit = if message.is_problem() {
+    let limit = if message.is_problem {
         PROBLEM_LIMIT
     } else {
         DONE_LIMIT
@@ -151,84 +212,109 @@ mod tests {
     use super::*;
 
     fn done(text: &str) -> FooterMessage {
-        FooterMessage::done(text, format!("{text} in full"))
+        FooterMessage::done(Cause::FileAction, text, format!("{text} in full"))
     }
 
-    fn problem(text: &str) -> FooterMessage {
-        FooterMessage::problem(text, format!("{text} in full"))
+    fn problem(cause: Cause, text: &str) -> FooterMessage {
+        FooterMessage::problem(cause, text, format!("{text} in full"))
     }
 
     #[test]
     fn a_later_success_never_hides_a_problem() {
         let mut footer = Footer::default();
-        footer.add(problem("Not copied"));
+        footer.add(problem(Cause::FileAction, "Not copied"));
         footer.add(done("Copied to visa"));
         assert_eq!(footer.text(), "Not copied");
         assert_eq!(footer.hover(), "Not copied in full\nCopied to visa in full");
     }
 
     #[test]
-    fn the_newest_problem_shows_and_older_ones_stay_on_hover() {
+    fn a_problem_is_replaced_only_by_a_newer_one_with_its_cause() {
         let mut footer = Footer::default();
-        footer.add(problem("First"));
-        footer.add(problem("Second"));
-        assert_eq!(footer.text(), "Second");
-        assert_eq!(footer.hover(), "Second in full\nFirst in full");
+        footer.add(problem(Cause::Labelling, "3 not labelled"));
+        footer.add(problem(Cause::Watching, "Not watched"));
+        footer.add(problem(Cause::Labelling, "1 not labelled"));
+        assert_eq!(footer.text(), "1 not labelled");
+        assert_eq!(
+            footer.hover(),
+            "1 not labelled in full\nNot watched in full"
+        );
 
-        // The same one again, as from a disk that still can't be read.
-        footer.add(problem("First"));
-        assert_eq!(footer.hover(), "First in full\nSecond in full");
+        // Two drops, one after the other: both must be told.
+        footer.add(problem(Cause::FileAction, "a not copied"));
+        footer.add(problem(Cause::FileAction, "b not copied"));
+        assert!(footer.hover().starts_with("b not copied in full\na not"));
     }
 
     #[test]
-    fn a_new_success_replaces_the_old_one_and_a_new_start_clears_all() {
+    fn a_new_start_ends_only_its_own_problems_and_the_last_success() {
         let mut footer = Footer::default();
         assert_eq!((footer.text(), footer.hover().as_str()), ("", ""));
+        footer.add(problem(Cause::Watching, "Not watched"));
+        footer.add(problem(Cause::FileAction, "Not moved"));
+        footer.add(done("Copied to visa"));
+        footer.start(Cause::FileAction);
+        assert_eq!(footer.text(), "Not watched");
+        assert_eq!(footer.hover(), "Not watched in full");
+
+        assert!(footer.end(Cause::Watching));
+        assert!(!footer.end(Cause::Watching));
+        assert_eq!(footer.text(), "");
         footer.add(done("Copied to visa"));
         footer.add(done("Renamed"));
-        assert_eq!(footer.text(), "Renamed");
         assert_eq!(footer.hover(), "Renamed in full");
-
-        footer.add(problem("Not moved"));
-        footer.clear();
-        footer.add(done("Moved to visa"));
-        assert_eq!(footer.text(), "Moved to visa");
-        assert_eq!(footer.hover(), "Moved to visa in full");
     }
 
     #[test]
-    fn where_a_kept_file_is_stays_on_hover_after_the_next_action() {
+    fn a_kept_file_shows_again_when_there_is_nothing_else_to_say() {
         let mut footer = Footer::default();
-        let kept = FooterMessage::new(Kind::KeptFile, "Kept", "It is in /docs/.part");
+        let kept = problem(Cause::KeptFile, "Kept");
         footer.add(kept.clone());
-        footer.clear();
+        footer.start(Cause::FileAction);
         footer.add(done("Renamed"));
         assert_eq!(footer.text(), "Renamed");
-        assert_eq!(footer.hover(), "Renamed in full\nIt is in /docs/.part");
-        footer.clear();
-        assert_eq!(footer.hover(), "It is in /docs/.part");
+        assert_eq!(footer.hover(), "Kept in full\nRenamed in full");
+        footer.start(Cause::FileAction);
+        assert_eq!(footer.text(), "Kept");
         footer.add(kept);
-        assert_eq!(footer.hover(), "It is in /docs/.part");
+        assert_eq!(footer.hover(), "Kept in full", "told once");
+    }
+
+    #[test]
+    fn the_way_to_a_kept_file_comes_before_other_problems() {
+        let mut footer = Footer::default();
+        footer.add(problem(Cause::KeptFile, "Kept"));
+        footer.add(problem(Cause::FileAction, "Not copied"));
+        assert_eq!(footer.text(), "Not copied");
+        assert_eq!(footer.hover(), "Kept in full\nNot copied in full");
     }
 
     #[test]
     fn a_click_that_came_too_early_is_answered_and_the_problem_comes_back() {
         let mut footer = Footer::default();
-        footer.add(problem("Not copied"));
-        footer.add(FooterMessage::new(Kind::Wait, "Busy", "Busy in full"));
+        footer.add(problem(Cause::FileAction, "Not copied"));
+        footer.add(FooterMessage::busy("Busy", "Busy in full"));
         assert_eq!(footer.text(), "Busy");
         assert_eq!(footer.hover(), "Busy in full\nNot copied in full");
-        assert!(footer.forget(Kind::Wait));
-        assert!(!footer.forget(Kind::Wait));
+        // Something else ends meanwhile: the click still has its answer.
+        footer.add(done("Renamed"));
+        assert!(footer.is_busy());
+        assert_eq!(footer.text(), "Busy");
+        assert!(footer.end(Cause::Busy));
         assert_eq!(footer.text(), "Not copied");
+
+        footer.start(Cause::FileAction);
+        footer.add(done("Moved to visa"));
+        footer.add(FooterMessage::busy("Busy", "Busy in full"));
+        footer.end(Cause::Busy);
+        assert_eq!(footer.text(), "Moved to visa");
     }
 
     #[test]
-    fn joined_messages_show_the_problem_and_keep_every_full_text() {
-        let joined = FooterMessage::join(vec![done("Added"), problem("Not read")]).unwrap();
-        assert!(joined.is_problem());
-        assert_eq!(joined.short, "Not read");
-        assert_eq!(joined.full, "Added in full\nNot read in full");
+    fn joined_messages_keep_every_full_text() {
+        let joined = FooterMessage::join(vec![done("Added"), done("Skipped")]).unwrap();
+        assert_eq!(joined.short, "Added");
+        assert_eq!(joined.full, "Added in full\nSkipped in full");
         assert_eq!(FooterMessage::join(Vec::new()), None);
     }
 

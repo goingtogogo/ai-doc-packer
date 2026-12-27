@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use gpui_kit::{App, AppContext as _, Context, PromptButton, PromptLevel, Window};
 
-use crate::footer::FooterMessage;
+use crate::footer::{Cause, FooterMessage};
 use crate::keymap::Quit;
 use crate::preview::TEXT_REFUSED;
 use crate::preview::form::Values;
@@ -39,6 +39,7 @@ const BOX_REFUSED: WhyNotSaved = (
 
 fn not_saved_message((short, full): WhyNotSaved) -> FooterMessage {
     FooterMessage::problem(
+        Cause::FileAction,
         format!("Copy not saved: {short}"),
         format!("The filled copy was not saved. {full}"),
     )
@@ -46,6 +47,7 @@ fn not_saved_message((short, full): WhyNotSaved) -> FooterMessage {
 
 fn quits_once_saved() -> FooterMessage {
     FooterMessage::done(
+        Cause::FileAction,
         "Quits once saved; press ⌘Q again to quit now",
         "The app quits once the filled copy is saved. To quit now, press ⌘Q again.",
     )
@@ -293,6 +295,8 @@ impl Workspace {
         // The footer says how it went.
         self.leave_expanded(window, cx);
         if self.index_in_use(cx) {
+            // Answers also while the footer shows how far the app is.
+            self.index_busy(cx);
             return self.not_saved(BUSY, cx);
         }
         if self.preview.read(cx).has_refused_text() {
@@ -304,7 +308,7 @@ impl Workspace {
         let Some((original, form)) = copy else {
             return;
         };
-        self.clear_footer(cx);
+        self.file_action_starts(cx);
         self.unsaved.saving = Some(Saving {
             values: form.values.clone(),
             then,
@@ -315,6 +319,7 @@ impl Workspace {
             let made = work.await;
             let _ = this.update(cx, |workspace, cx| match &made.filled {
                 Some(_) if made.refused.is_empty() && workspace.index_in_use(cx) => {
+                    workspace.index_busy(cx);
                     workspace.not_saved(BUSY, cx)
                 }
                 Some(filled) if made.refused.is_empty() => {

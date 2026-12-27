@@ -23,6 +23,7 @@ use crate::agent_panel::view::BUTTON_PADDING;
 use crate::assets::{BACKGROUND, GRAIN};
 use crate::file_list::FileList;
 use crate::footer::Footer;
+use crate::indexer::IndexJob;
 use crate::keymap::{
     AddFolder, ApplyPlan, ClosePreview, CloseSettings, FindInFile, FocusAgentInput, LIST_CONTEXT,
     NewChat, OpenInQuickLook, PageDown, PageUp, Print, RotateLeft, RotateRight, ScrollToBottom,
@@ -383,7 +384,7 @@ fn tiles_to_cover(length: f32, tile: f32) -> usize {
 }
 
 /// The hover text's width, which about this many characters always fit in.
-const HOVER_WIDTH: f32 = 480.0;
+const HOVER_WIDTH: f32 = 600.0;
 const HOVER_WRAPS_AT: usize = 50;
 
 /// The line under the list: progress and Cancel while indexing or classifying, otherwise
@@ -403,67 +404,86 @@ struct StatusLine {
 
 impl RenderOnce for StatusLine {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let line = h_flex()
+        let question = self
+            .new_files
+            .map(|count| label_question(count, self.workspace.clone()));
+        let waiting = self
+            .waiting
+            .clone()
+            .map(|text| div().min_w_0().truncate().child(text));
+        // On a row of its own, so its buttons stay in place when a message comes or goes.
+        let others = (question.is_some() || waiting.is_some()).then(|| {
+            h_flex()
+                .debug_selector(|| "footer-others".into())
+                .w_full()
+                .gap_2()
+                .children(question)
+                .children(waiting)
+        });
+        v_flex()
             .w_full()
-            .gap_2()
             .px_1()
             .py_1p5()
+            .gap_1()
             .text_sm()
-            .text_color(cx.theme().muted_foreground);
-        let waiting = self.waiting.map(|text| div().flex_shrink_0().child(text));
+            .text_color(cx.theme().muted_foreground)
+            .child(self.first_row(cx))
+            .children(others)
+    }
+}
+
+impl StatusLine {
+    /// What the app is doing, else the message that matters now.
+    fn first_row(self, cx: &mut App) -> impl IntoElement {
+        // As high as a line of text, also when it is empty.
+        let row = h_flex().w_full().min_h_5().gap_2();
         let library = self.library.read(cx);
+        let is_busy = library.footer().is_busy();
         if let Some(job) = library.job().filter(|job| job.shows_progress()) {
+            let waiting = self.panel.read(cx).notice_waiting();
+            let text = with_busy_answer(job_text(job, waiting), is_busy);
             // The run stops before its next file, which can take a moment on a large one.
-            if job.stop_requested() {
-                return line.child("Cancelling").children(waiting);
-            }
-            let (walking, done, total) = job.progress();
-            let text = if job.classifying {
-                let waiting = self.panel.read(cx).notice_waiting();
-                classify_progress_text(waiting, done, total)
-            } else {
-                progress_text(walking, done, total)
-            };
-            let library = self.library.clone();
-            return line.child(working_label(text)).children(waiting).child(
+            let cancel = (!job.stop_requested()).then(|| {
+                let library = self.library.clone();
                 Button::new("cancel-index")
                     .label("Cancel")
                     .on_click(move |_, _, cx| {
                         library.update(cx, |library, cx| library.cancel_index(cx))
-                    }),
-            );
+                    })
+            });
+            return row.child(working_label(text)).children(cancel);
         }
-
         if let Some(text) = library.copying() {
-            return line
-                .child(working_label(text.to_string()))
-                .children(waiting);
+            let text = with_busy_answer(text.to_string(), is_busy);
+            return row.child(working_label(text));
         }
-
         let selected = selection_text(self.file_list.read(cx).selected_count());
-        let footer = library.footer();
-        let question = self
-            .new_files
-            .map(|count| label_question(count, self.workspace));
-        let has_others = waiting.is_some() || question.is_some();
-        let others = has_others.then(|| {
-            let others = h_flex().flex_shrink_0().gap_2();
-            others.children(waiting).children(question)
-        });
-        let line = line
-            .children(selected.map(|text| div().flex_shrink_0().child(text)))
-            .child(footer_text(footer));
-        let model = ModelStatus { panel: self.panel };
-        if footer.text().is_empty() || !has_others {
-            return line.children(others).child(model);
-        }
-        // Below, as there is no room beside a long message.
-        let below = others.map(|others| others.w_full().debug_selector(|| "footer-others".into()));
-        line.flex_wrap().child(model).children(below)
+        row.children(selected.map(|text| div().flex_shrink_0().child(text)))
+            .child(footer_text(library.footer()))
+            .child(ModelStatus { panel: self.panel })
     }
 }
 
-/// "Label 300 new files?" beside the status, which still says why a click can't start yet.
+fn job_text(job: &IndexJob, notice_waiting: bool) -> String {
+    let (walking, done, total) = job.progress();
+    if job.stop_requested() {
+        "Cancelling".to_string()
+    } else if job.classifying {
+        classify_progress_text(notice_waiting, done, total)
+    } else {
+        progress_text(walking, done, total)
+    }
+}
+
+/// Progress has the whole line, so it also answers a click that can't work yet.
+fn with_busy_answer(text: String, is_busy: bool) -> String {
+    match is_busy {
+        true => format!("{text}; try again after that"),
+        false => text,
+    }
+}
+
+/// "Label 300 new files?" below the status, which still says why a click can't start yet.
 fn label_question(count: usize, workspace: Entity<Workspace>) -> impl IntoElement {
     let (yes, no) = (workspace.clone(), workspace);
     h_flex()
@@ -561,10 +581,12 @@ fn hover_text(text: String) -> Tooltip {
     let is_long = text
         .lines()
         .any(|line| line.chars().count() > HOVER_WRAPS_AT);
-    Tooltip::element(move |_, _| {
+    Tooltip::element(move |window, _| {
+        // Room for the tooltip's own edges in a narrow window.
+        let widest = window.viewport_size().width - px(40.0);
         div()
             .debug_selector(|| "footer-hover".into())
-            .when(is_long, |hover| hover.w(px(HOVER_WIDTH)))
+            .when(is_long, |hover| hover.w(px(HOVER_WIDTH).min(widest)))
             .child(text.clone())
     })
 }
@@ -590,6 +612,17 @@ fn classify_progress_text(waiting: bool, done: usize, total: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn progress_answers_a_click_that_came_too_early() {
+        let job = IndexJob::classifying();
+        job.total.store(5, std::sync::atomic::Ordering::Relaxed);
+        let text = |is_busy| with_busy_answer(job_text(&job, false), is_busy);
+        assert_eq!(text(false), "Labelling 0 of 5");
+        assert_eq!(text(true), "Labelling 0 of 5; try again after that");
+        job.request_stop();
+        assert_eq!(text(true), "Cancelling; try again after that");
+    }
 
     #[test]
     fn grain_tiles_cover_the_window_with_no_gap() {

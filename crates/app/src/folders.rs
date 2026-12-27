@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::footer::{FooterMessage, fit};
+use crate::footer::{Cause, FooterMessage, fit};
 use crate::rows::Row;
 
 /// How a chosen folder relates to the folders already added.
@@ -110,7 +110,10 @@ pub fn plan_add(current: &[PathBuf], chosen: &[PathBuf]) -> AddPlan {
 pub fn skipped_messages(skipped: &[String]) -> Vec<FooterMessage> {
     skipped
         .iter()
-        .map(|text| FooterMessage::done(fit(text.clone(), "This folder is already added"), text))
+        .map(|text| {
+            let short = fit(text.clone(), "This folder is already added");
+            FooterMessage::done(Cause::FolderList, short, text)
+        })
         .collect()
 }
 
@@ -136,11 +139,12 @@ pub fn added_messages(added: &[AddedFolder], rows: &[Row]) -> Vec<FooterMessage>
             };
             let short = fit(text.clone(), shorter);
             if item.replaces.is_empty() {
-                return (count == 0).then(|| FooterMessage::done(short, text));
+                return (count == 0).then(|| FooterMessage::done(Cause::FolderList, short, text));
             }
             let inner: Vec<String> = item.replaces.iter().map(|p| folder_name(p)).collect();
             let inner = inner.join(", ");
             Some(FooterMessage::done(
+                Cause::FolderList,
                 short,
                 format!("{text} (replaces {inner}, which is inside it)"),
             ))
@@ -246,6 +250,7 @@ mod tests {
         assert_eq!(
             added_messages(&plan.added, &rows),
             vec![FooterMessage::done(
+                Cause::FolderList,
                 "Added ai-tc: 2 documents",
                 "Added ai-tc: 2 documents (replaces v1, which is inside it)"
             )]
@@ -283,7 +288,7 @@ mod tests {
         let text = "No documents found in empty";
         assert_eq!(
             added_messages(&added, &rows),
-            vec![FooterMessage::done(text, text)]
+            vec![FooterMessage::done(Cause::FolderList, text, text)]
         );
     }
 

@@ -153,8 +153,11 @@ Principles: minimal chrome, keyboard-first, instant. No branding work in MVP bey
   includes our estimates for stopped calls), with a dot when a fallback answered; model in
   use, fallback and last request latency on hover.
   Mock or replay: a grey "Offline", with the mode on hover, as nothing is sent or spent.
-  Progress (with Cancel) while indexing or classifying, and messages worth reading (an
-  empty folder, an error).
+  Progress (with Cancel) while indexing or classifying, and one short message worth reading
+  (an empty folder, an error); names, reasons and what to do are on hover in full. A problem
+  shows before a success and stays until it is over or the user tries again. Where a kept
+  file is stays on hover until they quit, and shows again when there is nothing else to say.
+  The question about many new files has its own row.
 - **Keyboard:** `⌘K` focus agent input, `⌘O` add folder, `⌘↩` apply plan, `⌘Z` undo the last
   apply, move, rename or paste (in a text box, typing first), `↑/↓` list nav, `/` filter,
   `Space` preview, `⌘Y` Quick Look. In the preview: `Page Up`/`Page Down`, `Home`/`End` scroll,

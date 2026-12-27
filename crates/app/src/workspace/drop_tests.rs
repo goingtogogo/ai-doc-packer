@@ -163,4 +163,11 @@ fn where_the_last_copy_is_stays_in_the_footer_through_the_first_runs(cx: &mut Te
         let full = footer.hover();
         assert!(full.contains(hidden.to_str().unwrap()), "{full}");
     });
+
+    // With nothing else to say, the footer says it again.
+    workspace.update(cx, |workspace, cx| {
+        workspace.file_action_starts(cx);
+        let footer = workspace.library.read(cx).footer();
+        assert!(footer.text().contains("hidden file"), "{footer:?}");
+    });
 }
