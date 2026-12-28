@@ -35,6 +35,7 @@ use crate::library::Library;
 use crate::meter::{cost_text, details_text};
 use crate::preview::{Scroll, Zoom};
 use crate::theme::{Appearance, color, tokens};
+use crate::ui::turning;
 use crate::workspace::columns::dragged_preview;
 use crate::workspace::{FileOp, Workspace};
 
@@ -552,13 +553,15 @@ fn selection_text(count: usize) -> Option<String> {
     (count > 1).then(|| format!("{count} selected"))
 }
 
-/// A small hourglass, then the text: what the app is busy with.
+/// A small turning hourglass, then the text: what the app is busy with.
 fn working_label(text: String) -> impl IntoElement {
     h_flex()
         .flex_1()
         .min_w_0()
         .gap_1p5()
-        .child(Icon::new(AssetIcon::Hourglass).size_3().flex_shrink_0())
+        .child(turning(
+            Icon::new(AssetIcon::Hourglass).size_3().flex_shrink_0(),
+        ))
         .child(div().truncate().child(text))
 }
 

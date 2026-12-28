@@ -59,6 +59,8 @@ pub struct FileList {
     drag_at: Option<Point<Pixels>>,
     /// Whether it moved there with the last event.
     drag_moved: bool,
+    /// The files being dragged are from the list itself.
+    drag_inside: bool,
     /// What the user had selected and searched for at the last drop.
     place_at_drop: Option<Place>,
     /// Dropped files that are in the list, but not selected yet as another drag goes on.
@@ -127,6 +129,7 @@ impl FileList {
             drop_target: None,
             drag_at: None,
             drag_moved: false,
+            drag_inside: false,
             place_at_drop: None,
             arrived: Vec::new(),
             dropped_too_early: false,
@@ -455,7 +458,7 @@ impl FileList {
         lines.filter_map(|ix| self.path_of(ix)).collect()
     }
 
-    /// The lines marked as the place files dragged from Finder go to.
+    /// The lines marked as the place the dragged files go to.
     #[cfg(test)]
     pub fn marked_paths(&self) -> Vec<PathBuf> {
         let lines = (0..self.lines.len()).filter(|ix| self.is_in_drop_target(*ix));

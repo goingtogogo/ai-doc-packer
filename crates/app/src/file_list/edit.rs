@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
     AppContext as _, Context, Entity, IntoElement, ParentElement as _, Pixels, Point, Render,
-    SharedString, Styled as _, Subscription, Window, div,
+    SharedString, Styled as _, Subscription, Window, div, px,
 };
 
 use gpui_kit::component::ActiveTheme as _;
@@ -16,6 +16,7 @@ use crate::file_list::FileList;
 use crate::finder;
 use crate::footer::{Cause, FooterMessage};
 use crate::rows::Row;
+use crate::theme::tokens;
 use crate::tree::{Line, LineKind, Tree, line_path};
 use doc_packer_core::index::file_name;
 
@@ -175,6 +176,30 @@ impl FileList {
     /// Files from Finder are over line `ix`.
     pub(super) fn drag_over_line(&mut self, ix: usize) {
         self.drop_target = folder_of(&self.tree, &self.lines, &self.rows, Some(ix));
+    }
+
+    /// Files from the list are dragged to `position`. A drop works only on a line, so nothing
+    /// else gets a mark.
+    pub(super) fn drag_inside_to(&mut self, position: Point<Pixels>) {
+        let line = self.line_at(position);
+        self.drop_target =
+            line.and_then(|ix| folder_of(&self.tree, &self.lines, &self.rows, Some(ix)));
+    }
+
+    /// The line drawn at `position`. Worked out from the scroll, so it is right even when the
+    /// list scrolls under a still pointer.
+    fn line_at(&self, position: Point<Pixels>) -> Option<usize> {
+        let layout = &tokens().layout;
+        let list = self.scroll.0.borrow().base_handle.clone();
+        let bounds = list.bounds();
+        let side = px(layout.card_padding_x);
+        let beside = position.x < bounds.left() + side || position.x >= bounds.right() - side;
+        if beside || !bounds.contains(&position) {
+            return None;
+        }
+        let first_line = bounds.top() + px(layout.card_padding_y) + list.offset().y;
+        let ix = ((position.y - first_line) / px(layout.row_height)).floor();
+        (ix >= 0.0 && ix < self.lines.len() as f32).then_some(ix as usize)
     }
 
     /// Whether line `ix` is the folder that gets the dragged files, or is in it. The folder's
