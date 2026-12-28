@@ -94,10 +94,15 @@ impl PreviewFile {
     pub fn can_draw_notes(&self) -> bool {
         let Some(doc) = self.pdf() else { return true };
         (0..self.page_sizes().len()).all(|page| {
-            let notes = guarded(|| notes(&*pdf_page(doc, page)?)).flatten();
+            // `None` if reading them raises an exception too.
+            let notes = guarded(|| pdf_page(doc, page).and_then(|page| notes(&page)));
+            if matches!(&notes, Some(Some(notes)) if notes.is_empty()) {
+                return true;
+            }
             // A page that just can't be read is no danger, so the others can still be printed.
-            let mut notes = notes.iter().flat_map(|notes| notes.iter());
-            notes.all(|note| guarded(|| draw_note(&note)).is_some())
+            let draws_page = guarded(|| draw_pdf_page(doc, page, 50, 0)).is_some();
+            let mut notes = notes.iter().flatten().flat_map(|notes| notes.iter());
+            draws_page && notes.all(|note| guarded(|| draw_note(&note)).is_some())
         })
     }
 
