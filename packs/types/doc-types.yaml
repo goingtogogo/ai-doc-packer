@@ -2,7 +2,7 @@
 # and e-visa") gets one slot per type with these rules. A named pack keeps its own rules
 # and gets a default on top only where it names no rule of that name.
 # Keep these a subset of what the shipped packs ask for: a test checks the defaults change
-# neither uk-visa nor rental. `receipt` and `other` have no entry: they cannot be checked.
+# neither uk-visa nor rental.
 passport: [not_expired, most_recent, name_matches_owner]
 driving_licence: [not_expired, most_recent, name_matches_owner]
 evisa: [not_expired, most_recent, name_matches_owner]
@@ -17,3 +17,7 @@ utility_bill: [{ max_age_days: 90 }, name_matches_owner]
 council_tax_bill: [{ max_age_days: 90 }, name_matches_owner]
 tenancy_agreement: [name_matches_owner]
 employment_letter: [most_recent, name_matches_owner]
+# Nothing to check. These go in a pack only as the exact file the user asks for, never by
+# type: `other` would pick any such file.
+receipt: []
+other: []

@@ -33,6 +33,8 @@ pub struct Requirement {
     pub count: u32,
     /// An optional slot may stay empty without making the pack incomplete.
     pub optional: bool,
+    /// Holds one exact file the user asked for, not whatever fits `doc_types`.
+    pub by_file: bool,
     pub rules: Vec<Rule>,
 }
 
@@ -154,8 +156,14 @@ pub enum PackError {
     #[error("{} has `id: {id}`; it must match the file name", path.display())]
     IdMismatch { path: PathBuf, id: String },
 
-    #[error("document type `{doc_type}` cannot be checked: it has no default rules")]
-    NotCheckable { doc_type: String },
+    #[error("document type `{doc_type}` has no default rules in {DOC_TYPES_FILE}")]
+    NoDefaults { doc_type: String },
+
+    #[error(
+        "a pack can't pick `{doc_type}` files by type, as any such file would fit; ask in \
+         the chat for the exact files you want"
+    )]
+    NeedsExactFile { doc_type: String },
 }
 
 // The raw shape of the YAML. `deny_unknown_fields` turns a typo like `doctypes:`
@@ -279,6 +287,7 @@ fn validate_requirement(raw: RawRequirement) -> Result<Requirement, PackError> {
         doc_types,
         count,
         optional: raw.optional,
+        by_file: false,
         rules,
     })
 }

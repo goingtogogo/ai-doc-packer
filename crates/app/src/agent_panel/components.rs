@@ -153,21 +153,23 @@ impl RenderOnce for PlanCardView {
                 ItemStatus::Ok => (IconName::CircleCheck, theme.success),
                 ItemStatus::Problem => (IconName::TriangleAlert, theme.warning),
                 ItemStatus::Missing => (IconName::CircleX, theme.danger),
+                ItemStatus::NotChecked => (IconName::File, theme.muted_foreground),
+            };
+            // A file nothing checked is named by its label.
+            let detail = match item.status {
+                ItemStatus::NotChecked => div().flex_shrink_0().child("not checked"),
+                _ => div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(item.files.join(", ")),
             };
             let mut line = h_flex()
                 .id(("plan-item", ix))
                 .gap_2()
                 .child(Icon::new(icon).small().text_color(color).flex_shrink_0())
                 .child(div().min_w_0().child(item.label.clone()))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_sm()
-                        .text_color(theme.muted_foreground)
-                        .child(item.files.join(", ")),
-                );
+                .child(detail.text_sm().text_color(theme.muted_foreground));
             // The model's reason is on hover: worth having, too long to show for every row.
             if let Some(rationale) = item.rationale.clone() {
                 line = line

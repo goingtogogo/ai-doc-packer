@@ -79,8 +79,16 @@ Packs are data (YAML in `packs/`), not code. Why:
   e-visa"). The agent passes them to `propose_pack` as a list; each becomes a slot with
   `count: 1` and that type's **default rules** from `packs/types/doc-types.yaml` **[DEFAULT]**
   (e.g. passport: `not_expired, most_recent, name_matches_owner`). Named packs add their
-  stricter rules on top. Something we don't classify (a gym contract) can still be found by
-  search, but the agent says it can't be checked.
+  stricter rules on top.
+- **Any file can be in a pack (#167).** A file the user asks for by name or description ("my
+  filled form", a gym contract) goes in as exactly that file, in a slot of its own, and there
+  can be several. The agent passes their ids as `files`; it never picks `other` or `receipt`
+  by type, as any such file would fit. A type with nothing to check shows as **not checked**
+  on the plan, with no green tick; a type with checks keeps them. If one fails (an expired
+  passport), the exact file still goes in, with the warning and its reason; a file picked by
+  type stays out. The card shows every failed check of an exact file. A newer document that is
+  in the pack only as an exact file is still a warning on a slot picked by type. If it isn't
+  clear which file the user means, the agent asks.
 
 MVP ships two:
 
@@ -232,8 +240,8 @@ change: documents are labelled up front, so search and answers are fast.
    ```
    `doc_type` enum: `passport, driving_licence, evisa, brp, right_to_rent, p60, p45, payslip,
    bank_statement, utility_bill, council_tax_bill, tenancy_agreement, employment_letter,
-   receipt, other`. `receipt` (a shop or purchase receipt) and `other` have no rules and are
-   in no pack.
+   receipt, other`. `receipt` (a shop or purchase receipt) and `other` have no rules: they go
+   in a pack only as an exact file the user asks for (§5).
    `issuer` is defined per document type in the classify prompt. P60 and P45: the employer,
    not HMRC (HMRC's name is printed on the form, so without a definition the model reads
    either one).
@@ -247,11 +255,13 @@ change: documents are labelled up front, so search and answers are fast.
    both pack building and questions. We own the harness: the tools, the system prompt
    (a versioned file in `prompts/`), the step limit, the approvals and the traces; rig runs
    the loop. Tools are plain functions in `core` with JSON schemas:
-   - `search_documents(doc_types?, text?, date_range?, person?)` → candidates with fields
+   - `search_documents(doc_types?, text?, date_range?, person?)` → candidates with fields.
+     `text` also matches whole words of file names, on this Mac, and marks a file whose
+     whole name was typed: the answer never holds a name
    - `read_document(id)` → fields + text excerpt
    - `classify_document(id)` → classifies again when a label looks wrong or unsure
-   - `check_pack(pack_id | doc_types[])` → deterministic rule results for each slot
-   - `propose_pack(pack_id | doc_types[], items[], target?)` → shows the Plan card
+   - `check_pack(pack_id | doc_types[], files[]?)` → deterministic rule results for each slot
+   - `propose_pack(pack_id | doc_types[], files[]?, items[], target?)` → shows the Plan card
    - `undo_last_apply()` → only after the user confirms in chat
 
    There is no tool that copies files: Apply is a button, so copying always needs the

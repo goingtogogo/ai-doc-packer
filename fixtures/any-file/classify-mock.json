@@ -1,0 +1,56 @@
+[
+ {
+  "kind": "reply",
+  "content": "{\"doc_type\": \"other\", \"confidence\": 0.95, \"person_name\": \"Jordan Fixture\", \"issue_date\": null, \"expiry_date\": null, \"period_start\": null, \"period_end\": null, \"issuer\": \"Demo Fitness Club\", \"evidence\": \"synthetic\"}",
+  "finish_reason": "stop",
+  "usage": {
+   "input_tokens": 500,
+   "output_tokens": 60
+  }
+ },
+ {
+  "kind": "reply",
+  "content": "{\"doc_type\": \"other\", \"confidence\": 0.95, \"person_name\": \"Jordan Fixture\", \"issue_date\": null, \"expiry_date\": null, \"period_start\": null, \"period_end\": null, \"issuer\": \"Demotown Council\", \"evidence\": \"synthetic\"}",
+  "finish_reason": "stop",
+  "usage": {
+   "input_tokens": 500,
+   "output_tokens": 60
+  }
+ },
+ {
+  "kind": "reply",
+  "content": "{\"doc_type\": \"passport\", \"confidence\": 0.95, \"person_name\": \"Jordan Fixture\", \"issue_date\": \"2012-06-01\", \"expiry_date\": \"2022-05-31\", \"period_start\": null, \"period_end\": null, \"issuer\": \"Republic of Exampleland Passport Authority (fictional)\", \"evidence\": \"synthetic\"}",
+  "finish_reason": "stop",
+  "usage": {
+   "input_tokens": 500,
+   "output_tokens": 60
+  }
+ },
+ {
+  "kind": "reply",
+  "content": "{\"doc_type\": \"right_to_rent\", \"confidence\": 0.95, \"person_name\": \"Jordan Fixture\", \"issue_date\": \"2026-11-18\", \"expiry_date\": \"2029-08-31\", \"period_start\": null, \"period_end\": null, \"issuer\": \"Prove your right to rent service (mock-up)\", \"evidence\": \"synthetic\"}",
+  "finish_reason": "stop",
+  "usage": {
+   "input_tokens": 500,
+   "output_tokens": 60
+  }
+ },
+ {
+  "kind": "reply",
+  "content": "{\"doc_type\": \"other\", \"confidence\": 0.95, \"person_name\": null, \"issue_date\": null, \"expiry_date\": null, \"period_start\": null, \"period_end\": null, \"issuer\": \"Sample Lettings Demo\", \"evidence\": \"synthetic\"}",
+  "finish_reason": "stop",
+  "usage": {
+   "input_tokens": 500,
+   "output_tokens": 60
+  }
+ },
+ {
+  "kind": "reply",
+  "content": "{\"doc_type\": \"other\", \"confidence\": 0.95, \"person_name\": null, \"issue_date\": null, \"expiry_date\": null, \"period_start\": null, \"period_end\": null, \"issuer\": \"Sample Lettings Demo\", \"evidence\": \"synthetic\"}",
+  "finish_reason": "stop",
+  "usage": {
+   "input_tokens": 500,
+   "output_tokens": 60
+  }
+ }
+]

@@ -31,11 +31,11 @@ use engine::Engine;
 use tools::{ClassifySetup, Session, SessionInput, rig_tools};
 
 /// The agent's system prompt. Built into the binary so a missing file can never change
-/// what is sent; a new prompt is a new file (`v3.md`) and a new version id.
-pub const AGENT_PROMPT: &str = include_str!("../../../prompts/agent/v3.md");
+/// what is sent; a new prompt is a new file (`v5.md`) and a new version id.
+pub const AGENT_PROMPT: &str = include_str!("../../../prompts/agent/v4.md");
 
 /// Recorded in every request, trace and cassette key built from `AGENT_PROMPT`.
-pub const AGENT_PROMPT_VERSION: &str = "agent-v3";
+pub const AGENT_PROMPT_VERSION: &str = "agent-v4";
 
 /// The models and prices one run uses.
 pub struct Agent<'a> {

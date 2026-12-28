@@ -184,6 +184,8 @@ pub fn run(args: PackArgs) -> anyhow::Result<()> {
             ItemStatus::Ok => output.stats.ok += 1,
             ItemStatus::Problem => output.stats.problem += 1,
             ItemStatus::Missing => output.stats.missing += 1,
+            // Only a pack made in the chat holds exact files, so never here.
+            ItemStatus::NotChecked => {}
         }
         output.requirements.push(json_requirement(req, picked));
     }

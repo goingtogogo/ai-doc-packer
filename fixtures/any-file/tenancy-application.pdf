@@ -1,0 +1,50 @@
+%PDF-1.7
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R 7 0 R 8 0 R] /DA (/F1 11 Tf 0 g) /DR << /Font << /F1 5 0 R >> >> /NeedAppearances true >> >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> /Annots [6 0 R 7 0 R 8 0 R] >>
+endobj
+4 0 obj
+<< /Length 387 >>
+stream
+BT /F1 9 Tf 60 780 Td (SYNTHETIC - test document, not real) Tj ET
+BT /F1 18 Tf 60 757 Td (Tenancy application form) Tj ET
+BT /F1 11 Tf 60 725 Td (Sample Lettings Demo) Tj ET
+BT /F1 11 Tf 60 700 Td (Full name:) Tj ET
+BT /F1 11 Tf 60 675 Td (Current address:) Tj ET
+BT /F1 11 Tf 60 650 Td (Monthly income:) Tj ET
+BT /F1 11 Tf 60 625 Td (I confirm that the details above are correct.) Tj ET
+endstream
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+6 0 obj
+<< /Type /Annot /Subtype /Widget /FT /Tx /T (full_name) /Rect [220 682 520 700] /P 3 0 R /F 4 >>
+endobj
+7 0 obj
+<< /Type /Annot /Subtype /Widget /FT /Tx /T (address) /Rect [220 657 520 675] /P 3 0 R /F 4 >>
+endobj
+8 0 obj
+<< /Type /Annot /Subtype /Widget /FT /Tx /T (income) /Rect [220 632 520 650] /P 3 0 R /F 4 >>
+endobj
+xref
+0 9
+0000000000 65535 f 
+0000000009 00000 n 
+0000000176 00000 n 
+0000000233 00000 n 
+0000000387 00000 n 
+0000000825 00000 n 
+0000000895 00000 n 
+0000001007 00000 n 
+0000001117 00000 n 
+trailer
+<< /Size 9 /Root 1 0 R >>
+startxref
+1226
+%%EOF

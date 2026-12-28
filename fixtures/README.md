@@ -37,5 +37,8 @@ after editing a template, regenerate, run `test:determinism`, and commit PDFs an
   (`spikes/scanned-pdf/`), read by core's macOS render test
 - `protected-pdf/`: not generated; two synthetic 2-page PDFs for the app's print tests.
   `no-printing.pdf` opens but doesn't allow printing; `locked.pdf` needs a password (`user`)
+- `any-file/`: not generated; the case of #167, "a pack that includes my filled form and right
+  to rent". A form, its filled copy (the same printed text), two more files of type `other`, and
+  copies of Jordan's right to rent and expired passport. `classify-mock.json` labels them, in path order
 - `corpus/v1/`: generated files and `manifest.json` (sha256, doc type, dates written in each
   file, plus `variantOf`, `distractor`, `look` and `seed` where they apply)

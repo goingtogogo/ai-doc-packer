@@ -182,6 +182,13 @@ pub fn file_name(path: &Path) -> String {
         .unwrap_or_default()
 }
 
+/// `file_name` without the extension.
+pub fn file_stem(path: &Path) -> String {
+    path.file_stem()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
 /// Read one file's metadata and hash its content.
 pub fn hash_file(path: &Path) -> io::Result<IndexedFile> {
     let file = open_no_follow(path)?;

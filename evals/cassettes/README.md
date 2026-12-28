@@ -18,7 +18,8 @@ is a hash, so no name ever appears in a cassette file.
 
 Classify and vision keys have no scope. A key with no scope hashes exactly as it did before
 scopes existed, so `v1/` keeps its file names and still replays.
-Agent cassettes have not been recorded yet: replaying a pack or a question misses.
+The only agent cassettes are in [any-file](#any-file): replaying any other pack or question
+misses.
 
 Recording never replaces an existing cassette: it skips it and counts it. To record a key
 again, delete its file first.
@@ -61,3 +62,36 @@ cargo test && cargo test -p doc-packer
 ```
 
 Then update the model, the date and the cassette counts in the first paragraph under `## v1`.
+
+## any-file
+
+Three agent runs on `fixtures/any-file` for #167: the owner's request, an expired passport
+asked for by name, and a request that fits two files, so the chat must ask. The labels come
+from a mock script, so only the agent's turns are live. From the repo root (owner only, live;
+each run reads the key from Keychain):
+
+```sh
+(
+set -e
+cargo build -p doc-packer-cli
+DOCPACK="${CARGO_TARGET_DIR:-target}/debug/docpack"
+rm -f /tmp/any-file.sqlite
+"$DOCPACK" index fixtures/any-file --db /tmp/any-file.sqlite
+"$DOCPACK" classify --db /tmp/any-file.sqlite --config /tmp/no-such-provider.toml \
+  --provider mock --mock-script fixtures/any-file/classify-mock.json
+rm -rf evals/cassettes/any-file
+for QUESTION in "a pack that includes my filled form and right to rent" \
+  "a pack with passport-old.pdf and my right to rent" \
+  "a pack with my tenancy application form and right to rent"; do
+  "$DOCPACK" ask "$QUESTION" --owner "Jordan Fixture" --as-of 2026-12-10 --packs-dir packs \
+    --db /tmp/any-file.sqlite --config /tmp/no-such-provider.toml --json \
+    --provider live --record evals/cassettes/any-file
+done
+cargo test -p doc-packer-cli --test replay_any_file
+)
+```
+
+The block stops at the first command that fails. The config file does not exist on purpose, so
+your own `provider.toml` is not used. Recording never replaces a cassette, so an earlier try is
+deleted first. The last command checks the recording with no live call. If it fails, delete
+`evals/cassettes/any-file`: those answers are not what we want to keep.
