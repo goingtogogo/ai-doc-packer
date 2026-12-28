@@ -208,7 +208,7 @@ called.
 | Argument | Meaning |
 |---|---|
 | `<id>` | The pack to build, read from `<packs-dir>/<id>.yaml` on every run, so an edited or new pack needs no rebuild (spec §5). Only `a-z`, `0-9` and `-` are accepted. The file's `id:` must equal `<id>`. An unknown id fails with exit `1` and lists the packs in the folder. |
-| `--types <a,b>` | Instead of `<id>`: a **custom pack** with one slot per document type (comma-separated, e.g. `passport,evisa`), each checked with that type's default rules from `<packs-dir>/types/doc-types.yaml`. Its `pack.id` is `custom`. An unknown type is exit `2`; a type with no default rules (`receipt`, `other`), a repeat, or both `<id>` and `--types` is refused. |
+| `--types <a,b>` | Instead of `<id>`: a **custom pack** with one slot per document type (comma-separated, e.g. `passport,evisa`), each checked with that type's default rules from `<packs-dir>/types/doc-types.yaml`. Its `pack.id` is `custom`. An unknown type is exit `2`; a type with nothing to check (`receipt`, `other`: any such file would fit, so ask in the chat for the exact file), a repeat, or both `<id>` and `--types` is refused. |
 | `--as-of <date>` | `YYYY-MM-DD`. Default: today (local date), or with `--replay` the `as_of` in the cassette folder's `defaults.toml` when it has one. Every rule is checked against this date; the CLI reads the clock once, only to fill the default, and the JSON echoes the date used. Eval cases always pass it. A bad date is exit `2`. |
 | `--packs-dir <dir>` | Folder of pack YAML files. Default: `packs`, relative to the working folder (the repo root). The eval harness passes it. Named packs also get the default rules of `types/doc-types.yaml` for their types, after their own (a rule the pack already names is not added twice). |
 | `--owner <name>` | The owner's name, for `name_matches_owner`. Required, unless `--replay` is given and the cassette folder's `defaults.toml` has an `[owner]` (then its `name` and `aliases` are used; `--owner-alias` applies only with `--owner`). Never sent to the model. |
@@ -427,6 +427,9 @@ Calls no model.
   number for each file of a slot that takes several (`03-payslips-1.pdf`). On a clash
   the name gets a suffix (`01-passport-2.pdf`); applying the same plan twice into one
   folder gives two sets.
+- A pack made in the app's chat can hold exact files the user asked for. One that nothing
+  checked (`not_checked` in the saved plan) keeps its own name: `02-form-filled.pdf`. An
+  exact file whose check fails is a `problem`, and is copied whatever the check.
 - **Only what was checked.** Every file is hashed again before anything is copied. If one
   changed since it was indexed, or is no longer in the index, the command fails with exit
   `1` and copies nothing.

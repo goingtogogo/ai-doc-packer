@@ -4,6 +4,7 @@ use chrono::NaiveDate;
 use serde::Deserialize;
 
 use crate::planner::PlanDoc;
+use crate::rules::plain_words;
 use crate::types::DocType;
 
 #[derive(Debug, Deserialize)]
@@ -24,6 +25,8 @@ pub(super) struct CheckArgs {
     #[serde(default)]
     pub(super) doc_types: Option<Vec<DocType>>,
     #[serde(default)]
+    pub(super) files: Vec<String>,
+    #[serde(default)]
     pub(super) items: Option<Vec<ProposedItem>>,
 }
 
@@ -34,6 +37,9 @@ pub(super) struct ProposeArgs {
     pub(super) pack_id: Option<String>,
     #[serde(default)]
     pub(super) doc_types: Option<Vec<DocType>>,
+    /// Ids of the exact documents the user asked for: a slot each.
+    #[serde(default)]
+    pub(super) files: Vec<String>,
     pub(super) items: Vec<ProposedItem>,
     #[serde(default)]
     pub(super) target: Option<String>,
@@ -54,8 +60,8 @@ pub(super) struct ProposedItem {
 pub(super) struct SearchArgs {
     #[serde(default)]
     pub(super) doc_types: Option<Vec<DocType>>,
-    /// Matched, ignoring case, against the issuer, the person and the document text.
-    /// Only ids and fields come back, never the text it matched.
+    /// Matched, ignoring case, against the issuer, the person, the document text and the
+    /// file name. Only ids and fields come back, never the text or name it matched.
     #[serde(default)]
     pub(super) text: Option<String>,
     #[serde(default)]
@@ -74,7 +80,22 @@ pub(super) struct DateRange {
 }
 
 impl SearchArgs {
-    pub(super) fn matches(&self, doc: &PlanDoc) -> bool {
+    /// The words of `text` that are in one of the document's file names. Whole words only:
+    /// "signed" must not find `lease-unsigned.pdf`.
+    pub(super) fn words_in_name(&self, names: &[String]) -> Vec<String> {
+        let in_names: Vec<String> = names.iter().flat_map(|name| plain_words(name)).collect();
+        let mut words = plain_words(self.text.as_deref().unwrap_or_default());
+        words.retain(|word| in_names.contains(word));
+        words
+    }
+
+    /// True when `text` is the whole name of one of the document's files.
+    pub(super) fn is_whole_name(&self, names: &[String]) -> bool {
+        let words = plain_words(self.text.as_deref().unwrap_or_default());
+        !words.is_empty() && names.iter().any(|name| plain_words(name) == words)
+    }
+
+    pub(super) fn matches(&self, doc: &PlanDoc, names: &[String]) -> bool {
         let fields = &doc.fields;
         if let Some(types) = &self.doc_types
             && !types.is_empty()
@@ -96,7 +117,16 @@ impl SearchArgs {
             .into_iter()
             .flatten()
             .any(|haystack| contains_ignoring_case(haystack, text));
-            if !found {
+            // "filled form" finds a form saved as `application (filled).pdf`: one word is
+            // only in its name, the other only in its text.
+            let in_name = self.words_in_name(names);
+            let every_word = !in_name.is_empty() && {
+                let in_text = plain_words(&doc.text);
+                plain_words(text)
+                    .iter()
+                    .all(|word| in_name.contains(word) || in_text.contains(word))
+            };
+            if !found && !every_word {
                 return false;
             }
         }

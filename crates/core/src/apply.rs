@@ -397,8 +397,11 @@ pub(crate) fn copy_and_hash(source: &Path, dest: &mut File) -> Result<String, Ap
     Ok(hasher.finalize().to_hex().to_string())
 }
 
+const MAX_SLUG: usize = 200;
+
 /// A name safe for any filesystem: lower-case ASCII letters and digits, with every other
-/// run of characters turned into one `-`. "P60 2025/26" becomes "p60-2025-26".
+/// run of characters turned into one `-`. "P60 2025/26" becomes "p60-2025-26". Cut to
+/// `MAX_SLUG`, so the number, a clash suffix and the extension still fit in 255.
 fn slug(name: &str) -> String {
     let mut out = String::new();
     for c in name.chars() {
@@ -408,6 +411,7 @@ fn slug(name: &str) -> String {
             out.push('-');
         }
     }
+    out.truncate(MAX_SLUG);
     let out = out.trim_end_matches('-');
     if out.is_empty() {
         "document".to_string()
@@ -430,11 +434,19 @@ fn extension(source: &Path) -> String {
     }
 }
 
+/// `text` with every line break and control character as a space: a label can be a file
+/// name, and macOS allows a line break in one.
+fn one_line(text: &str) -> String {
+    let breaks = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
+    text.replace(breaks, " ")
+}
+
 /// The checklist written next to the copies.
 fn readme_text(title: &str, checklist: &[(String, String)]) -> String {
     let mut text = format!("{title}\n\n");
     text.push_str("These files are copies. The originals were not changed.\n\n");
     for (name, label) in checklist {
+        let label = one_line(label);
         text.push_str(&format!("[x] {name}  {label}\n"));
     }
     text

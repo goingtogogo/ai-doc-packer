@@ -12,7 +12,7 @@ use doc_packer_core::apply::{
 };
 use doc_packer_core::db::IndexDb;
 use doc_packer_core::file_actions::SkipReason;
-use doc_packer_core::index::{file_name, hash_file};
+use doc_packer_core::index::{file_name, file_stem, hash_file};
 use doc_packer_core::packs::Pack;
 use doc_packer_core::picker::preferred_file_paths;
 use doc_packer_core::verify::{ItemStatus, files_to_copy};
@@ -211,7 +211,7 @@ pub fn build_apply_plan(
     let mut items = Vec::new();
     let mut not_ok = 0;
     for item in &plan.items {
-        if item.status != ItemStatus::Ok {
+        if item.status.is_not_ok() {
             not_ok += 1;
         }
         let label = pack
@@ -235,16 +235,19 @@ pub fn build_apply_plan(
                     source.display()
                 );
             }
-            // Same names as `docpack apply`: `passport`, or `payslips-1`, `payslips-2`.
-            let name = if hashes.len() == 1 {
-                item.requirement_id.clone()
+            // Same names as `docpack apply`: `passport`, or `payslips-1`, `payslips-2`, or
+            // the file's own name if nothing checked it.
+            let (name, label) = if item.status == ItemStatus::NotChecked {
+                (file_stem(&source), file_name(&source))
+            } else if hashes.len() == 1 {
+                (item.requirement_id.clone(), label.clone())
             } else {
-                format!("{}-{}", item.requirement_id, n + 1)
+                (format!("{}-{}", item.requirement_id, n + 1), label.clone())
             };
             items.push(PlanItem {
                 source,
                 name,
-                label: label.clone(),
+                label,
             });
         }
     }

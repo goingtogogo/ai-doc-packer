@@ -284,6 +284,7 @@ fn req(
         doc_types: doc_types.to_vec(),
         count,
         optional,
+        by_file: false,
         rules: rules.to_vec(),
     }
 }

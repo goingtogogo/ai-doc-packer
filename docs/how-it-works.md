@@ -26,7 +26,7 @@ flowchart LR
     DB <--> AG
     AG -->|a question| ANS[Answer<br/>with links to files]
     AG -->|a pack| V[5. Verify<br/>fixed rules]
-    V --> P[Plan card<br/>ok / problem / missing]
+    V --> P[Plan card<br/>ok / problem / missing / not checked]
     P -->|you press Apply| CP[6. Copy into<br/>a new folder]
     CP -->|you press Undo| UN[Remove only<br/>those copies]
 ```
@@ -77,12 +77,12 @@ Its tools are plain functions in `core`:
 
 | Tool | What it does |
 |---|---|
-| `search_documents` | Find documents by type, text, date or person. Answers with ids and labels, never document text |
+| `search_documents` | Find documents by type, text, file name, date or person. Answers with ids and labels, never document text or file names |
 | `read_document` | Show one document's labels and a short piece of its text |
 | `classify_document` | Label one document again, when its label looks wrong |
 | `check_pack` | Run the fixed rules for a pack and say what fits each slot |
 | `propose_pack` | Put a plan on the screen as a Plan card |
-| `undo_last_apply` | Offer to undo the last Apply. It only asks; you confirm |
+| `undo_last_apply` | Offer to undo the last Apply or Export. It only asks; you confirm |
 
 There is **no tool that copies files**. Copying always needs your click on Apply.
 
@@ -119,7 +119,9 @@ sequenceDiagram
 The app shows each tool call as a step in the chat while it works. You can stop it at any
 time with the stop button.
 
-The model sees short ids like `d3`, never file names or paths. It never sees the owner
+The model sees short ids like `d3`, never file names or paths, unless you type a name yourself.
+When it searches for words, the app looks for them in your file names too, and tells it only
+which of its own words matched and whether they are a file's whole name. It never sees the owner
 name from your settings either: only the names printed on your documents. The rules
 compare those names with your settings, in plain code.
 
@@ -202,7 +204,7 @@ the same checks (`cargo fmt`, `clippy`, `test`, and `npm` checks in `fixtures/` 
   missing recording is an error, never a silent live call. A recording folder can hold
   the date and owner it was recorded with, so a replay that is given neither uses those.
   Today `v1/` holds classify and picture recordings, and `crates/cli/tests/replay_v1.rs`
-  replays them over the fake corpus. Agent chats are not recorded yet.
+  replays them over the fake corpus. Of the agent's chats, three are recorded.
 - **Golden set.** A small set of hand-checked cases in `evals/golden/cases.json`, on fake
   documents only. Four kinds: classify a file, answer a question, refuse an off-topic
   question, build a pack. The agent may take a different path each time, so each case
@@ -232,5 +234,6 @@ flowchart LR
   ([cli.md](cli.md)).
 - **Packs are data.** A pack is a YAML file. Each document type has default rules in
   `packs/types/doc-types.yaml`, so you can also ask for a custom pack ("a pack with my
-  passport and e-visa") with no code change.
+  passport and e-visa") with no code change. Any other file you ask for ("my filled form")
+  goes in as exactly that file, and the Plan card says it was not checked.
 - **Prompts are files with a version**, so you can see when a prompt changed.

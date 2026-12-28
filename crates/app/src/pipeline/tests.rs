@@ -365,6 +365,135 @@ fn a_follow_up_sends_the_history_and_its_proposal_becomes_a_plan_card() {
     assert!(sent.contains("Which ones?"), "{sent}");
 }
 
+/// The owner's case (#167): the filled form is of type `other`, like three more files.
+#[test]
+fn a_filled_form_the_user_asks_for_goes_in_the_pack_as_not_checked() {
+    let mut setup = setup();
+    let docs = setup.input.folders[0].clone();
+    for (source, name) in [
+        ("employment-letter.pdf", "c-form (filled).pdf"),
+        ("tenancy-agreement.pdf", "c-form.pdf"),
+        ("utility-bill-2026-07.pdf", "d-gym.pdf"),
+        ("utility-bill-2026-11.pdf", "e-parking.pdf"),
+        ("right-to-rent-check.pdf", "f-rent.pdf"),
+    ] {
+        fs::copy(corpus().join(source), docs.join(name)).unwrap();
+    }
+    setup.input.request =
+        Request::Question("a pack that includes my filled form and right to rent".into());
+    let propose = r#"{"doc_types": ["right_to_rent"], "files": ["d3"], "items": [
+        {"requirement_id": "right_to_rent", "doc_ids": ["d7"], "rationale": "Valid."}
+    ]}"#;
+    let mock = MockProvider::new(vec![
+        classified("passport", Some("2031-05-01")),
+        classified("p60", None),
+        classified("other", None),
+        classified("other", None),
+        classified("other", None),
+        classified("other", None),
+        classified("right_to_rent", Some("2029-08-31")),
+        turn("", call("search_documents", r#"{"text": "filled form"}"#)),
+        turn("", call("propose_pack", propose)),
+        turn("The form was not checked.", Vec::new()),
+    ]);
+
+    let (result, _) = run(&setup.input, &Provider::mock(&mock));
+
+    let card = reply(result).card.unwrap();
+    assert_eq!(card.items[0].status, ItemStatus::Ok, "{card:?}");
+    let form = &card.items[1];
+    assert_eq!(form.status, ItemStatus::NotChecked);
+    assert_eq!(form.label, "c-form (filled).pdf");
+    assert_eq!(form.reason, None);
+    assert_eq!(card.file_count(), 2);
+
+    let target = TempDir::new().unwrap();
+    let applied = crate::apply_flow::apply_saved_plan(
+        &setup.input.db_path,
+        card.plan_id,
+        &card.pack,
+        target.path(),
+    );
+    // One line: nothing says that the form is not ok.
+    assert_eq!(applied.lines.len(), 1, "{:?}", applied.lines);
+    let copy = target.path().join("02-c-form-filled.pdf");
+    assert!(copy.exists());
+    let readme = fs::read_to_string(target.path().join("README.txt")).unwrap();
+    assert!(
+        readme.contains("[x] 02-c-form-filled.pdf  c-form (filled).pdf"),
+        "{readme}"
+    );
+
+    let undo = applied.operation_id.unwrap();
+    crate::apply_flow::undo_operation(&setup.input.db_path, undo).unwrap();
+    assert!(!copy.exists());
+    assert!(docs.join("c-form (filled).pdf").exists());
+}
+
+#[test]
+fn an_expired_passport_asked_for_by_name_goes_in_with_the_reason_on_the_card() {
+    let mut setup = classified_setup();
+    setup.input.request = Request::Question("a pack with a-passport.pdf".into());
+    let propose = r#"{"files": ["d1"], "items": []}"#;
+    let mock = MockProvider::new(vec![
+        turn("", call("propose_pack", propose)),
+        turn("It expired.", Vec::new()),
+    ]);
+
+    let (result, _) = run(&setup.input, &Provider::mock(&mock));
+
+    let card = reply(result).card.unwrap();
+    let passport = &card.items[0];
+    assert_eq!(passport.status, ItemStatus::Problem);
+    assert_eq!(passport.files, ["a-passport.pdf"]);
+    let reason = passport.reason.as_deref().unwrap();
+    assert!(reason.starts_with("expired 2020-01-01"), "{reason}");
+
+    let target = TempDir::new().unwrap();
+    let applied = crate::apply_flow::apply_saved_plan(
+        &setup.input.db_path,
+        card.plan_id,
+        &card.pack,
+        target.path(),
+    );
+    assert!(!applied.failed, "{:?}", applied.lines);
+    assert!(target.path().join("01-passport.pdf").exists());
+}
+
+#[test]
+fn export_takes_an_unchecked_file_and_an_expired_exact_file() {
+    let mut setup = setup();
+    setup.input.request = Request::Question("a pack with a-passport.pdf and b-p60.pdf".into());
+    let propose = r#"{"files": ["d1", "d2"], "items": []}"#;
+    let mock = MockProvider::new(vec![
+        classified("passport", Some("2020-01-01")),
+        classified("other", None),
+        turn("", call("propose_pack", propose)),
+        turn("The passport expired.", Vec::new()),
+    ]);
+    let (result, _) = run(&setup.input, &Provider::mock(&mock));
+    let card = reply(result).card.unwrap();
+    let statuses: Vec<ItemStatus> = card.items.iter().map(|item| item.status).collect();
+    assert_eq!(statuses, [ItemStatus::Problem, ItemStatus::NotChecked]);
+
+    let target = TempDir::new().unwrap();
+    let exported = crate::apply_flow::export_saved_plan(
+        &setup.input.db_path,
+        card.plan_id,
+        &card.pack,
+        target.path(),
+    );
+
+    assert!(!exported.failed, "{:?}", exported.lines);
+    assert!(exported.lines[0].contains("(2 pages, "), "{exported:?}");
+    // Only the passport is not ok, and no file was skipped.
+    assert_eq!(exported.lines.len(), 2, "{exported:?}");
+    assert!(exported.lines[1].starts_with("1 items"), "{exported:?}");
+    crate::apply_flow::undo_operation(&setup.input.db_path, exported.operation_id.unwrap())
+        .unwrap();
+    assert_eq!(fs::read_dir(target.path()).unwrap().count(), 0);
+}
+
 #[test]
 fn a_failed_question_is_an_error_with_no_fallback() {
     let mut setup = classified_setup();

@@ -52,8 +52,8 @@ impl DocTypeRules {
         Ok(DocTypeRules { rules })
     }
 
-    /// The default rules of `doc_type`, or `None` for a type that has no entry and so
-    /// cannot be checked (e.g. `other`).
+    /// The default rules of `doc_type`: empty for a type with nothing to check (`other`),
+    /// `None` for one the file leaves out.
     pub fn of(&self, doc_type: DocType) -> Option<&[Rule]> {
         self.rules.get(&doc_type).map(Vec::as_slice)
     }
@@ -149,7 +149,7 @@ impl Packs {
     }
 
     /// A pack with one slot per type, each with its default rules (spec §5). A type with
-    /// no defaults cannot be checked, so it is refused.
+    /// nothing to check is refused here: `with_files` takes the exact file instead.
     pub fn custom(&self, doc_types: &[DocType]) -> Result<Pack, PackError> {
         if doc_types.is_empty() {
             return Err(PackError::NoRequirements {
@@ -158,11 +158,12 @@ impl Packs {
         }
         let mut requirements: Vec<Requirement> = Vec::new();
         for &doc_type in doc_types {
-            let Some(rules) = self.defaults.of(doc_type) else {
-                return Err(PackError::NotCheckable {
+            let rules = self.default_rules(doc_type)?;
+            if rules.is_empty() {
+                return Err(PackError::NeedsExactFile {
                     doc_type: doc_type.as_str().to_string(),
                 });
-            };
+            }
             let id = doc_type.as_str().to_string();
             if requirements.iter().any(|req| req.id == id) {
                 return Err(PackError::DuplicateRequirement { requirement: id });
@@ -173,15 +174,54 @@ impl Packs {
                 doc_types: vec![doc_type],
                 count: 1,
                 optional: false,
+                by_file: false,
                 rules: rules.to_vec(),
             });
         }
-        let labels: Vec<&str> = requirements.iter().map(|req| req.label.as_str()).collect();
         Ok(Pack {
             id: CUSTOM_PACK_ID.to_string(),
-            name: format!("Custom pack: {}", labels.join(", ")),
+            name: custom_name(&requirements),
             requirements,
         })
+    }
+
+    /// `base` (`None`: an empty custom pack) with one more slot for each exact file the user
+    /// asked for, given its type. A type that has checks keeps them.
+    pub fn with_files(&self, base: Option<Pack>, files: &[DocType]) -> Result<Pack, PackError> {
+        let mut pack = base.unwrap_or(Pack {
+            id: CUSTOM_PACK_ID.to_string(),
+            name: String::new(),
+            requirements: Vec::new(),
+        });
+        for &doc_type in files {
+            let rules = self.default_rules(doc_type)?;
+            let name = if rules.is_empty() {
+                "file"
+            } else {
+                doc_type.as_str()
+            };
+            pack.requirements.push(Requirement {
+                id: free_id(&pack.requirements, name),
+                label: name.replace('_', " "),
+                doc_types: vec![doc_type],
+                count: 1,
+                optional: false,
+                by_file: true,
+                rules: rules.to_vec(),
+            });
+        }
+        if pack.id == CUSTOM_PACK_ID {
+            pack.name = custom_name(&pack.requirements);
+        }
+        Ok(pack)
+    }
+
+    fn default_rules(&self, doc_type: DocType) -> Result<&[Rule], PackError> {
+        self.defaults
+            .of(doc_type)
+            .ok_or_else(|| PackError::NoDefaults {
+                doc_type: doc_type.as_str().to_string(),
+            })
     }
 
     /// The ids of the named packs (`*.yaml` in the folder), sorted.
@@ -207,6 +247,31 @@ impl Packs {
         ids.sort();
         Ok(ids)
     }
+}
+
+/// "Custom pack: passport, right to rent, 2 files": files with no checks are only counted.
+fn custom_name(requirements: &[Requirement]) -> String {
+    let (unchecked, checked): (Vec<_>, Vec<_>) = requirements
+        .iter()
+        .partition(|req| req.by_file && req.rules.is_empty());
+    let mut parts: Vec<String> = checked.iter().map(|req| req.label.clone()).collect();
+    match unchecked.len() {
+        0 => {}
+        1 => parts.push("1 file".to_string()),
+        n => parts.push(format!("{n} files")),
+    }
+    format!("Custom pack: {}", parts.join(", "))
+}
+
+/// `name`, or `name-2`, `name-3`... if the pack already has a slot with that id.
+fn free_id(requirements: &[Requirement], name: &str) -> String {
+    let mut id = name.to_string();
+    let mut n = 2;
+    while requirements.iter().any(|req| req.id == id) {
+        id = format!("{name}-{n}");
+        n += 1;
+    }
+    id
 }
 
 #[cfg(test)]
@@ -241,14 +306,14 @@ mod tests {
     }
 
     #[test]
-    fn every_type_but_receipt_and_other_has_defaults_and_each_names_the_owner() {
+    fn every_type_but_receipt_and_other_has_checks_and_each_names_the_owner() {
         let packs = shipped();
         for doc_type in DocType::ALL {
             let rules = packs.defaults().of(doc_type);
+            let rules = rules.unwrap_or_else(|| panic!("{doc_type:?} has no defaults"));
             if doc_type == DocType::Receipt || doc_type == DocType::Other {
-                assert!(rules.is_none());
+                assert!(rules.is_empty());
             } else {
-                let rules = rules.unwrap_or_else(|| panic!("{doc_type:?} has no defaults"));
                 assert!(rules.contains(&Rule::NameMatchesOwner), "{doc_type:?}");
             }
         }
@@ -268,6 +333,7 @@ mod tests {
             doc_types: vec![DocType::Passport, DocType::DrivingLicence],
             count: 1,
             optional: false,
+            by_file: false,
             rules: vec![Rule::MostRecent],
         };
         defaults.add_to(&mut id);
@@ -283,6 +349,7 @@ mod tests {
             doc_types: vec![DocType::UtilityBill],
             count: 1,
             optional: false,
+            by_file: false,
             rules: vec![Rule::MaxAgeDays(30)],
         };
         defaults.add_to(&mut bill);
@@ -309,7 +376,7 @@ mod tests {
     }
 
     #[test]
-    fn a_custom_pack_refuses_no_types_a_repeat_and_unchecked_types() {
+    fn a_custom_pack_refuses_no_types_a_repeat_and_types_with_no_checks() {
         let packs = shipped();
         assert!(matches!(
             packs.custom(&[]),
@@ -319,10 +386,57 @@ mod tests {
             packs.custom(&[DocType::P60, DocType::P60]),
             Err(PackError::DuplicateRequirement { .. })
         ));
-        let error = packs.custom(&[DocType::Other]).unwrap_err().to_string();
-        assert!(error.contains("`other` cannot be checked"), "{error}");
-        let error = packs.custom(&[DocType::Receipt]).unwrap_err().to_string();
-        assert!(error.contains("`receipt` cannot be checked"), "{error}");
+        for doc_type in [DocType::Other, DocType::Receipt] {
+            let error = packs.custom(&[doc_type]).unwrap_err().to_string();
+            assert!(error.contains("ask in the chat for the exact"), "{error}");
+        }
+    }
+
+    #[test]
+    fn exact_files_get_a_slot_each_and_keep_their_types_checks() {
+        let packs = shipped();
+        let base = packs.custom(&[DocType::RightToRent]).unwrap();
+        let pack = packs
+            .with_files(
+                Some(base),
+                &[
+                    DocType::Other,
+                    DocType::Receipt,
+                    DocType::Passport,
+                    DocType::Passport,
+                ],
+            )
+            .unwrap();
+        let ids: Vec<&str> = pack.requirements.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            ["right_to_rent", "file", "file-2", "passport", "passport-2"]
+        );
+        assert_eq!(
+            pack.name,
+            "Custom pack: right to rent, passport, passport, 2 files"
+        );
+        assert!(pack.requirements[1].rules.is_empty());
+        assert_eq!(
+            pack.requirements[3].rules,
+            packs.defaults().of(DocType::Passport).unwrap()
+        );
+    }
+
+    #[test]
+    fn exact_files_go_in_a_named_pack_or_alone() {
+        let packs = shipped();
+        let rental = packs.named("rental").unwrap();
+        let slots = rental.requirements.len();
+        let pack = packs.with_files(Some(rental), &[DocType::Other]).unwrap();
+        assert_eq!(
+            (pack.id.as_str(), pack.name.as_str()),
+            ("rental", "Rental application")
+        );
+        assert_eq!(pack.requirements.len(), slots + 1);
+
+        let alone = packs.with_files(None, &[DocType::Other]).unwrap();
+        assert_eq!(alone.name, "Custom pack: 1 file");
     }
 
     #[test]
@@ -352,7 +466,7 @@ mod tests {
         assert_eq!(packs.named("rental").unwrap().id, "rental");
         assert!(matches!(
             packs.custom(&[DocType::Passport]),
-            Err(PackError::NotCheckable { .. })
+            Err(PackError::NoDefaults { .. })
         ));
     }
 

@@ -57,6 +57,7 @@ fn requirement(doc_types: &[DocType], count: u32, rules: &[Rule]) -> Requirement
         doc_types: doc_types.to_vec(),
         count,
         optional: false,
+        by_file: false,
         rules: rules.to_vec(),
     }
 }

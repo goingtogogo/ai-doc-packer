@@ -139,16 +139,25 @@ pub fn history_turn(message: &str, reply: &Reply) -> ChatTurn {
     let mut assistant = reply.text.trim().to_string();
     if let Some(card) = &reply.card {
         let pack = &card.pack;
-        let named = if pack.id == doc_packer_core::packs::CUSTOM_PACK_ID {
-            let types: Vec<&str> = pack
-                .requirements
+        let (files, slots): (Vec<_>, Vec<_>) = pack.requirements.iter().partition(|r| r.by_file);
+        let mut named = if pack.id != doc_packer_core::packs::CUSTOM_PACK_ID {
+            format!("pack_id {}", pack.id)
+        } else if slots.is_empty() {
+            "a custom pack".to_string()
+        } else {
+            let types: Vec<&str> = slots
                 .iter()
                 .flat_map(|req| req.doc_types.iter().map(|t| t.as_str()))
                 .collect();
             format!("a custom pack with doc_types {}", types.join(", "))
-        } else {
-            format!("pack_id {}", pack.id)
         };
+        // No ids: they change when files are added, and the wrong file must not slip in.
+        if !files.is_empty() {
+            named.push_str(&format!(
+                " and {} of the user's exact files; search for them again to propose it again",
+                files.len()
+            ));
+        }
         let by = if card.warning.is_some() {
             "picked by the rules only"
         } else {
@@ -166,7 +175,8 @@ pub fn history_turn(message: &str, reply: &Reply) -> ChatTurn {
 mod tests {
     use super::*;
     use crate::plan_card::PlanCard;
-    use doc_packer_core::packs::parse_pack;
+    use doc_packer_core::packs::{Pack, Packs, parse_pack};
+    use doc_packer_core::types::DocType;
 
     #[test]
     fn tool_calls_show_as_steps_between_the_text() {
@@ -295,5 +305,31 @@ mod tests {
             history_turn("a pack with my passport", &reply).assistant,
             "(Plan card shown: a custom pack with doc_types passport, picked by the rules only.)"
         );
+    }
+
+    #[test]
+    fn the_history_says_a_pack_held_exact_files_without_their_ids_or_names() {
+        let packs = Packs::open(&crate::backend::packs_dir(None)).unwrap();
+        let shown = |base: Option<Pack>, files: &[DocType]| {
+            let mut card = card(
+                "id: x\nname: X\nrequirements: [{id: p, label: P, doc_types: [p60], count: 1}]",
+                None,
+            );
+            card.pack = packs.with_files(base, files).unwrap();
+            let reply = Reply {
+                text: String::new(),
+                card: Some(card),
+                links: Vec::new(),
+                undo: None,
+            };
+            history_turn("a pack", &reply).assistant
+        };
+        let rent = packs.custom(&[DocType::RightToRent]).unwrap();
+        assert_eq!(
+            shown(Some(rent), &[DocType::Other]),
+            "(Plan card shown: a custom pack with doc_types right_to_rent and 1 of the user's \
+             exact files; search for them again to propose it again, proposed.)"
+        );
+        assert!(shown(None, &[DocType::Other]).contains("a custom pack and 1 of the user's"));
     }
 }

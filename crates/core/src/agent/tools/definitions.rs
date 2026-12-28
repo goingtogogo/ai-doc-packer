@@ -34,18 +34,25 @@ pub fn definitions() -> Vec<(&'static str, String, Value)> {
         "description": "For a custom pack: the document types, one slot each",
         "items": { "type": "string", "enum": doc_types }
     });
+    let files = json!({
+        "type": "array",
+        "description": "Ids of the exact documents the user asked for by name or description, \
+                        one slot each, whatever their type. One whose check fails goes in too, \
+                        with a warning. Give no item for them",
+        "items": { "type": "string" }
+    });
     vec![
         (
             SEARCH_DOCUMENTS,
             "Find the user's classified documents. Every filter is optional. Returns ids \
-             and fields, never document text."
+             and fields, never document text or file names."
                 .to_string(),
             json!({
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                     "doc_types": { "type": "array", "items": { "type": "string", "enum": doc_types } },
-                    "text": { "type": "string", "description": "Words to find in the issuer, person or document text" },
+                    "text": { "type": "string", "description": "Words to find in the issuer, person, document text or file name. For a file name the user typed, that name alone. `name_match` lists the words that are in a document's file name; `whole_name` marks a document whose whole file name this is" },
                     "date_range": {
                         "type": "object",
                         "additionalProperties": false,
@@ -71,7 +78,7 @@ pub fn definitions() -> Vec<(&'static str, String, Value)> {
         (
             CHECK_PACK,
             "Run the deterministic rules for a pack (pack_id, or doc_types for a custom \
-             pack). Without items: what the rules alone pick for each slot. With items: \
+             pack, and files for exact documents). Without items: what the rules alone pick for each slot. With items: \
              the rule results for that choice. A `fail` is final."
                 .to_string(),
             json!({
@@ -80,6 +87,7 @@ pub fn definitions() -> Vec<(&'static str, String, Value)> {
                 "properties": {
                     "pack_id": pack_id,
                     "doc_types": pack_types,
+                    "files": files,
                     "items": { "type": "array", "items": item }
                 }
             }),
@@ -87,7 +95,7 @@ pub fn definitions() -> Vec<(&'static str, String, Value)> {
         (
             PROPOSE_PACK,
             "Show the plan to the user: one item per requirement of the pack (pack_id, or \
-             doc_types for a custom pack). Nothing is copied until the user clicks Apply."
+             doc_types for a custom pack), and files for exact documents. Nothing is copied until the user clicks Apply."
                 .to_string(),
             json!({
                 "type": "object",
@@ -96,6 +104,7 @@ pub fn definitions() -> Vec<(&'static str, String, Value)> {
                 "properties": {
                     "pack_id": pack_id,
                     "doc_types": pack_types,
+                    "files": files,
                     "items": { "type": "array", "items": item },
                     "target": { "type": "string", "description": "The folder the user named, if any" }
                 }
@@ -103,7 +112,8 @@ pub fn definitions() -> Vec<(&'static str, String, Value)> {
         ),
         (
             UNDO_LAST_APPLY,
-            "Remove the files the last Apply copied (unchanged ones only). Only when the \
+            "Propose undoing the last Apply or Export: it removes the copies or the PDF it made \
+             (unchanged ones only) once the user confirms. Only when the \
              user has asked for it in this message."
                 .to_string(),
             json!({ "type": "object", "additionalProperties": false, "properties": {} }),
