@@ -461,6 +461,40 @@ fn an_expired_passport_asked_for_by_name_goes_in_with_the_reason_on_the_card() {
 }
 
 #[test]
+fn export_takes_an_unchecked_file_and_an_expired_exact_file() {
+    let mut setup = setup();
+    setup.input.request = Request::Question("a pack with a-passport.pdf and b-p60.pdf".into());
+    let propose = r#"{"files": ["d1", "d2"], "items": []}"#;
+    let mock = MockProvider::new(vec![
+        classified("passport", Some("2020-01-01")),
+        classified("other", None),
+        turn("", call("propose_pack", propose)),
+        turn("The passport expired.", Vec::new()),
+    ]);
+    let (result, _) = run(&setup.input, &Provider::mock(&mock));
+    let card = reply(result).card.unwrap();
+    let statuses: Vec<ItemStatus> = card.items.iter().map(|item| item.status).collect();
+    assert_eq!(statuses, [ItemStatus::Problem, ItemStatus::NotChecked]);
+
+    let target = TempDir::new().unwrap();
+    let exported = crate::apply_flow::export_saved_plan(
+        &setup.input.db_path,
+        card.plan_id,
+        &card.pack,
+        target.path(),
+    );
+
+    assert!(!exported.failed, "{:?}", exported.lines);
+    assert!(exported.lines[0].contains("(2 pages, "), "{exported:?}");
+    // Only the passport is not ok, and no file was skipped.
+    assert_eq!(exported.lines.len(), 2, "{exported:?}");
+    assert!(exported.lines[1].starts_with("1 items"), "{exported:?}");
+    crate::apply_flow::undo_operation(&setup.input.db_path, exported.operation_id.unwrap())
+        .unwrap();
+    assert_eq!(fs::read_dir(target.path()).unwrap().count(), 0);
+}
+
+#[test]
 fn a_failed_question_is_an_error_with_no_fallback() {
     let mut setup = classified_setup();
     setup.input.request = Request::Question("Do I have a P60?".into());
