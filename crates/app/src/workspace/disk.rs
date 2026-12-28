@@ -85,15 +85,24 @@ impl Workspace {
         self.library.read(cx).is_busy() || self.panel.read(cx).is_busy()
     }
 
-    fn check_disk(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn check_disk(&mut self, cx: &mut Context<Self>) {
         let library = self.library.read(cx);
         let Some(db) = library.db_path() else { return };
         let folders = library.settings().folders.clone();
         self.follower.check_started();
-        let work = cx.background_spawn(async move { check_disk(&db, &folders) });
+        let mut dropped = library.dropped().to_vec();
+        let work = cx.background_spawn(async move {
+            dropped.retain(|file| !file.exists());
+            (check_disk(&db, &folders), dropped)
+        });
         self._check = cx.spawn(async move |this, cx| {
-            let result = work.await;
-            let _ = this.update(cx, |workspace, cx| workspace.disk_checked(result, cx));
+            let (result, gone) = work.await;
+            let _ = this.update(cx, |workspace, cx| {
+                workspace
+                    .library
+                    .update(cx, |library, _| library.forget_dropped(&gone));
+                workspace.disk_checked(result, cx)
+            });
         });
     }
 
