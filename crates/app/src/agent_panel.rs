@@ -24,7 +24,7 @@ use crate::pipeline::{Event, Message, Reply};
 use crate::plan_card::PlanCard;
 
 mod components;
-mod file_ops;
+pub(crate) mod file_ops;
 mod run;
 pub(crate) mod view;
 
@@ -45,9 +45,10 @@ pub enum PanelEvent {
     NoticeAcknowledged,
     /// The user refused the notice: the root stops a folder's classify run waiting on it.
     NoticeRefused,
-    /// Apply or Undo: the root checks no index run is going. Undo of `None` is ⌘Z;
+    /// Apply, Export or Undo: the root checks no index run is going. Undo of `None` is ⌘Z;
     /// `Some` is an undo the agent proposed and the user confirmed.
     ApplyRequested,
+    ExportRequested,
     UndoRequested(Option<i64>),
     /// The user typed their name in the chat's prompt: the root saves it. The waiting
     /// message follows as `RunRequested`.
@@ -110,11 +111,11 @@ pub struct AgentPanel {
     events: Option<Receiver<Event>>,
     /// Model, cost and latency for the status bar, for the whole app session.
     meter: Arc<SessionMeter>,
-    /// The last apply of this session that ⌘Z can still act on.
-    last_operation: Option<i64>,
-    /// What the last Apply or Undo did, shown under the Plan card.
+    /// The applies and exports of this session that ⌘Z can still undo, newest last.
+    operations: Vec<i64>,
+    /// What the last Apply, Export or Undo did, shown under the Plan card.
     file_note: Option<FileNote>,
-    /// An Apply or Undo is copying or deleting; only one at a time.
+    /// An Apply, Export or Undo is writing or deleting; only one at a time.
     file_busy: bool,
     /// GPUI cancels a task when it is dropped, so running tasks are kept here.
     _run: Task<()>,
@@ -123,7 +124,7 @@ pub struct AgentPanel {
     _subscriptions: Vec<Subscription>,
 }
 
-/// The lines under the Plan card after an Apply or Undo.
+/// The lines under the Plan card after an Apply, Export or Undo.
 struct FileNote {
     lines: Vec<String>,
     failed: bool,
@@ -189,7 +190,7 @@ impl AgentPanel {
             ending: None,
             events: None,
             meter: Arc::new(SessionMeter::default()),
-            last_operation: None,
+            operations: Vec::new(),
             file_note: None,
             file_busy: false,
             _run: Task::ready(()),
@@ -232,12 +233,12 @@ impl AgentPanel {
         self.consent.is_waiting()
     }
 
-    /// This session's last apply that ⌘Z can still undo.
+    /// This session's last apply or export that ⌘Z can still undo.
     pub fn last_apply(&self) -> Option<i64> {
-        self.last_operation
+        self.operations.last().copied()
     }
 
-    /// A message, or an Apply or Undo, is using the index database.
+    /// A message, or an Apply, Export or Undo, is using the index database.
     pub fn is_busy(&self) -> bool {
         self.running || self.file_busy
     }
@@ -260,8 +261,8 @@ impl AgentPanel {
         }
     }
 
-    /// "New chat": forgets the conversation. The index, the saved plans and ⌘Z's last
-    /// apply are kept.
+    /// "New chat": forgets the conversation. The index, the saved plans and what ⌘Z can
+    /// undo are kept.
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         if self.running || self.file_busy {
             return;

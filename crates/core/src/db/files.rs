@@ -11,9 +11,10 @@ use super::unix_seconds;
 use crate::index;
 use crate::index::IndexedFile;
 use crate::index::ScanError;
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::io::ErrorKind;
 use std::path::Path;
 use std::path::PathBuf;
 use std::time::SystemTime;
@@ -138,6 +139,8 @@ impl IndexDb {
             }
         }
 
+        let exported = look_at_exports(&tx, roots, &walked.files)?;
+
         // Dropping `tx` without commit rolls it back, so each early `return` below undoes
         // the whole run, the `reindex_runs` marker included.
         let mut progress = ReindexProgress {
@@ -162,6 +165,10 @@ impl IndexDb {
                 continue;
             };
             let path_text = path_text.to_owned();
+            // Not marked seen, so a row left by an older file at this path goes.
+            if exported.paths.contains_key(&path_text) {
+                continue;
+            }
             // Mark it seen before hashing, so the old row survives a failed hash. Overlapping roots
             // can find a file twice: hash it once.
             if !seen.insert(path_text.clone()) {
@@ -195,6 +202,10 @@ impl IndexDb {
                     continue;
                 }
             };
+            if exported.hashes.contains(&file.hash) {
+                seen.remove(&path_text);
+                continue;
+            }
             tx.execute(
                 "INSERT INTO files (path, size, mtime_ns, hash, indexed_at, last_seen)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)
@@ -245,16 +256,28 @@ impl IndexDb {
         Ok(report)
     }
 
-    /// True if a re-index of `roots` would change nothing. Reads names, sizes and times only,
-    /// no content, and writes nothing, so it is cheap to ask after every change on disk.
+    /// True if a re-index of `roots` would change nothing. Writes nothing and reads names,
+    /// sizes and times only (content just to spot a moved export), so it is cheap to ask often.
     pub fn matches_disk<P: AsRef<Path>>(&self, roots: &[P]) -> Result<bool, DbError> {
         let mut walked = index::walk(roots);
         leave_out_half_written(&self.conn, &mut walked.files)?;
+        let exported = exported_pdfs(&self.conn)?;
+        let has_news = |file: &index::FoundFile| {
+            let stamp = file.path.to_str().and_then(|path| exported.paths.get(path));
+            stamp.is_some_and(|stamp| *stamp != Some(stamp_of(file)))
+                && index::open_no_follow(&file.path).is_ok()
+        };
+        if walked.files.iter().any(has_news) || !gone_exports(&exported, roots).is_empty() {
+            return Ok(false);
+        }
         let mut on_disk: HashMap<PathBuf, (u64, i64)> = walked
             .files
             .into_iter()
-            // Never stored, see `ScanError::NotUtf8`.
-            .filter(|file| file.path.to_str().is_some())
+            // Never stored: see `ScanError::NotUtf8` and `exported_pdfs`.
+            .filter(|file| {
+                let path = file.path.to_str();
+                path.is_some_and(|path| !exported.paths.contains_key(path))
+            })
             .map(|file| (file.path, (file.size, unix_nanos(file.mtime))))
             .collect();
         for file in self.current_files()? {
@@ -262,12 +285,14 @@ impl IndexDb {
                 return Ok(false);
             }
         }
-        // What is left is new, or a file that can't be opened: a re-index can't store that one.
-        if on_disk
-            .keys()
-            .any(|path| index::open_no_follow(path).is_ok())
-        {
-            return Ok(false);
+        // What is left is new, or a re-index won't store it: it can't be opened, or it is an
+        // export that was moved.
+        for path in on_disk.keys() {
+            let is_export = !exported.hashes.is_empty()
+                && index::hash_file(path).is_ok_and(|file| exported.hashes.contains(&file.hash));
+            if !is_export && index::open_no_follow(path).is_ok() {
+                return Ok(false);
+            }
         }
         let Some(protected) = unreadable_paths(&walked.errors) else {
             return Ok(true);
@@ -345,6 +370,96 @@ impl IndexDb {
         }
         Ok(groups)
     }
+}
+
+/// PDFs made by `apply::export`. They hold whole packs: indexed, one would be sent to the
+/// model and offered as a document.
+struct ExportedPdfs {
+    /// Finds one that was moved in Finder, or left whole but not logged by a quit.
+    hashes: HashSet<String>,
+    /// Finds one that was signed in Preview, so its hash changed. With the size and time the
+    /// last index run saw there.
+    paths: HashMap<String, Option<(i64, i64)>>,
+}
+
+fn stamp_of(file: &index::FoundFile) -> (i64, i64) {
+    (size_to_db(file.size), unix_nanos(file.mtime))
+}
+
+/// Remembers what became of the exported PDFs. A changed one is still a whole pack, also after
+/// the user renames it. Where one is gone, the user may save a document of their own.
+fn look_at_exports<P: AsRef<Path>>(
+    conn: &Connection,
+    roots: &[P],
+    found: &[index::FoundFile],
+) -> Result<ExportedPdfs, DbError> {
+    let mut exported = exported_pdfs(conn)?;
+    let here = "gone = 0 AND operation_id IN
+         (SELECT operation_id FROM operation_files WHERE path = ?1 AND state = 'created')";
+    for path in gone_exports(&exported, roots) {
+        let sql = format!("UPDATE exports SET gone = 1 WHERE {here}");
+        conn.execute(&sql, params![path])?;
+        exported.paths.remove(&path);
+    }
+    for file in found {
+        let Some(path) = file.path.to_str() else {
+            continue;
+        };
+        let (size, mtime_ns) = stamp_of(file);
+        match exported.paths.get(path) {
+            Some(stamp) if *stamp != Some((size, mtime_ns)) => {}
+            _ => continue,
+        }
+        // One that can't be read now is looked at again in the next run.
+        let Ok(now) = index::hash_file(&file.path) else {
+            continue;
+        };
+        conn.execute(
+            "INSERT OR IGNORE INTO export_hashes (hash) VALUES (?1)",
+            params![now.hash],
+        )?;
+        let sql = format!("UPDATE exports SET size = ?2, mtime_ns = ?3 WHERE {here}");
+        conn.execute(&sql, params![path, size, mtime_ns])?;
+        exported.hashes.insert(now.hash);
+    }
+    Ok(exported)
+}
+
+/// The paths in `roots` where there is no exported PDF any more. On a drive that is not plugged
+/// in, the folder is missing too.
+fn gone_exports<P: AsRef<Path>>(exported: &ExportedPdfs, roots: &[P]) -> Vec<String> {
+    let is_gone = |path: &&String| {
+        let path = Path::new(path);
+        roots.iter().any(|root| path.starts_with(root))
+            && path.parent().is_some_and(Path::is_dir)
+            && matches!(path.symlink_metadata(), Err(err) if err.kind() == ErrorKind::NotFound)
+    };
+    exported.paths.keys().filter(is_gone).cloned().collect()
+}
+
+fn exported_pdfs(conn: &Connection) -> Result<ExportedPdfs, DbError> {
+    let mut exported = ExportedPdfs {
+        hashes: HashSet::new(),
+        paths: HashMap::new(),
+    };
+    let mut stmt =
+        conn.prepare("SELECT pdf_hash FROM exports UNION SELECT hash FROM export_hashes")?;
+    for hash in stmt.query_map([], |row| row.get(0))? {
+        exported.hashes.insert(hash?);
+    }
+    let mut stmt = conn.prepare(
+        "SELECT path, exports.size, mtime_ns FROM operation_files JOIN exports USING (operation_id)
+         WHERE state = 'created' AND gone = 0",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        let size: Option<i64> = row.get(1)?;
+        Ok((row.get(0)?, size.zip(row.get(2)?)))
+    })?;
+    for row in rows {
+        let (path, stamp) = row?;
+        exported.paths.insert(path, stamp);
+    }
+    Ok(exported)
 }
 
 /// The paths a scan could not read; `None` if it failed somewhere it cannot name, so any

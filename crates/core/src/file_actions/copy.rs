@@ -9,13 +9,13 @@ use rusqlite::Connection;
 use uuid::Uuid;
 
 use super::{
-    DoneFile, MoveFail, SkipReason, Stamp, copy_reason, create_reason, failed, inside, io_reason,
-    is_unsupported, log_reason, move_logged, resolve_folder, split_name,
+    DoneFile, MoveFail, SkipReason, Stamp, check_source, copy_reason, create_reason, failed,
+    inside, io_reason, is_unsupported, log_reason, move_logged, resolve_folder, split_name,
 };
 use crate::apply::{
     ApplyError, MAX_SUFFIX, copy_and_hash, create_new_with_suffix, file_id, suffixed_name,
 };
-use crate::db::{DbError, Finished, IndexDb, forget_unfinished, index_copy, log_action};
+use crate::db::{DbError, Finished, IndexDb, Original, forget_unfinished, index_copy, log_action};
 use crate::index::{self, IndexedFile, file_name};
 
 /// One new file: where its bytes come from, its name, and how it is logged once finished.
@@ -280,8 +280,10 @@ fn folder_reason(err: io::Error) -> SkipReason {
 /// A leftover the clean-up kept, because it may be the last copy of a document.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeptCopy {
-    /// The user's file that was being copied. It is gone, changed or can't be read.
+    /// The user's file that was being copied, or the first such document of the pack PDF that
+    /// was being saved. It is gone, changed or can't be read.
     pub original: PathBuf,
+    pub is_pack_pdf: bool,
     /// The hidden file with what was copied; all of it if there is a `cut_off` file.
     pub hidden: PathBuf,
     /// The cut-off file at the copy's real name (exFAT and FAT disks only).
@@ -325,12 +327,11 @@ pub fn remove_unfinished_copies(db: &IndexDb, roots: &[PathBuf]) -> Result<Vec<K
                 let Some(original) = db.original_of(&half.hidden.to_string_lossy())? else {
                     continue;
                 };
-                if !original_has(&original, &half.hidden, true) {
+                if let Some(lost) = lost_original(db, original, &half.hidden, true)? {
                     kept.push(KeptCopy {
-                        original,
-                        hidden: half.hidden,
                         cut_off: Some(half.path),
                         filled: filled.is_some(),
+                        ..lost
                     });
                     continue;
                 }
@@ -356,25 +357,28 @@ pub fn remove_unfinished_copies(db: &IndexDb, roots: &[PathBuf]) -> Result<Vec<K
                     continue;
                 }
                 let path_text = path.to_string_lossy();
-                let filled = db.finished_form_at(&path_text)?;
-                let not_needed = |original: &Path| match &filled {
-                    // The user may have edited it since: the footer told them where it is.
-                    Some(form) => {
+                let lost = match (
+                    db.original_of(&path_text)?,
+                    db.finished_form_at(&path_text)?,
+                ) {
+                    (None, _) => None,
+                    (Some(original), None) => lost_original(db, original, &path, false)?,
+                    (Some(original), Some(form)) => {
+                        // The user may have edited it since: the footer told them where it is.
                         let is_saved = saved_forms.contains(&path) && form.is_at(&path);
-                        is_saved || form.is_cut_off_at(&path)
-                    }
-                    None => original_has(original, &path, false),
-                };
-                match db.original_of(&path_text)? {
-                    Some(original) if !not_needed(&original) => {
-                        kept.push(KeptCopy {
+                        let not_needed = is_saved || form.is_cut_off_at(&path);
+                        (!not_needed).then(|| KeptCopy {
                             original,
-                            hidden: path,
+                            is_pack_pdf: false,
+                            hidden: path.clone(),
                             cut_off: None,
-                            filled: filled.is_some(),
-                        });
+                            filled: true,
+                        })
                     }
-                    _ => discard_hidden(db, &Hidden { path, file }),
+                };
+                match lost {
+                    Some(lost) => kept.push(lost),
+                    None => discard_hidden(db, &Hidden { path, file }),
                 }
             }
             Err(err) if is_gone(&err, &path) => db.forget_unfinished(&path.to_string_lossy())?,
@@ -382,6 +386,44 @@ pub fn remove_unfinished_copies(db: &IndexDb, roots: &[PathBuf]) -> Result<Vec<K
         }
     }
     Ok(kept)
+}
+
+/// What to keep and report if a document may be lost without `hidden`. `original` is the file
+/// it was copied from, or empty if the app made the bytes itself.
+fn lost_original(
+    db: &IndexDb,
+    original: PathBuf,
+    hidden: &Path,
+    whole: bool,
+) -> Result<Option<KeptCopy>, DbError> {
+    let originals = db.originals_of_unfinished(&hidden.to_string_lossy())?;
+    let is_pack_pdf = !originals.is_empty();
+    let lost = if is_pack_pdf {
+        lost_from_pdf(originals, hidden)
+    } else {
+        (!original_has(&original, hidden, whole)).then_some(original)
+    };
+    Ok(lost.map(|original| KeptCopy {
+        original,
+        is_pack_pdf,
+        hidden: hidden.to_path_buf(),
+        cut_off: None,
+        filled: false,
+    }))
+}
+
+/// The first document of the pack PDF at `hidden` that is not as it was when it went in. An
+/// empty PDF holds none yet.
+fn lost_from_pdf(originals: Vec<Original>, hidden: &Path) -> Option<PathBuf> {
+    let pdf = Stamp::at(hidden).ok();
+    if pdf.is_some_and(|pdf| pdf.size == 0) {
+        return None;
+    }
+    let is_lost = |original: &Original| match pdf {
+        Some(pdf) => check_source(&original.path, &original.hash, pdf.id).is_err(),
+        None => true,
+    };
+    originals.into_iter().find(is_lost).map(|lost| lost.path)
 }
 
 impl Finished {

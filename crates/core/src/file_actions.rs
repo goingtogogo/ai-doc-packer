@@ -12,8 +12,8 @@ use rusqlite::Connection;
 use crate::apply::{ApplyError, MAX_SUFFIX, meta_id, suffixed_name};
 pub use crate::db::ActionKind;
 use crate::db::{
-    DbError, IndexDb, LoggedAction, follow_move, give_back_to_apply, log_action, set_undone,
-    unindex,
+    DbError, IndexDb, LoggedAction, Original, follow_move, give_back_to_apply, log_action,
+    set_undone, unindex,
 };
 use crate::index::{self, file_name, has_supported_extension, is_hidden_name};
 use crate::preview::{shortened, text_length};
@@ -469,7 +469,10 @@ fn undo_copy(db: &IndexDb, operation_id: i64, file: &LoggedAction) -> Result<(),
     let to = file.to.to_str().ok_or(UndoKeep::Unreadable)?;
     let copy = CopyToRemove {
         path: &file.to,
-        source: Some(&file.from),
+        originals: &[Original {
+            path: file.from.clone(),
+            hash: file.hash.clone(),
+        }],
         hash: &file.hash,
         id: (file.dev, file.ino),
     };
@@ -482,8 +485,9 @@ fn undo_copy(db: &IndexDb, operation_id: i64, file: &LoggedAction) -> Result<(),
 /// A file the app made, as the log describes it.
 pub(crate) struct CopyToRemove<'a> {
     pub(crate) path: &'a Path,
-    /// The original; `None` for a file that is no copy, like Apply's `README.txt`.
-    pub(crate) source: Option<&'a Path>,
+    /// The user's documents it holds: one for a copy, all of them for an exported PDF, none
+    /// for Apply's `README.txt`.
+    pub(crate) originals: &'a [Original],
     pub(crate) hash: &'a str,
     pub(crate) id: (u64, u64),
 }
@@ -495,16 +499,19 @@ pub(crate) fn remove_copy(
     copy: &CopyToRemove,
     log: impl FnOnce(&Connection) -> Result<(), DbError>,
 ) -> Result<(), UndoKeep> {
-    // The original first, since reading it can take long; the copy last, right before it goes.
-    let source = copy
-        .source
-        .map(|path| Ok((path, check_source(path, copy.hash, copy.id)?)));
+    // The originals first, since reading them can take long; the copy last, right before it goes.
+    let originals: Result<Vec<(&Path, Stamp)>, UndoKeep> = (copy.originals.iter())
+        .map(|original| {
+            let stamp = check_source(&original.path, &original.hash, copy.id)?;
+            Ok((original.path.as_path(), stamp))
+        })
+        .collect();
     let copy_stamp = check_same(copy.path, copy.hash, copy.id)?;
-    let source = source.transpose()?;
+    let originals = originals?;
     let tx = db.transaction().map_err(log_keep)?;
     log(&tx).map_err(log_keep)?;
-    // Either may have been saved again or deleted during the checks, or while the log waited.
-    if source.is_some_and(|(path, stamp)| !stamp.still_at(path)) {
+    // Any of them may have been saved again or deleted during the checks, or while the log waited.
+    if originals.iter().any(|(path, stamp)| !stamp.still_at(path)) {
         return Err(UndoKeep::SourceGone);
     }
     if !copy_stamp.still_at(copy.path) {
@@ -517,8 +524,8 @@ pub(crate) fn remove_copy(
     Ok(())
 }
 
-/// Checks that the original still holds the copy's bytes: undo never removes what may be
-/// the last copy of a document.
+/// Checks that the original still holds the bytes with this `hash`: what may be the last copy
+/// of a document is never removed. `copy_id` is the file that would go.
 fn check_source(source: &Path, hash: &str, copy_id: (u64, u64)) -> Result<Stamp, UndoKeep> {
     match identify(source) {
         // The original's path leads to the copy itself now, through a link for example.

@@ -147,10 +147,11 @@ impl AgentPanel {
         )
     }
 
-    /// Apply and Undo under the Plan card.
+    /// Apply, Export and Undo under the Plan card.
     fn render_file_actions(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let busy = self.running || self.file_busy;
         let buttons = h_flex()
+            .flex_wrap()
             .gap_2()
             .child(
                 Button::new("apply-plan")
@@ -160,10 +161,17 @@ impl AgentPanel {
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(PanelEvent::ApplyRequested))),
             )
             .child(
+                Button::new("export-pdf")
+                    .outline()
+                    .label("Export as PDF…")
+                    .disabled(busy)
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(PanelEvent::ExportRequested))),
+            )
+            .child(
                 Button::new("undo-apply")
                     .ghost()
                     .label("Undo (⌘Z)")
-                    .disabled(busy || self.last_operation.is_none())
+                    .disabled(busy || self.operations.is_empty())
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(PanelEvent::UndoRequested(None)))),
             );
         let mut column = v_flex().gap_1().child(buttons);
@@ -173,7 +181,7 @@ impl AgentPanel {
         column
     }
 
-    /// What the last Apply or Undo did. Shown with or without a Plan card, since ⌘Z
+    /// What the last Apply, Export or Undo did. Shown with or without a Plan card, since ⌘Z
     /// works after a later message too.
     fn render_file_note(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let note = self.file_note.as_ref()?;

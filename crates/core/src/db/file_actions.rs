@@ -317,6 +317,11 @@ pub(crate) fn follow_move(conn: &Connection, from: &str, to: &str) -> Result<(),
         "UPDATE operation_files SET source_path = ?2 WHERE source_path = ?1",
         params![from, to],
     )?;
+    // Not followed on a clash: undo then finds the original gone, and keeps the PDF.
+    conn.execute(
+        "UPDATE OR IGNORE export_originals SET path = ?2 WHERE path = ?1",
+        params![from, to],
+    )?;
     conn.execute(
         "UPDATE OR IGNORE file_actions SET to_path = ?2 WHERE to_path = ?1 AND state = 'done'",
         params![from, to],

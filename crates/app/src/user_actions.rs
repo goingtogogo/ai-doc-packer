@@ -203,6 +203,25 @@ pub fn clean_up(db_path: &Path, roots: &[PathBuf]) -> anyhow::Result<Option<Stri
 fn kept_copy_text(kept: &KeptCopy) -> String {
     let name = file_name(&kept.original);
     let hidden = kept.hidden.display();
+    if kept.is_pack_pdf {
+        let why = format!(
+            "the app quit while saving it, and {name}, a document in it, can't be read or has \
+             changed"
+        );
+        return match &kept.cut_off {
+            Some(cut_off) => format!(
+                "The whole pack PDF is in the hidden file {hidden}; {why}; to keep it, show \
+                 hidden files in Finder (⌘⇧.), delete the cut-off {} next to it, then rename \
+                 the hidden file to that name; if you don't need it, delete both",
+                file_name(cut_off)
+            ),
+            None => format!(
+                "What was saved of a pack PDF is in the hidden file {hidden}; {why}; to keep it, \
+                 show hidden files in Finder (⌘⇧.), rename it to pack.pdf and check that it \
+                 opens; if you don't need it, delete it"
+            ),
+        };
+    }
     if kept.filled {
         let delete = match &kept.cut_off {
             Some(cut_off) => format!(
@@ -872,6 +891,7 @@ mod tests {
     #[test]
     fn a_kept_last_copy_is_named_with_what_to_do() {
         let mut kept = KeptCopy {
+            is_pack_pdf: false,
             original: "/docs/letter.pdf".into(),
             hidden: "/stick/.doc-packer-1.part".into(),
             cut_off: Some("/stick/01-letter.pdf".into()),
@@ -1038,6 +1058,30 @@ mod tests {
             "{err:#}"
         );
         assert!(root.join("passport.pdf").exists());
+    }
+
+    #[test]
+    fn a_kept_pack_pdf_says_where_it_is_and_never_takes_an_originals_name() {
+        let mut kept = KeptCopy {
+            is_pack_pdf: true,
+            original: PathBuf::from("/docs/p60.jpg"),
+            hidden: PathBuf::from("/out/.doc-packer-1.part"),
+            cut_off: None,
+            filled: false,
+        };
+        let text = kept_copy_text(&kept);
+        assert!(
+            text.contains("hidden file /out/.doc-packer-1.part"),
+            "{text}"
+        );
+        assert!(text.contains("p60.jpg, a document in it, can't be read"));
+        assert!(text.contains("rename it to pack.pdf"));
+        kept.cut_off = Some(PathBuf::from("/out/uk-visa.pdf"));
+        let text = kept_copy_text(&kept);
+        assert!(
+            text.contains("delete the cut-off uk-visa.pdf next to it"),
+            "{text}"
+        );
     }
 
     #[test]

@@ -94,3 +94,24 @@ Known limits:
   leaves a whole copy that undo doesn't know. A cut-off file whose folder was then renamed is listed.
 - Only the app cleans up, not `docpack`. What a stopped `docpack apply` left goes at the app's
   next start, if both use the same database (they do by default).
+
+## Later: a pack exported as one PDF (#113)
+The export writes and removes its PDF with the same code. Six things differ:
+
+- **Many originals.** The log holds the path and hash of every document in the PDF. Undo and the
+  clean-up at start remove the PDF only while all of them still hold the same bytes.
+- **Never in the index.** The PDF's hash is logged before the file exists. So even a whole PDF
+  that a quit left unlogged is not listed, labelled or sent to the model. An index run that finds
+  the PDF changed, such as signed, remembers its new hash too. One that finds it gone stops
+  leaving out that path, so the user can save a document of their own there.
+  Known limit: what happens between two index runs is not seen. A PDF signed and renamed in that
+  time is indexed, and a document saved over the PDF in that time is taken for the PDF.
+- **Pages are drawn, not joined.** Joining PDFs mixed up the ticks of forms with the same field
+  names, and a damaged note could close the app. A drawn page has no fields, notes or links left.
+  A page that would look different leaves its whole document out, and it is named.
+- **Unclear answers are left out.** A form box has a value and a look. PDFKit draws the value and
+  other apps show the look, so a form where a tick or a text disagrees is left out and named.
+  Texts are compared as a person would, so formatted amounts and dates agree.
+- **Only the picture of a photo.** macOS copies a JPEG into the PDF with the place, the phone, the
+  author and comments. These are removed from the finished PDF; the picture itself is not changed.
+- **No comment windows.** They may be private, and printing leaves them out too.

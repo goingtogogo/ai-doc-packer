@@ -18,6 +18,7 @@ use crate::pipeline::FileLink;
 use crate::plan_card::PlanCard;
 use crate::theme::{color, tokens};
 use crate::ui::{ClickHandler, hint, notice_box, wrapping_line};
+use crate::user_actions::count_text;
 
 /// The files an answer cites, each a small white card (like the file list's) to open in the
 /// preview or show in Finder.
@@ -97,14 +98,14 @@ impl RenderOnce for UndoOffer {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         notice_box(cx.theme().warning)
             .child(format!(
-                "Undo the last apply? It removes the {} copies it made that are unchanged. \
+                "Undo the last apply or export? It removes what it made ({}), if unchanged. \
                  Nothing is removed until you click.",
-                self.files
+                count_text(self.files)
             ))
             .child(
                 h_flex().gap_2().child(
                     Button::new("confirm-undo")
-                        .label("Undo apply")
+                        .label("Undo it")
                         .disabled(self.busy)
                         .on_click(self.on_confirm),
                 ),

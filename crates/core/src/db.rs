@@ -23,6 +23,7 @@ pub(crate) use file_actions::{
 };
 pub use files::{DuplicateGroup, ReindexProgress, ReindexReport, ReindexStep};
 use migrations::migrate;
+pub(crate) use operations::Original;
 pub use operations::{LoggedFile, LoggedFileState};
 pub use traces::StoredTraces;
 

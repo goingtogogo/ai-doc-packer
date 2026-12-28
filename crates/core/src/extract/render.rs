@@ -187,7 +187,7 @@ mod macos {
 /// These draw with the real CoreGraphics, so they run on macOS only (the core-macos CI
 /// job). The extraction flow around the renderer is tested everywhere with a fake one.
 #[cfg(all(test, target_os = "macos"))]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::extract::pdf::tests::{build_pdf, save};
     use std::path::Path;
@@ -201,15 +201,15 @@ mod tests {
     use objc2_image_io::CGImageSource;
 
     /// A decoded PNG: width, height and RGBX bytes, 4 per pixel.
-    struct Pixels {
-        width: usize,
-        height: usize,
-        rgbx: Vec<u8>,
+    pub(crate) struct Pixels {
+        pub width: usize,
+        pub height: usize,
+        pub rgbx: Vec<u8>,
     }
 
     impl Pixels {
         /// Decodes `png` with ImageIO, so the test checks the bytes the model would get.
-        fn decode(png: &[u8], dir: &Path) -> Pixels {
+        pub fn decode(png: &[u8], dir: &Path) -> Pixels {
             let path = dir.join("decoded.png");
             fs::write(&path, png).unwrap();
             let url = CFURL::from_file_path(&path).unwrap();
@@ -253,7 +253,7 @@ mod tests {
         }
 
         /// The share of pixels darker than mid-grey: ink, not paper.
-        fn dark_share(&self) -> f64 {
+        pub fn dark_share(&self) -> f64 {
             let dark = self
                 .rgbx
                 .as_chunks::<4>()
