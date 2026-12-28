@@ -291,6 +291,20 @@ fn a_damaged_note_does_not_close_the_app() {
     assert_eq!(file.find(1, "two").len(), 1);
 }
 
+/// The preview shows these pages, but macOS may draw their notes when it prints.
+#[test]
+fn a_damaged_note_that_the_page_does_not_show_is_noticed_before_printing() {
+    let dir = TempDir::new().unwrap();
+    // Hidden, hidden but printed, not on screen, and only in print.
+    for flags in [2, 6, 32, 36] {
+        let mut entries = Dictionary::new();
+        entries.set("F", flags);
+        let file = open(&dir, &mut damaged_note_pdf_with(entries));
+        assert!(file.draw(1, 100, 0).is_ok(), "flags {flags}");
+        assert!(!file.can_draw_notes(), "flags {flags}");
+    }
+}
+
 /// macOS prints the other pages.
 #[test]
 fn a_page_with_notes_and_no_size_does_not_stop_printing() {
