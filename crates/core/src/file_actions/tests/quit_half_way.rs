@@ -40,6 +40,7 @@ fn apply_a_huge_file_until_killed() {
                 source,
                 name: name.into(),
                 label: name.into(),
+                not_ticked: None,
             })
             .into(),
     };

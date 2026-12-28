@@ -122,6 +122,16 @@ fn apply_copies_exact_files_under_their_own_names() {
         });
     }
     let failed = save(vec![failed]);
+    let first = item("passport", ItemStatus::Ok, &hashes[0]);
+    let mut second = item("passport-2", ItemStatus::Problem, &hashes[2]);
+    second.warnings.push(Warning {
+        check: "not_expired".into(),
+        outcome: Outcome::Fail,
+        reason: "expired 2020-01-01".into(),
+        file: None,
+    });
+    let gym = item("file", ItemStatus::NotChecked, &hashes[1]);
+    let two_passports = save(vec![first, second, gym]);
 
     let target = setup.tmp.path().join("mixed");
     let out = setup.apply_json(&mixed, &target);
@@ -152,6 +162,60 @@ fn apply_copies_exact_files_under_their_own_names() {
 
     let out = setup.apply_json(&failed, &setup.tmp.path().join("failed"));
     assert_eq!(names(&out["files"]), ["01-passport.pdf", "README.txt"]);
+
+    let target = setup.tmp.path().join("two");
+    let packs = repo_packs();
+    let applied = setup.run(&[
+        "apply",
+        &two_passports,
+        "--to",
+        target.to_str().unwrap(),
+        "--packs-dir",
+        packs.to_str().unwrap(),
+    ]);
+    let warnings = stderr(&applied);
+    assert!(
+        warnings.contains("(not ok: passport-2 (expired 2020-01-01));"),
+        "{warnings}"
+    );
+    assert!(
+        warnings.contains("nothing checked these files, so look at them yourself: gym.pdf\n"),
+        "{warnings}"
+    );
+    let readme = fs::read_to_string(target.join("README.txt")).unwrap();
+    assert!(
+        readme.starts_with("Custom pack: passport, passport, 1 file\n"),
+        "{readme}"
+    );
+    let list: Vec<&str> = readme.lines().filter(|l| l.starts_with('[')).collect();
+    assert_eq!(
+        list,
+        [
+            "[x] 01-passport.pdf  passport",
+            "[ ] 02-passport-2.pdf  passport: expired 2020-01-01",
+            "[ ] 03-gym.pdf  gym.pdf: not checked",
+        ]
+    );
+}
+
+/// The chat adds exact files to a named pack too, and their slots are not in its file.
+#[test]
+fn an_exact_file_in_a_named_pack_keeps_its_label() {
+    let setup = Setup::new(true);
+    let mut db = IndexDb::open(&setup.db).unwrap();
+    let saved: i64 = setup.saved_plan().parse().unwrap();
+    let mut plan = db.saved_plan(saved).unwrap().unwrap();
+    let mut second = plan.items[0].clone();
+    assert_eq!(second.requirement_id, "passport");
+    second.requirement_id = "passport-2".into();
+    plan.items.push(second);
+    let plan_id = db.save_plan(&plan).unwrap().to_string();
+
+    let target = setup.tmp.path().join("out");
+    setup.apply_json(&plan_id, &target);
+    let readme = fs::read_to_string(target.join("README.txt")).unwrap();
+    assert!(readme.starts_with("UK visa"), "{readme}");
+    assert!(readme.contains("04-passport-2.pdf  passport\n"), "{readme}");
 }
 
 #[test]
@@ -209,8 +273,8 @@ fn apply_of_an_incomplete_plan_copies_what_it_has_and_warns() {
     assert!(output.status.success(), "{}", stderr(&output));
     assert!(
         stderr(&output).contains(&format!(
-            "warning: plan {plan_id} is not complete (not ok: payslips, bank_statements, \
-             proof_of_address); copying the files it has"
+            "warning: plan {plan_id} is not complete (not ok: payslips (missing), \
+             bank_statements (missing), proof_of_address (missing)); copying the files it has"
         )),
         "{}",
         stderr(&output)

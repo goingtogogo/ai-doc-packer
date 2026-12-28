@@ -428,7 +428,8 @@ Calls no model.
   the name gets a suffix (`01-passport-2.pdf`); applying the same plan twice into one
   folder gives two sets.
 - A pack made in the app's chat can hold exact files the user asked for. One that nothing
-  checked (`not_checked` in the saved plan) keeps its own name: `02-form-filled.pdf`. An
+  checked (`not_checked` in the saved plan) keeps its own name, in any alphabet:
+  `02-form-filled.pdf`, `03-договор.pdf`. An
   exact file whose check fails is a `problem`, and is copied whatever the check.
 - **Only what was checked.** Every file is hashed again before anything is copied. If one
   changed since it was indexed, or is no longer in the index, the command fails with exit
@@ -436,8 +437,11 @@ Calls no model.
 - **Only the owner's documents.** A `missing` requirement copies nothing, even if the
   plan named files for it, and a file of the wrong type or in another person's name is
   never copied.
-- A plan with requirements that are not `ok` is still applied (stderr names them); a plan
-  with no files at all fails with exit `1`.
+- A plan with requirements that are not `ok` is still applied; a plan with no files at all
+  fails with exit `1`. stderr names those requirements with the reason, and the files that
+  nothing checked.
+- `README.txt` ticks (`[x]`) only files that passed every check. The others have `[ ]` and
+  the reason, or "not checked".
 
 | Argument | Meaning |
 |---|---|

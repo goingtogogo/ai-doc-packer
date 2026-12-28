@@ -762,6 +762,7 @@ fn the_owners_request_for_a_filled_form_and_a_right_to_rent() {
             source: dir.path().join(name),
             name: name.into(),
             label: name.into(),
+            not_ticked: None,
         });
         let plan = ApplyPlan {
             title: "Pack".into(),
@@ -897,6 +898,7 @@ fn applied_copy(db: &IndexDb, dir: &Path) -> std::path::PathBuf {
             source,
             name: "passport".into(),
             label: "Passport".into(),
+            not_ticked: None,
         }],
     };
     apply(db, &plan, &dir.join("pack")).unwrap();

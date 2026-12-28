@@ -11,6 +11,7 @@ fn item(source: &Path, name: &str, label: &str) -> PlanItem {
         source: source.to_path_buf(),
         name: name.into(),
         label: label.into(),
+        not_ticked: None,
     }
 }
 
@@ -485,16 +486,40 @@ fn a_very_long_name_is_cut_so_apply_does_not_stop_half_way() {
     let long = "a".repeat(251);
     let source = setup.docs.join(format!("{long}.pdf"));
     write(&source, b"form bytes");
+    // Two bytes a letter, and an odd cut would split one.
+    let cyrillic = format!("a{}", "ж".repeat(120));
     let plan = plan(vec![
         item(&setup.passport, "passport", "Passport"),
         item(&source, &long, "Form"),
+        item(&source, &cyrillic, "Form"),
     ]);
     // Twice: the second time every name clashes and gets a suffix.
     for _ in 0..2 {
         let report = apply(&setup.db, &plan, &setup.out).unwrap();
-        assert_eq!(report.files.len(), 3);
+        assert_eq!(report.files.len(), 4);
     }
-    assert_eq!(names(&setup.out).len(), 6);
+    assert_eq!(names(&setup.out).len(), 8);
+}
+
+#[test]
+fn the_readme_ticks_only_what_passed_its_checks() {
+    let setup = setup();
+    let mut expired = item(&setup.passport, "passport", "Passport");
+    expired.not_ticked = Some("expired 2020-01-01".into());
+    let mut form = item(&setup.p60, "договор", "договор.pdf");
+    form.not_ticked = Some("not checked".into());
+    let p60 = item(&setup.p60, "p60", "P60");
+    apply(&setup.db, &plan(vec![expired, form, p60]), &setup.out).unwrap();
+    let readme = fs::read_to_string(setup.out.join("README.txt")).unwrap();
+    let list: Vec<&str> = readme.lines().filter(|l| l.starts_with('[')).collect();
+    assert_eq!(
+        list,
+        [
+            "[ ] 01-passport.pdf  Passport: expired 2020-01-01",
+            "[ ] 02-договор.pdf  договор.pdf: not checked",
+            "[x] 03-p60.pdf  P60",
+        ]
+    );
 }
 
 #[test]
@@ -512,7 +537,11 @@ fn a_line_break_in_a_file_name_adds_no_line_to_the_readme() {
 fn slug_keeps_letters_and_digits_and_joins_the_rest_with_dashes() {
     assert_eq!(slug("P60 2025/26"), "p60-2025-26");
     assert_eq!(slug("  Bank statement — March  "), "bank-statement-march");
-    assert_eq!(slug("ÄÖ"), "document");
+    assert_eq!(slug("Договор (копия)"), "договор-копия");
+    // "й" stored as two characters, as macOS may do.
+    assert_eq!(slug("мои\u{306} ÄÖ"), "мой-äö");
+    assert_eq!(slug("हिन्दी"), "हिन्दी");
+    assert_eq!(slug("→"), "document");
     assert_eq!(slug(""), "document");
 }
 

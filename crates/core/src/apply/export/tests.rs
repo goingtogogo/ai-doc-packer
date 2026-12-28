@@ -48,6 +48,7 @@ impl Setup {
                     source,
                     name: "document".into(),
                     label: "Document".into(),
+                    not_ticked: None,
                 }
             })
             .collect();

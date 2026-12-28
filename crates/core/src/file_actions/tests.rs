@@ -337,6 +337,7 @@ fn apply_into(s: &Setup, target: &Path) -> apply::ApplyReport {
             source: s.path("passport.pdf"),
             name: "passport".into(),
             label: "Passport".into(),
+            not_ticked: None,
         }],
     };
     apply::apply(&s.db, &plan, target).unwrap()

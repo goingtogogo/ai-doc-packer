@@ -420,7 +420,7 @@ fn a_filled_form_the_user_asks_for_goes_in_the_pack_as_not_checked() {
     assert!(copy.exists());
     let readme = fs::read_to_string(target.path().join("README.txt")).unwrap();
     assert!(
-        readme.contains("[x] 02-c-form-filled.pdf  c-form (filled).pdf"),
+        readme.contains("[ ] 02-c-form-filled.pdf  c-form (filled).pdf: not checked"),
         "{readme}"
     );
 
@@ -458,6 +458,11 @@ fn an_expired_passport_asked_for_by_name_goes_in_with_the_reason_on_the_card() {
     );
     assert!(!applied.failed, "{:?}", applied.lines);
     assert!(target.path().join("01-passport.pdf").exists());
+    let readme = fs::read_to_string(target.path().join("README.txt")).unwrap();
+    assert!(
+        readme.contains("[ ] 01-passport.pdf  passport: expired 2020-01-01"),
+        "{readme}"
+    );
 }
 
 #[test]

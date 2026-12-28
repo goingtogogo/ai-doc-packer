@@ -6,10 +6,12 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, bail};
 use doc_packer_core::apply::{ApplyPlan, KeepReason, PlanItem, apply, undo};
 use doc_packer_core::index::{file_name, file_stem, hash_file};
-use doc_packer_core::verify::{ItemStatus, files_to_copy};
+use doc_packer_core::verify::{
+    ItemStatus, VerifiedPlan, files_to_copy, why_not_ok, why_not_ticked,
+};
 use serde::Serialize;
 
-use doc_packer_core::packs::{CUSTOM_PACK_ID, Packs};
+use doc_packer_core::packs::{CUSTOM_PACK_ID, Pack, Packs};
 use doc_packer_core::picker::preferred_file_paths;
 use doc_packer_core::types::DocType;
 
@@ -60,6 +62,44 @@ struct JsonKept {
     reason: &'static str,
 }
 
+/// The pack a plan was made for: its title and labels go in the README. A plan keeps only the
+/// slots' ids, so the slots of exact files and custom packs are made again from those.
+fn pack_of(plan: &VerifiedPlan, packs_dir: &Path) -> anyhow::Result<Pack> {
+    let named = match plan.pack_id.as_str() {
+        CUSTOM_PACK_ID => None,
+        id => Some(find_pack(packs_dir, id)?),
+    };
+    let is_in_pack = |id: &str| {
+        let slots = named.iter().flat_map(|pack| &pack.requirements);
+        slots.into_iter().any(|req| req.id == id)
+    };
+    let types: Vec<DocType> = plan
+        .items
+        .iter()
+        .filter(|item| !is_in_pack(&item.requirement_id))
+        .filter_map(|item| slot_type(&item.requirement_id))
+        .collect();
+    if types.is_empty()
+        && let Some(pack) = named
+    {
+        return Ok(pack);
+    }
+    Ok(Packs::open(packs_dir)?.with_files(named, &types)?)
+}
+
+/// The type a slot was named after: `passport-2` is the second passport, `file` a file of a
+/// type without checks.
+fn slot_type(id: &str) -> Option<DocType> {
+    let name = match id.rsplit_once('-') {
+        Some((name, number)) if number.parse::<u32>().is_ok() => name,
+        _ => id,
+    };
+    match name {
+        "file" => Some(DocType::Other),
+        name => DocType::from_name(name),
+    }
+}
+
 pub fn run_apply(args: ApplyArgs) -> anyhow::Result<()> {
     let db = open_index(
         args.db,
@@ -72,37 +112,17 @@ pub fn run_apply(args: ApplyArgs) -> anyhow::Result<()> {
     else {
         bail!("no saved plan with id {plan_id}; `docpack pack` prints the id of the plan it saves");
     };
-    // The title and the checklist labels come from the pack, read as `docpack pack` does. A
-    // custom pack has a slot per type, named after the type, and one per exact file.
-    let pack = if plan.pack_id == CUSTOM_PACK_ID {
-        let types: Vec<DocType> = plan
-            .items
-            .iter()
-            .filter_map(|item| DocType::from_name(&item.requirement_id))
-            .collect();
-        let unchecked = plan
-            .items
-            .iter()
-            .filter(|item| item.status == ItemStatus::NotChecked)
-            .count();
-        let packs = Packs::open(&args.packs_dir)?;
-        let typed = match types.is_empty() && unchecked > 0 {
-            true => None,
-            false => Some(packs.custom(&types)?),
-        };
-        packs.with_files(typed, &vec![DocType::Other; unchecked])?
-    } else {
-        find_pack(&args.packs_dir, &plan.pack_id)?
-    };
+    let pack = pack_of(&plan, &args.packs_dir)?;
 
     let files = db.current_files().context("cannot read the index")?;
     let source_by_hash = preferred_file_paths(&files);
 
     let mut items = Vec::new();
     let mut not_ok = Vec::new();
+    let mut not_checked = Vec::new();
     for item in &plan.items {
-        if item.status.is_not_ok() {
-            not_ok.push(item.requirement_id.as_str());
+        if let Some(why) = why_not_ok(item) {
+            not_ok.push(format!("{} ({why})", item.requirement_id));
         }
         let label = pack
             .requirements
@@ -126,6 +146,7 @@ pub fn run_apply(args: ApplyArgs) -> anyhow::Result<()> {
             // One file: `01-passport.pdf`. Several: `03-payslips-1.pdf`, `04-payslips-2.pdf`.
             // A file nothing checked keeps its own name: its slot says only "file".
             let (name, label) = if item.status == ItemStatus::NotChecked {
+                not_checked.push(file_name(&source));
                 (file_stem(&source), file_name(&source))
             } else if hashes.len() == 1 {
                 (item.requirement_id.clone(), label.clone())
@@ -136,6 +157,7 @@ pub fn run_apply(args: ApplyArgs) -> anyhow::Result<()> {
                 source,
                 name,
                 label,
+                not_ticked: why_not_ticked(item, hash),
             });
         }
     }
@@ -147,6 +169,12 @@ pub fn run_apply(args: ApplyArgs) -> anyhow::Result<()> {
         eprintln!(
             "warning: plan {plan_id} is not complete (not ok: {}); copying the files it has",
             not_ok.join(", ")
+        );
+    }
+    if !not_checked.is_empty() {
+        eprintln!(
+            "warning: nothing checked these files, so look at them yourself: {}",
+            not_checked.join(", ")
         );
     }
 
