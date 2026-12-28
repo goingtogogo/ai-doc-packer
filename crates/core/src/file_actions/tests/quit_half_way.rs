@@ -78,11 +78,17 @@ fn kill(what: &str, size: u64, on_exfat: bool, now: impl Fn(&Path) -> bool) -> K
     }
     let mut other_app = other_app.spawn().unwrap();
     let started = Instant::now();
-    while !now(&docs) && started.elapsed() < Duration::from_secs(20) {
+    let mut in_time = true;
+    while in_time && !now(&docs) {
         std::thread::sleep(Duration::from_millis(1));
+        in_time = started.elapsed() < Duration::from_secs(90);
     }
     other_app.kill().unwrap();
     other_app.wait().unwrap();
+    assert!(
+        in_time,
+        "ran out of time: the copy did not get far enough in 90 s"
+    );
     KilledCopy {
         _dir: dir,
         docs,
