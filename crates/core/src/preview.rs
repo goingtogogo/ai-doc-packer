@@ -15,14 +15,20 @@ mod tick;
 #[cfg(target_os = "macos")]
 pub use forms::{fill, may_change};
 #[cfg(target_os = "macos")]
+pub(crate) use forms::{is_choice, is_hidden, string_value, widgets};
+#[cfg(target_os = "macos")]
 pub use macos::{PreviewFile, guarded};
+#[cfg(target_os = "macos")]
+pub(crate) use macos::{draw_on_white, notes, pdf_page_size, upright_image};
+#[cfg(target_os = "macos")]
+pub(crate) use text::{area_on_page, kind_of, to_text};
 
 #[cfg(all(test, target_os = "macos"))]
-mod form_tests;
+pub(crate) mod form_tests;
 #[cfg(all(test, target_os = "macos"))]
 mod tests;
 #[cfg(all(test, target_os = "macos"))]
-mod text_tests;
+pub(crate) mod text_tests;
 
 /// The longest side of a picture. An A4 page this tall takes about 47 MB.
 pub const MAX_SIDE_PX: u32 = 4096;
@@ -75,7 +81,7 @@ impl PageSize {
         })
     }
 
-    fn is_usable(self) -> bool {
+    pub(crate) fn is_usable(self) -> bool {
         let usable = |side: f64| side.is_finite() && side > 0.0;
         usable(self.width) && usable(self.height)
     }
@@ -345,7 +351,7 @@ fn has_icloud_flag(flags: u32) -> bool {
 }
 
 /// The pixels for a page `width_px` wide, made smaller if either side would pass the limit.
-fn size_in_pixels(page: PageSize, width_px: u32) -> Result<(u32, u32), PreviewError> {
+pub(crate) fn size_in_pixels(page: PageSize, width_px: u32) -> Result<(u32, u32), PreviewError> {
     if !page.is_usable() {
         return Err(PreviewError::CantShow);
     }

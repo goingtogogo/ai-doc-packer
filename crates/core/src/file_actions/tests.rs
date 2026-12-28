@@ -6,6 +6,7 @@ use std::cell::Cell;
 use tempfile::TempDir;
 
 mod apply_safety;
+mod export_safety;
 mod file_safety;
 mod filled_copy;
 mod quit_half_way;

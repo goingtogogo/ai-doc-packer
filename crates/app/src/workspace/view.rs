@@ -19,6 +19,7 @@ use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::prelude::FluentBuilder as _;
 
 use crate::agent_panel::AgentPanel;
+use crate::agent_panel::file_ops::PlanOutput;
 use crate::agent_panel::view::BUTTON_PADDING;
 use crate::assets::{BACKGROUND, GRAIN};
 use crate::file_list::FileList;
@@ -127,7 +128,7 @@ impl Render for Workspace {
                     return;
                 }
                 this.leave_expanded(window, cx);
-                this.request_file_op(FileOp::Apply, cx)
+                this.request_file_op(FileOp::Save(PlanOutput::Copies), cx)
             }))
             .on_action(cx.listener(|this, _: &UndoApply, window, cx| {
                 // A form's text box has nothing left to undo. That must not reach the files.

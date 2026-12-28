@@ -125,6 +125,7 @@ fn the_next_start_keeps_a_whole_filled_copy_and_removes_a_cut_off_one() {
     let hidden = quit_while_saving(&s, FILLED);
     let kept = KeptCopy {
         original: s.path("passport.pdf"),
+        is_pack_pdf: false,
         hidden: hidden.clone(),
         cut_off: None,
         filled: true,

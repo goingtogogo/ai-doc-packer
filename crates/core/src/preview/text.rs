@@ -139,8 +139,13 @@ impl Frame {
     }
 }
 
+/// Where `rect`, in PDFKit's points, is on the page as the reader sees it.
+pub(crate) fn area_on_page(page: &PDFPage, rect: CGRect) -> Option<Area> {
+    Some(Frame::of(page)?.to_area(rect))
+}
+
 /// What a note is: "/Link", "/Widget" for a form box, and so on.
-pub(super) fn kind_of(note: &PDFAnnotation) -> Option<String> {
+pub(crate) fn kind_of(note: &PDFAnnotation) -> Option<String> {
     // SAFETY: a plain read. Not asked with `type()`, which raises an exception if the kind is
     // damaged.
     let kind = unsafe { note.valueForAnnotationKey(PDFAnnotationKeySubtype) }?;
@@ -149,7 +154,7 @@ pub(super) fn kind_of(note: &PDFAnnotation) -> Option<String> {
 
 /// A PDF can hold half a letter, which `to_string` can't read. Here it becomes a "\u{fffd}" of
 /// the same length, so matches stay in place.
-pub(super) fn to_text(string: &NSString) -> String {
+pub(crate) fn to_text(string: &NSString) -> String {
     let units = (0..string.length()).map(|ix| string.characterAtIndex(ix));
     String::from_utf16_lossy(&units.collect::<Vec<u16>>())
 }

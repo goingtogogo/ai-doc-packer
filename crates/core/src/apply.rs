@@ -5,11 +5,15 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
-use crate::db::{DbError, IndexDb, LoggedFileState};
+use crate::db::{DbError, IndexDb, LoggedFileState, Original};
 use crate::file_actions::{
     Content, CopyToRemove, Job, LogAs, SkipReason, UndoKeep, make_file, remove_copy,
 };
 use crate::index::{self, file_name};
+
+pub mod export;
+#[cfg(target_os = "macos")]
+mod merge_pdf;
 
 /// The documents to copy, in order. The planner (spec §7.4) will build this; until then
 /// callers fill it in by hand.
@@ -83,8 +87,8 @@ pub enum KeepReason {
     UsedByLaterApply,
     /// It could not be read to check its hash (no permission, or now a symlink).
     Unreadable,
-    /// The file it was copied from is gone or has changed, so this copy may be the last
-    /// one of that document. Undo never removes it (spec §7.7, ADR 0004).
+    /// The file it was copied from, or one of the documents in an exported PDF, is gone or has
+    /// changed, so this may be the last copy of that document. Undo never removes it (spec §7.7, ADR 0004).
     SourceGone,
     /// Its original can't be read right now (its drive is ejected, or no permission). A later
     /// undo tries again.
@@ -249,9 +253,16 @@ pub fn undo(db: &IndexDb, operation_id: i64) -> Result<UndoReport, ApplyError> {
             });
             continue;
         }
+        let originals = match &file.source {
+            Some(source) => vec![Original {
+                path: source.clone(),
+                hash: file.hash.clone(),
+            }],
+            None => db.export_originals(operation_id)?,
+        };
         let copy = CopyToRemove {
             path: &file.path,
-            source: file.source.as_deref(),
+            originals: &originals,
             hash: &file.hash,
             id: (file.dev, file.ino),
         };

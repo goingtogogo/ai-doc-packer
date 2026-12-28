@@ -58,6 +58,7 @@ documents; a second person in the same folder exists in evals as a distractor.
 5. User can swap a file, drop an item, or ask follow-ups ("use the newer bank statement").
 6. User clicks **Apply** → files are copied into the target folder with normalised names
    (`01-passport.pdf`, `02-p60-2025-26.pdf`, …) plus a `README.txt` checklist.
+   Or **Export as PDF** → the same files joined into one PDF, in pack order (§7, step 7).
 7. **Undo** removes exactly what was created.
 
 ### Flow B — Ask about documents (MVP since ADR 0007)
@@ -155,7 +156,7 @@ Principles: minimal chrome, keyboard-first, instant. No branding work in MVP bey
   back). The window widens while it is open; in a small one it takes the list's place. Pictures
   are drawn in the background and kept in memory only.
 - **Chat panel:** one conversation per app session (nothing kept after quit); streaming
-  markdown; each tool call shown as a step; Plan card with per-item status and Apply / Undo;
+  markdown; each tool call shown as a step; Plan card with per-item status and Apply / Export as PDF / Undo;
   answers link to files; Open next to one shows it in the preview column.
 - **Status bar:** quiet by default. Live: the session cost once a model call is made (it
   includes our estimates for stopped calls), with a dot when a fallback answered; model in
@@ -287,6 +288,20 @@ change: documents are labelled up front, so search and answers are fast.
    the one the apply made (same device and inode). Undo keeps a copy whose source is gone or
    changed, so it never removes the last copy of a document. A file it cannot delete is kept
    and reported; the undo goes on. Kept files are reported with the reason (ADR 0004).
+   - **Export as PDF** (app, macOS only) puts the plan's documents into one new PDF named after
+     the pack, in a folder the user picks; Apply is not needed first. No cover page. Photos go
+     on A4 pages, without their hidden details (place, phone, author, comments). Every page is
+     drawn into the new PDF as the preview shows it, with its notes and form answers, but without
+     open comment windows. Text can still be selected and searched, and so can text that the
+     original holds but does not show (cropped away or invisible). Links and editable form boxes
+     are lost. A picture of each finished page is compared with the document's own. Built locally
+     with PDFKit; no model sees it.
+     Left out and named, with the reason: a file that is locked, damaged or cut short; one that
+     would look different; and a form where the value of a tick or text box and its look
+     disagree, as other apps would show another answer. "1234.5" and "GBP 1,234.50" agree.
+     It is logged, written and undone like an apply. Undo keeps the PDF if any document in it is
+     gone or changed since, as it may hold the last copy. The index skips it, so it is never
+     classified or put in another pack.
 
 ### Fallback chain
 The chain applies to classify calls only. An image call has 60 s and no retry or fallback: if it

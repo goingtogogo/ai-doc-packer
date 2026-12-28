@@ -143,12 +143,12 @@ pub(super) fn pdf_page(doc: &PDFDocument, page: usize) -> Option<Retained<PDFPag
 
 /// A page's notes, form boxes and links. Asked this way as a damaged page has no list at all,
 /// and the crate's own method panics on that.
-pub(super) fn notes(page: &PDFPage) -> Option<Retained<NSArray<PDFAnnotation>>> {
+pub(crate) fn notes(page: &PDFPage) -> Option<Retained<NSArray<PDFAnnotation>>> {
     // SAFETY: a plain read, and the type is PDFKit's own.
     unsafe { msg_send![page, annotations] }
 }
 
-fn pdf_page_size(page: &PDFPage) -> PageSize {
+pub(crate) fn pdf_page_size(page: &PDFPage) -> PageSize {
     // SAFETY: plain reads. The crop box is what a viewer shows.
     let (bounds, rotation) =
         unsafe { (page.boundsForBox(PDFDisplayBox::CropBox), page.rotation()) };
@@ -224,7 +224,20 @@ fn draw_image(
 ) -> Result<Pixels, PreviewError> {
     let turned = size.turned(turns);
     let (width, height) = size_in_pixels(turned, width_px.min(turned.width as u32))?;
-    let longest = CFNumber::new_i32(width.max(height) as i32);
+    let image = upright_image(source, width.max(height)).ok_or(PreviewError::CantShow)?;
+    // A damaged HEIC gives an image with no pixels, and drawing it would leave a blank page.
+    let provider = CGImage::data_provider(Some(&image));
+    if CGDataProvider::data(provider.as_deref()).is_none() {
+        return Err(PreviewError::CantShow);
+    }
+    draw_on_white((width, height), turns, |context, area| {
+        CGContext::draw_image(Some(context), area, Some(&image));
+    })
+}
+
+/// Decodes straight to this size and turns a phone photo the right way up.
+pub(crate) fn upright_image(source: &CGImageSource, longest: u32) -> Option<CFRetained<CGImage>> {
+    let longest = CFNumber::new_i32(longest as i32);
     let yes = CFBoolean::new(true);
     // SAFETY: reads immutable ImageIO constants.
     let keys = unsafe {
@@ -236,23 +249,13 @@ fn draw_image(
     };
     let values: [&CFType; 3] = [yes, yes, &longest];
     let options = CFDictionary::from_slices(&keys, &values);
-    // Decodes straight to this size and turns a phone photo the right way up.
     // SAFETY: the options hold the types ImageIO documents for those keys.
-    let image = unsafe { source.thumbnail_at_index(0, Some(options.as_opaque())) }
-        .ok_or(PreviewError::CantShow)?;
-    // A damaged HEIC gives an image with no pixels, and drawing it would leave a blank page.
-    let provider = CGImage::data_provider(Some(&image));
-    if CGDataProvider::data(provider.as_deref()).is_none() {
-        return Err(PreviewError::CantShow);
-    }
-    draw_on_white((width, height), turns, |context, area| {
-        CGContext::draw_image(Some(context), area, Some(&image));
-    })
+    unsafe { source.thumbnail_at_index(0, Some(options.as_opaque())) }
 }
 
 /// Runs `draw` on a white bitmap of this size and returns its pixels. White, as pages and
 /// PNGs can be see-through. `draw` gets the area to fill, and what it draws comes out turned.
-fn draw_on_white(
+pub(crate) fn draw_on_white(
     (width, height): (u32, u32),
     turns: u8,
     draw: impl FnOnce(&CGContext, CGRect),

@@ -46,6 +46,19 @@ fn apply_a_huge_file_until_killed() {
     apply::apply(&db, &plan, &dir.join("docs")).unwrap();
 }
 
+/// The same for a pack exported as one PDF of 32 MB.
+#[test]
+#[ignore = "started by the tests that quit half-way"]
+fn export_a_huge_pdf_until_killed() {
+    let Some(dir) = std::env::var_os(DIR).map(PathBuf::from) else {
+        return;
+    };
+    NO_SAFE_RENAME.set(std::env::var_os(ON_EXFAT).is_some());
+    let db = IndexDb::open(&dir.join("index.sqlite")).unwrap();
+    let bytes = vec![0; 32 << 20];
+    apply::export::save(&db, "Pack", &dir.join("docs"), &bytes, &[]).unwrap();
+}
+
 struct KilledCopy {
     _dir: TempDir,
     docs: PathBuf,
@@ -54,6 +67,7 @@ struct KilledCopy {
 
 const COPY: &str = "copy_a_huge_file_until_killed";
 const APPLY: &str = "apply_a_huge_file_until_killed";
+const EXPORT: &str = "export_a_huge_pdf_until_killed";
 
 /// Runs `what` on a file of `size` bytes in another process, and kills it as soon as `now`
 /// says so.
@@ -165,6 +179,28 @@ fn quitting_during_the_second_write_of_an_apply_leaves_only_whole_documents() {
     }));
 }
 
+#[test]
+fn quitting_during_an_export_leaves_no_pdf_that_could_be_indexed() {
+    for on_exfat in [false, true] {
+        let mut killed = kill(EXPORT, 1, on_exfat, |docs| {
+            let mut files = fs::read_dir(docs).unwrap();
+            files.any(|file| {
+                let file = file.unwrap();
+                let named = file.file_name() == "pack.pdf";
+                named == on_exfat && file.metadata().is_ok_and(|meta| meta.len() > 1 << 20)
+            })
+        });
+        let docs = killed.docs.clone();
+        assert!(!names(&docs).is_empty(), "it was killed too early");
+        killed.db.reindex(&[&docs]).unwrap();
+        assert!(killed.db.files().unwrap().is_empty());
+        assert!(killed.db.matches_disk(&[&docs]).unwrap());
+
+        remove_unfinished_copies(&killed.db, &[]).unwrap();
+        assert!(names(&docs).is_empty(), "{:?}", names(&docs));
+    }
+}
+
 /// `visa/letter.pdf` holding `now`, marked as cut off half-way from a complete hidden copy.
 fn half_written_letter(s: &Setup, now: &[u8]) -> (PathBuf, PathBuf) {
     use std::io::Write;
@@ -226,6 +262,7 @@ fn a_cut_short_copy_is_kept_when_its_original_is_gone_or_changed() {
         change(&original);
         let kept = remove_unfinished_copies(&s.db, &s.roots()).unwrap();
         let expected = KeptCopy {
+            is_pack_pdf: false,
             original: original.clone(),
             hidden: hidden.clone(),
             cut_off: Some(cut_off.clone()),
@@ -251,6 +288,7 @@ fn a_hidden_copy_is_kept_on_any_disk_when_its_original_is_gone() {
     fs::remove_file(&original).unwrap();
     let kept = remove_unfinished_copies(&s.db, &s.roots()).unwrap();
     let expected = KeptCopy {
+        is_pack_pdf: false,
         original,
         hidden: hidden.clone(),
         cut_off: None,
