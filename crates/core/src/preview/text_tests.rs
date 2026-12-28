@@ -251,6 +251,23 @@ fn a_page_has_a_limit_of_links() {
     assert_eq!(addresses(&many).len(), text::MAX_LINKS);
 }
 
+/// Pages "one" and "two"; drawing or saving the note on the second raises an exception.
+pub(crate) fn damaged_note_pdf() -> Document {
+    damaged_note_pdf_with(Dictionary::new())
+}
+
+/// The same, with more `entries` in the note.
+pub(crate) fn damaged_note_pdf_with(entries: Dictionary) -> Document {
+    let mut doc = build_pdf(&[Some("one"), Some("two")]);
+    let mut ink = entries;
+    ink.set("Subtype", Object::Name(b"Ink".to_vec()));
+    ink.set("Rect", rect([0, 0, 50, 50]));
+    ink.set("InkList", Object::Integer(7));
+    let second = doc.get_pages()[&2];
+    page_dict(&mut doc, second).set("Annots", Object::Array(vec![Object::Dictionary(ink)]));
+    doc
+}
+
 /// PDFKit raises an Objective-C exception for each of these, which would close the app.
 #[test]
 fn a_damaged_note_does_not_close_the_app() {
@@ -266,13 +283,7 @@ fn a_damaged_note_does_not_close_the_app() {
     let dir = TempDir::new().unwrap();
     let mut doc = build_pdf(&[Some("one"), Some("two")]);
     assert!(open(&dir, &mut doc).can_draw_notes());
-    let mut ink = Dictionary::new();
-    ink.set("Subtype", Object::Name(b"Ink".to_vec()));
-    ink.set("Rect", rect([0, 0, 50, 50]));
-    ink.set("InkList", Object::Integer(7));
-    let second = doc.get_pages()[&2];
-    page_dict(&mut doc, second).set("Annots", Object::Array(vec![Object::Dictionary(ink)]));
-    let file = open(&dir, &mut doc);
+    let file = open(&dir, &mut damaged_note_pdf());
     assert!(!file.can_draw_notes());
     assert_eq!(file.draw(1, 100, 0), Err(PreviewError::CantShow));
     // The rest of the file still works.

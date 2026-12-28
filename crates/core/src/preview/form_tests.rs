@@ -6,7 +6,7 @@ use super::*;
 
 /// Two pages with these boxes. The first box is object 8, and so on. Object 6 draws a tick and
 /// 7 draws nothing.
-fn form_pdf(page_1: &[&str], page_2: &[&str]) -> Vec<u8> {
+pub(crate) fn form_pdf(page_1: &[&str], page_2: &[&str]) -> Vec<u8> {
     let numbers = |from: usize, count: usize| -> String {
         (from..from + count)
             .map(|number| format!("{number} 0 R "))
@@ -61,19 +61,20 @@ fn form_pdf(page_1: &[&str], page_2: &[&str]) -> Vec<u8> {
 }
 
 /// A form box `row` rows from the top of the page.
-fn at(row: usize, entries: &str) -> String {
+pub(crate) fn at(row: usize, entries: &str) -> String {
     let bottom = 760 - 40 * row;
     let top = bottom + 20;
     format!("/Subtype /Widget /F 4 /Rect [50 {bottom} 250 {top}] {entries}")
 }
 
-const TICK: &str = "/FT /Btn /T (tick) /V /Off /AS /Off /AP << /N << /Ja 6 0 R /Off 7 0 R >> >>";
+pub(crate) const TICK: &str =
+    "/FT /Btn /T (tick) /V /Off /AS /Off /AP << /N << /Ja 6 0 R /Off 7 0 R >> >>";
 
-fn id(index: usize) -> BoxId {
+pub(crate) fn id(index: usize) -> BoxId {
     BoxId { page: 0, index }
 }
 
-fn text(words: &str) -> Value {
+pub(crate) fn text(words: &str) -> Value {
     Value::Text(words.to_string())
 }
 
@@ -106,15 +107,19 @@ fn entries(pdf: &[u8], name: &str) -> Dictionary {
 }
 
 /// The number of dark pixels in a box, as the preview draws it.
-fn ink(pdf: &[u8], id: BoxId) -> usize {
+pub(crate) fn ink(pdf: &[u8], id: BoxId) -> usize {
+    ink_in(pdf, id.page, area_of(pdf, id))
+}
+
+pub(crate) fn area_of(pdf: &[u8], id: BoxId) -> Area {
+    let boxes = boxes(pdf, id.page);
+    let found = boxes.iter().find(|form_box| form_box.id == id);
+    found.unwrap().area
+}
+
+pub(crate) fn ink_in(pdf: &[u8], page: usize, area: Area) -> usize {
     let file = PreviewFile::from_pdf(pdf).unwrap();
-    let boxes = file.form_boxes(id.page);
-    let area = boxes
-        .iter()
-        .find(|form_box| form_box.id == id)
-        .unwrap()
-        .area;
-    let pixels = file.draw(id.page, 600, 0).unwrap();
+    let pixels = file.draw(page, 600, 0).unwrap();
     let is_inside = |ix: usize| {
         let x = (ix as u32 % pixels.width) as f64 / f64::from(pixels.width);
         let y = (ix as u32 / pixels.width) as f64 / f64::from(pixels.height);
@@ -200,15 +205,15 @@ fn only_one_answer_of_a_question_stays_on() {
 }
 
 /// Three answers of one question, each with its own entries besides the usual ones.
-fn question(flags: u32, answers: [&str; 3]) -> Vec<u8> {
+pub(crate) fn question(flags: u32, answers: [&str; 3]) -> Vec<u8> {
     let answers = [0, 1, 2].map(|row| at(row, &format!("/Parent 11 0 R {}", answers[row])));
     let kids = "/Kids [8 0 R 9 0 R 10 0 R]";
     let question = format!("/Subtype /None /FT /Btn /Ff {flags} /T (q) /V /Off {kids}");
     form_pdf(&[&answers[0], &answers[1], &answers[2]], &[&question])
 }
 
-const ANSWERS: u32 = 1 << 15;
-const DRAWN: &str = "/AS /Off /AP << /N << /Yes 6 0 R /Off 7 0 R >> >>";
+pub(crate) const ANSWERS: u32 = 1 << 15;
+pub(crate) const DRAWN: &str = "/AS /Off /AP << /N << /Yes 6 0 R /Off 7 0 R >> >>";
 
 fn ticked(pdf: &[u8]) -> Vec<bool> {
     let is_on = |ix| holds(pdf, id(ix), &Value::Tick(true));
@@ -395,7 +400,7 @@ fn the_old_second_copy_of_the_form_is_not_kept() {
     }
 }
 
-fn protected(pdf: &[u8], permissions: Permissions) -> Vec<u8> {
+pub(crate) fn protected(pdf: &[u8], permissions: Permissions) -> Vec<u8> {
     let mut doc = Document::load_mem(pdf).unwrap();
     let file_id = Object::string_literal("a1b2c3d4e5f6a7b8");
     doc.trailer.set("ID", vec![file_id.clone(), file_id]);

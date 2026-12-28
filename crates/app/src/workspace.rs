@@ -8,6 +8,7 @@ use async_channel::Sender;
 use gpui_kit::{AppContext as _, Context, Entity, Subscription, Task, Window};
 use notify::RecommendedWatcher;
 
+use crate::agent_panel::file_ops::PlanOutput;
 use crate::agent_panel::{AgentPanel, PanelEvent};
 use crate::file_list::{FileList, FileListEvent};
 use crate::follow::Follower;
@@ -37,8 +38,8 @@ const FILE_GONE: &str = "This file was moved, renamed or deleted; ask again in t
 
 /// Which of the Plan card's file actions was asked for.
 enum FileOp {
-    Apply,
-    /// `None`: this session's last apply (⌘Z). `Some`: an undo the agent proposed.
+    Save(PlanOutput),
+    /// `None`: this session's last apply or export (⌘Z). `Some`: an undo the agent proposed.
     Undo(Option<i64>),
 }
 
@@ -94,7 +95,7 @@ fn action_busy() -> FooterMessage {
 fn chat_busy() -> FooterMessage {
     FooterMessage::busy(
         "The chat is busy; try again when it's done",
-        "The chat is still working on your message, or on Apply or Undo. Try again when it's done.",
+        "The chat is still working on your message, or on Apply, Export or Undo. Try again when it's done.",
     )
 }
 
@@ -213,7 +214,12 @@ impl Workspace {
             PanelEvent::NoticeRefused => self
                 .library
                 .update(cx, |library, cx| library.cancel_index(cx)),
-            PanelEvent::ApplyRequested => self.request_file_op(FileOp::Apply, cx),
+            PanelEvent::ApplyRequested => {
+                self.request_file_op(FileOp::Save(PlanOutput::Copies), cx)
+            }
+            PanelEvent::ExportRequested => {
+                self.request_file_op(FileOp::Save(PlanOutput::OnePdf), cx)
+            }
             PanelEvent::UndoRequested(operation) => {
                 self.request_file_op(FileOp::Undo(*operation), cx)
             }
@@ -586,7 +592,7 @@ impl Workspace {
             return;
         }
         self.panel.update(cx, |panel, cx| match op {
-            FileOp::Apply => panel.apply(db, cx),
+            FileOp::Save(output) => panel.save_plan(output, db, cx),
             FileOp::Undo(operation) => panel.undo(db, operation, cx),
         });
     }

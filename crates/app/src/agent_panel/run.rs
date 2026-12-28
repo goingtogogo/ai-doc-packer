@@ -36,7 +36,7 @@ impl AgentPanel {
         // One writer at a time: Apply and Undo use the same database as the run.
         if self.file_busy {
             return self.show_notice(
-                "Apply or Undo is still running. Please send it again in a moment.",
+                "Apply, Export or Undo is still running. Please send it again in a moment.",
                 cx,
             );
         }

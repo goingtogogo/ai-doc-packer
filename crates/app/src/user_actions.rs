@@ -285,6 +285,8 @@ fn kept_message(kept: &[KeptCopy]) -> Option<FooterMessage> {
 fn where_it_is(kept: &KeptCopy) -> String {
     let name = file_name(&kept.original);
     let what = match (kept.filled, &kept.cut_off) {
+        (_, Some(_)) if kept.is_pack_pdf => "The whole pack PDF".to_string(),
+        (_, None) if kept.is_pack_pdf => "What was saved of a pack PDF".to_string(),
         (true, _) => format!("The filled copy of {name}"),
         (false, Some(_)) => format!("The whole copy of {name}"),
         // It may be cut off too, so it is not called whole.
@@ -298,17 +300,26 @@ fn where_it_is(kept: &KeptCopy) -> String {
 }
 
 fn what_to_do(kept: &KeptCopy) -> String {
-    let why = match kept.filled {
-        true => "The app quit while saving a filled copy, so it is in a hidden file.",
-        false => {
-            "The app quit while copying, and the original can't be read or has changed, so the \
-             copy is in a hidden file."
-        }
+    let why = if kept.is_pack_pdf {
+        format!(
+            "The app quit while saving a pack PDF, and {}, a document in it, can't be read or has \
+             changed, so the PDF is in a hidden file.",
+            file_name(&kept.original)
+        )
+    } else if kept.filled {
+        "The app quit while saving a filled copy, so it is in a hidden file.".to_string()
+    } else {
+        "The app quit while copying, and the original can't be read or has changed, so the copy \
+         is in a hidden file."
+            .to_string()
     };
     let to_keep = match (&kept.cut_off, kept.filled) {
         (Some(_), _) => {
             "delete the cut-off file next to it, then rename the hidden file to that name. If you \
              don't need it, delete both."
+        }
+        (None, _) if kept.is_pack_pdf => {
+            "rename it to pack.pdf and check that it opens. If you don't need it, delete it."
         }
         (None, true) => "rename it to a name that ends in .pdf. If you don't need it, delete it.",
         (None, false) => {
@@ -987,6 +998,7 @@ pub fn hidden_copies_for_test(count: usize) -> FooterMessage {
             .into(),
             cut_off: (n % 2 == 1).then(|| format!("/Users/sam/Documents/visa/copy-{n}.pdf").into()),
             filled: n % 4 > 1,
+            is_pack_pdf: false,
         })
         .collect();
     kept_message(&kept).unwrap()
@@ -1337,6 +1349,7 @@ mod tests {
     #[test]
     fn a_kept_last_copy_is_named_with_what_to_do() {
         let mut kept = KeptCopy {
+            is_pack_pdf: false,
             original: "/docs/letter.pdf".into(),
             hidden: "/stick/.doc-packer-1.part".into(),
             cut_off: Some("/stick/01-letter.pdf".into()),
@@ -1519,6 +1532,31 @@ mod tests {
             "{err:#}"
         );
         assert!(root.join("passport.pdf").exists());
+    }
+
+    #[test]
+    fn a_kept_pack_pdf_says_where_it_is_and_never_takes_an_originals_name() {
+        let mut kept = KeptCopy {
+            is_pack_pdf: true,
+            original: PathBuf::from("/docs/p60.jpg"),
+            hidden: PathBuf::from("/out/.doc-packer-1.part"),
+            cut_off: None,
+            filled: false,
+        };
+        let text = kept_message(std::slice::from_ref(&kept)).unwrap().full;
+        assert!(
+            text.contains("What was saved of a pack PDF: /out/.doc-packer-1.part"),
+            "{text}"
+        );
+        assert!(text.contains("p60.jpg, a document in it, can't be read"));
+        assert!(text.contains("rename it to pack.pdf"));
+        kept.cut_off = Some(PathBuf::from("/out/uk-visa.pdf"));
+        let text = kept_message(std::slice::from_ref(&kept)).unwrap().full;
+        assert!(
+            text.contains("The whole pack PDF (cut off: uk-visa.pdf): /out/"),
+            "{text}"
+        );
+        assert!(text.contains("delete the cut-off file next to it"));
     }
 
     #[test]
