@@ -251,6 +251,7 @@ impl FileList {
             Some(list) => list.update(cx, |list, cx| list.context_menu(ix, menu, cx)),
             None => menu,
         });
+        let gets_drop = self.is_in_drop_target(ix);
         FileLine {
             ix,
             depth: line.depth,
@@ -262,7 +263,9 @@ impl FileList {
             drag: if editing { None } else { self.drag_payload(ix) },
             on_drop: Box::new(on_drop),
             on_finder_drag: Box::new(on_finder_drag),
-            gets_drop: self.is_in_drop_target(ix),
+            gets_drop,
+            joins_above: gets_drop && ix > 0 && self.is_in_drop_target(ix - 1),
+            joins_below: gets_drop && self.is_in_drop_target(ix + 1),
             menu,
         }
     }
@@ -655,6 +658,9 @@ struct FileLine {
     on_finder_drag: FinderDragHandler,
     /// Marked as the place the dragged files go to.
     gets_drop: bool,
+    /// Whether the line above, and the one below, is marked too.
+    joins_above: bool,
+    joins_below: bool,
     menu: MenuBuilder,
 }
 
@@ -737,11 +743,10 @@ impl RenderOnce for FileLine {
             .py_0()
             // The selection's colour would cover the mark.
             .selected(self.selected && !self.gets_drop)
-            // Square, so the marked lines join into one block.
-            .map(|item| match self.gets_drop {
-                true => item.bg(cx.theme().drop_target),
-                false => item.rounded(cx.theme().radius),
-            })
+            .when(self.gets_drop, |item| item.bg(cx.theme().drop_target))
+            // Square where marked lines meet, so they join into one block.
+            .when(!self.joins_above, |item| item.rounded_t(cx.theme().radius))
+            .when(!self.joins_below, |item| item.rounded_b(cx.theme().radius))
             .on_click(self.on_click)
             .on_drop(move |dragged: &DraggedFiles, window, cx| on_drop(dragged, window, cx))
             .on_drag_move(move |drag, window, cx| on_finder_drag(drag, window, cx));
