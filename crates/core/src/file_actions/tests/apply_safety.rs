@@ -14,6 +14,7 @@ fn letter_plan(source: &Path) -> ApplyPlan {
             source: source.to_path_buf(),
             name: "letter".into(),
             label: "Letter".into(),
+            not_ticked: None,
         }],
     }
 }

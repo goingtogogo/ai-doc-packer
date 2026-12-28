@@ -28,7 +28,7 @@ use crate::classify_step::{ClassifySetup, Prepared, index_and_classify};
 use crate::consent::{Consent, notice_gate};
 use crate::indexer::FilesToLabel;
 use crate::meter::metered;
-use crate::plan_card::{PlanCard, saved_card};
+use crate::plan_card::{PlanCard, file_names, saved_card};
 
 /// What the background thread tells the panel, in order.
 #[derive(Debug, Clone, PartialEq)]
@@ -317,14 +317,14 @@ fn rules_card(
 fn document_files(db: &IndexDb, documents: &[PlanDoc]) -> anyhow::Result<Vec<FileLink>> {
     let files = db.current_files().context("cannot read the index")?;
     let path_by_hash = preferred_file_paths(&files);
+    let names = file_names(db)?;
     let links = documents
         .iter()
         .filter_map(|doc| {
             let path = PathBuf::from(path_by_hash.get(&doc.hash)?);
-            let name = path.file_name()?.to_string_lossy().into_owned();
             Some(FileLink {
                 id: doc.id.clone(),
-                name,
+                name: names.get(&doc.hash)?.clone(),
                 path,
             })
         })

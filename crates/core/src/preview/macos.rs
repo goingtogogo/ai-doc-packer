@@ -89,17 +89,21 @@ impl PreviewFile {
         drawn.unwrap_or(Err(PreviewError::CantShow))
     }
 
-    /// False if drawing a page with notes raises an exception. macOS prints on a thread of its
-    /// own, where nothing catches it and the app would close.
+    /// False if drawing a note raises an exception. macOS prints on a thread of its own, where
+    /// nothing catches it and the app would close. Hidden and print-only notes count too.
     pub fn can_draw_notes(&self) -> bool {
         let Some(doc) = self.pdf() else { return true };
-        let has_notes = |page: &usize| {
-            let count = guarded(|| Some(notes(&*pdf_page(doc, *page)?)?.count()));
-            count.flatten() != Some(0)
-        };
-        let mut pages = (0..self.page_sizes().len()).filter(has_notes);
-        // A page that just can't be read is no danger, so the others can still be printed.
-        pages.all(|page| guarded(|| draw_pdf_page(doc, page, 50, 0)).is_some())
+        (0..self.page_sizes().len()).all(|page| {
+            // `None` if reading them raises an exception too.
+            let notes = guarded(|| pdf_page(doc, page).and_then(|page| notes(&page)));
+            if matches!(&notes, Some(Some(notes)) if notes.is_empty()) {
+                return true;
+            }
+            // A page that just can't be read is no danger, so the others can still be printed.
+            let draws_page = guarded(|| draw_pdf_page(doc, page, 50, 0)).is_some();
+            let mut notes = notes.iter().flatten().flat_map(|notes| notes.iter());
+            draws_page && notes.all(|note| guarded(|| draw_note(&note)).is_some())
+        })
     }
 
     pub(super) fn pdf(&self) -> Option<&PDFDocument> {
@@ -182,6 +186,14 @@ fn draw_pdf_page(
         // draws form fields and notes, which CGPDFDocument leaves out.
         unsafe { page.drawWithBox_toContext(PDFDisplayBox::CropBox, context) };
     })
+}
+
+/// Only to see whether it raises an exception.
+fn draw_note(note: &PDFAnnotation) {
+    let _ = draw_on_white((50, 50), 0, |context, _| {
+        // SAFETY: a live context, on the thread that opened the document.
+        unsafe { note.drawWithBox_inContext(PDFDisplayBox::CropBox, context) };
+    });
 }
 
 fn open_image(path: &Path) -> Result<Kind, PreviewError> {

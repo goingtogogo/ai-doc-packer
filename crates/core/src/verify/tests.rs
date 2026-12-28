@@ -625,3 +625,40 @@ fn a_file_whose_name_could_not_be_checked_is_still_copied() {
     assert!(checks(passport).contains(&("name_matches_owner", Outcome::Unknown, Some(1))));
     assert_eq!(files_to_copy(passport), ["hash-passport"]);
 }
+
+#[test]
+fn a_file_is_not_ticked_for_its_own_reason_else_its_slots() {
+    let warning = |check: &str, reason: &str, file| Warning {
+        check: check.into(),
+        outcome: Outcome::Fail,
+        reason: reason.into(),
+        file,
+    };
+    let mut slot = VerifiedItem {
+        requirement_id: "payslips".into(),
+        status: ItemStatus::Problem,
+        hashes: vec!["a".into(), "b".into()],
+        rationale: None,
+        warnings: vec![
+            warning("no_duplicate_files", "file 3 is a copy of file 1", None),
+            warning("max_age_days", "too old", Some(2)),
+        ],
+    };
+    assert_eq!(why_not_ticked(&slot, "a"), None);
+    assert_eq!(why_not_ticked(&slot, "b").as_deref(), Some("too old"));
+
+    slot.warnings.push(warning("count", "2 of 3 files", None));
+    assert_eq!(why_not_ticked(&slot, "a").as_deref(), Some("2 of 3 files"));
+    assert_eq!(why_not_ticked(&slot, "b").as_deref(), Some("too old"));
+    assert_eq!(
+        why_not_ok(&slot).as_deref(),
+        Some("file 3 is a copy of file 1; too old; 2 of 3 files")
+    );
+
+    slot.status = ItemStatus::Missing;
+    assert_eq!(why_not_ok(&slot).as_deref(), Some("missing"));
+    slot.warnings.clear();
+    slot.status = ItemStatus::NotChecked;
+    assert_eq!(why_not_ticked(&slot, "a").as_deref(), Some("not checked"));
+    assert_eq!(why_not_ok(&slot), None);
+}

@@ -2,7 +2,7 @@
 //! the files Apply will copy, the model's reason and a problem's reason.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::Context as _;
 use chrono::NaiveDate;
@@ -29,7 +29,7 @@ pub struct PlanCard {
 pub struct CardItem {
     pub label: String,
     pub status: ItemStatus,
-    /// File names (no folder) of the files Apply will copy. Empty for a missing item.
+    /// Names (see `file_names`) of the files Apply will copy. Empty for a missing item.
     pub files: Vec<String>,
     /// The model's reason. `None` for a missing item, or when the plan had none.
     pub rationale: Option<String>,
@@ -56,14 +56,55 @@ pub fn saved_card(
     Ok(plan_card(pack, plan, plan_id, &names, warning))
 }
 
-/// Hash → file name (no folder) of the copy Apply takes for that content.
+/// Hash → name of the copy Apply takes for that content. Files with the same name also show
+/// their folder: "form.pdf (Visa)".
 pub fn file_names(db: &IndexDb) -> anyhow::Result<HashMap<String, String>> {
     let files = db.current_files().context("cannot read the index")?;
-    let names = preferred_file_paths(&files)
-        .into_iter()
-        .map(|(hash, path)| (hash, file_name(Path::new(&path))))
+    let paths = preferred_file_paths(&files);
+    let mut same_name: HashMap<String, Vec<&Path>> = HashMap::new();
+    for path in paths.values().map(Path::new) {
+        same_name.entry(file_name(path)).or_default().push(path);
+    }
+    let names = paths
+        .iter()
+        .map(|(hash, path)| {
+            let path = Path::new(path);
+            let name = file_name(path);
+            let shown = match folder_to_tell_apart(path, &same_name[&name]) {
+                Some(folder) => format!("{name} ({folder})"),
+                None => name,
+            };
+            (hash.clone(), shown)
+        })
         .collect();
     Ok(names)
+}
+
+/// As little of the end of `path`'s folder as no other of these paths has; `None` if `path`
+/// is the only one.
+fn folder_to_tell_apart(path: &Path, same_name: &[&Path]) -> Option<String> {
+    let end_of_folder = |path: &Path, length: usize| -> PathBuf {
+        let folders: Vec<_> = path
+            .parent()
+            .into_iter()
+            .flat_map(Path::components)
+            .collect();
+        folders[folders.len().saturating_sub(length)..]
+            .iter()
+            .collect()
+    };
+    let others: Vec<&&Path> = same_name.iter().filter(|other| **other != path).collect();
+    if others.is_empty() {
+        return None;
+    }
+    let folder = (1..=path.components().count())
+        .map(|length| (length, end_of_folder(path, length)))
+        .find(|(length, end)| {
+            others
+                .iter()
+                .all(|other| end_of_folder(other, *length) != *end)
+        });
+    folder.map(|(_, end)| end.display().to_string())
 }
 
 /// Turns a verified plan into the card's rows, in the pack's order.
@@ -221,6 +262,29 @@ requirements:
             ("h-payslip".to_string(), "payslip.pdf".to_string()),
         ]);
         plan_card(&parse_pack(PACK_YAML).unwrap(), &plan, 1, &names, None)
+    }
+
+    #[test]
+    fn files_with_the_same_name_show_as_much_folder_as_it_takes() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let files = [
+            ("visa/form.pdf", "form.pdf (visa)"),
+            ("old/2024/form.pdf", "form.pdf (old/2024)"),
+            ("new/2024/form.pdf", "form.pdf (new/2024)"),
+            ("visa/letter.pdf", "letter.pdf"),
+        ];
+        for (path, content) in files {
+            let path = dir.path().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, content).unwrap();
+        }
+        let mut db = IndexDb::open_in_memory().unwrap();
+        db.reindex(&[dir.path()]).unwrap();
+        let mut shown: Vec<String> = file_names(&db).unwrap().into_values().collect();
+        shown.sort();
+        let mut expected = files.map(|(_, name)| name);
+        expected.sort();
+        assert_eq!(shown, expected);
     }
 
     #[test]

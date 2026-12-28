@@ -429,5 +429,40 @@ pub fn is_copied(item: &VerifiedItem, n: usize) -> bool {
     })
 }
 
+/// Why `README.txt` doesn't tick the copied file `hash` of `item`; `None` if every check
+/// passed. A file with nothing wrong in it still says what is wrong with its slot.
+pub fn why_not_ticked(item: &VerifiedItem, hash: &str) -> Option<String> {
+    if item.status == ItemStatus::NotChecked {
+        return Some("not checked".to_string());
+    }
+    let file = item.hashes.iter().position(|h| h == hash).map(|i| i + 1);
+    let own = reasons(item, |w| w.file.is_some() && w.file == file);
+    // That a copy of it was left out is no fault of this file.
+    let copy = Check::NoDuplicateFiles.name();
+    own.or_else(|| reasons(item, |w| w.file.is_none() && w.check != copy))
+}
+
+/// What is wrong with an item that is not ok, in a few words; `None` for the others.
+pub fn why_not_ok(item: &VerifiedItem) -> Option<String> {
+    match item.status {
+        ItemStatus::Missing => Some("missing".to_string()),
+        ItemStatus::Problem => {
+            Some(reasons(item, |_| true).unwrap_or_else(|| "a check failed".to_string()))
+        }
+        ItemStatus::Ok | ItemStatus::NotChecked => None,
+    }
+}
+
+/// The reasons of the warnings that `counts` picks, each once.
+fn reasons(item: &VerifiedItem, counts: impl Fn(&Warning) -> bool) -> Option<String> {
+    let mut reasons: Vec<&str> = Vec::new();
+    for warning in item.warnings.iter().filter(|w| counts(w)) {
+        if !reasons.contains(&warning.reason.as_str()) {
+            reasons.push(&warning.reason);
+        }
+    }
+    (!reasons.is_empty()).then(|| reasons.join("; "))
+}
+
 #[cfg(test)]
 mod tests;

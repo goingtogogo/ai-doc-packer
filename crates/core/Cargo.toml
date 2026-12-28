@@ -19,6 +19,8 @@ serde_json.workspace = true
 serde_yaml_ng.workspace = true
 toml = "0.8"
 walkdir = "2"
+# Keeps accents on their letters in the names of copies: macOS can store them apart.
+unicode-normalization = "0.1.26"
 # Finds `[d3]` ids and ISO dates in an answer to rewrite them for the user.
 regex = "1"
 # PDF text layer to text, page by page (spec §7.2). Pure Rust, so it builds on Ubuntu CI too.

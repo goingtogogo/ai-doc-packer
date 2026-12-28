@@ -15,7 +15,7 @@ use doc_packer_core::file_actions::SkipReason;
 use doc_packer_core::index::{file_name, file_stem, hash_file};
 use doc_packer_core::packs::Pack;
 use doc_packer_core::picker::preferred_file_paths;
-use doc_packer_core::verify::{ItemStatus, files_to_copy};
+use doc_packer_core::verify::{ItemStatus, files_to_copy, why_not_ticked};
 
 use crate::user_actions::{count_text, error_text, skip_text};
 
@@ -248,6 +248,7 @@ pub fn build_apply_plan(
                 source,
                 name,
                 label,
+                not_ticked: why_not_ticked(item, hash),
             });
         }
     }

@@ -5,6 +5,9 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
+use unicode_normalization::UnicodeNormalization as _;
+use unicode_normalization::char::is_combining_mark;
+
 use crate::db::{DbError, IndexDb, LoggedFileState, Original};
 use crate::file_actions::{
     Content, CopyToRemove, Job, LogAs, SkipReason, UndoKeep, make_file, remove_copy,
@@ -34,6 +37,8 @@ pub struct PlanItem {
     pub name: String,
     /// The checklist line in `README.txt`, e.g. "Passport".
     pub label: String,
+    /// Why `README.txt` doesn't tick it, e.g. "not checked". `None` if every check passed.
+    pub not_ticked: Option<String>,
 }
 
 /// One file an apply created.
@@ -182,7 +187,7 @@ fn copy_all(
     target_dir: &Path,
     files: &mut Vec<CreatedFile>,
 ) -> Result<(), ApplyError> {
-    // (file name, label) for the checklist, in plan order.
+    // The checklist's lines, in plan order.
     let mut checklist = Vec::new();
 
     for (index, item) in plan.items.iter().enumerate() {
@@ -199,7 +204,7 @@ fn copy_all(
             path: item.source.clone(),
             reason,
         })?;
-        checklist.push((file_name(&made.path), item.label.clone()));
+        checklist.push(checklist_line(&file_name(&made.path), item));
         files.push(CreatedFile {
             path: made.path,
             source: Some(item.source.clone()),
@@ -399,19 +404,20 @@ pub(crate) fn copy_and_hash(source: &Path, dest: &mut File) -> Result<String, Ap
 
 const MAX_SLUG: usize = 200;
 
-/// A name safe for any filesystem: lower-case ASCII letters and digits, with every other
-/// run of characters turned into one `-`. "P60 2025/26" becomes "p60-2025-26". Cut to
-/// `MAX_SLUG`, so the number, a clash suffix and the extension still fit in 255.
+/// A name safe for any filesystem: lower-case letters of any alphabet and digits, with every
+/// other run of characters turned into one `-`. "P60 2025/26" becomes "p60-2025-26". Cut to
+/// `MAX_SLUG` bytes, so the number, a clash suffix and the extension still fit in 255.
 fn slug(name: &str) -> String {
     let mut out = String::new();
-    for c in name.chars() {
-        if c.is_ascii_alphanumeric() {
-            out.push(c.to_ascii_lowercase());
+    for c in name.nfc() {
+        // Some alphabets write vowels as marks on the letter before.
+        if c.is_alphanumeric() || is_combining_mark(c) {
+            out.extend(c.to_lowercase());
         } else if !out.is_empty() && !out.ends_with('-') {
             out.push('-');
         }
     }
-    out.truncate(MAX_SLUG);
+    out.truncate(out.floor_char_boundary(MAX_SLUG));
     let out = out.trim_end_matches('-');
     if out.is_empty() {
         "document".to_string()
@@ -442,14 +448,19 @@ fn one_line(text: &str) -> String {
 }
 
 /// The checklist written next to the copies.
-fn readme_text(title: &str, checklist: &[(String, String)]) -> String {
+fn readme_text(title: &str, checklist: &[String]) -> String {
     let mut text = format!("{title}\n\n");
     text.push_str("These files are copies. The originals were not changed.\n\n");
-    for (name, label) in checklist {
-        let label = one_line(label);
-        text.push_str(&format!("[x] {name}  {label}\n"));
-    }
+    text.push_str(&checklist.concat());
     text
+}
+
+fn checklist_line(name: &str, item: &PlanItem) -> String {
+    let label = one_line(&item.label);
+    match &item.not_ticked {
+        Some(why) => format!("[ ] {name}  {label}: {}\n", one_line(why)),
+        None => format!("[x] {name}  {label}\n"),
+    }
 }
 
 #[cfg(test)]
