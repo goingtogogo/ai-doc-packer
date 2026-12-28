@@ -344,6 +344,16 @@ impl Library {
         cx.notify();
     }
 
+    /// Copies of dropped files that the index has not found yet.
+    pub fn dropped(&self) -> &[PathBuf] {
+        &self.dropped
+    }
+
+    /// These were deleted before the index found them.
+    pub fn forget_dropped(&mut self, gone: &[PathBuf]) {
+        self.dropped.retain(|file| !gone.contains(file));
+    }
+
     /// Where a file from the list is, also right after a move, before the list shows it.
     pub fn path_now(&self, path: PathBuf) -> PathBuf {
         new_path(path, &self.moved)
@@ -407,9 +417,7 @@ impl Library {
     fn set_rows(&mut self, rows: Vec<Row>, keep_scroll: bool, cx: &mut Context<Self>) {
         self.rows = rows.into();
         let moved = std::mem::take(&mut self.moved);
-        let (dropped, not_found_yet) = std::mem::take(&mut self.dropped)
-            .into_iter()
-            .partition(|file| self.rows.iter().any(|row| row.path == *file));
+        let (dropped, not_found_yet) = split_found(std::mem::take(&mut self.dropped), &self.rows);
         self.dropped = not_found_yet;
         cx.emit(LibraryEvent::RowsChanged {
             keep_scroll,
@@ -455,7 +463,7 @@ impl Library {
     }
 
     /// Adds the chosen folders, or says why none were added. Never silent.
-    fn add_chosen(&mut self, chosen: &[PathBuf], cx: &mut Context<Self>) {
+    pub fn add_chosen(&mut self, chosen: &[PathBuf], cx: &mut Context<Self>) {
         let new = match canonical_folders(chosen) {
             Ok(new) => new,
             Err(err) => return self.set_status(&format!("{err:#}"), cx),
@@ -536,6 +544,8 @@ impl Library {
                 if *self.rows != *rows {
                     self.set_rows(rows, true, cx);
                 }
+                // Files are not copied during a run, so what it did not find is gone.
+                self.dropped.clear();
                 cx.emit(LibraryEvent::Synced {
                     new_files: hashes(&new_files),
                 });
@@ -603,6 +613,7 @@ impl Library {
                 // Makes any read still in flight stale.
                 self.generation.next();
                 self.set_rows(rows, false, cx);
+                self.dropped.clear();
                 cx.emit(LibraryEvent::Indexed {
                     agreed: hashes(&agreed),
                 });
@@ -814,6 +825,14 @@ fn classify_error_status(err: &anyhow::Error) -> (String, Option<String>) {
         Some(short) => (short.to_string(), Some(full)),
         None => (full, None),
     }
+}
+
+/// The files that are in the rows, and the others.
+pub fn split_found(files: Vec<PathBuf>, rows: &[Row]) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let paths: HashSet<&Path> = rows.iter().map(|row| row.path.as_path()).collect();
+    files
+        .into_iter()
+        .partition(|file| paths.contains(file.as_path()))
 }
 
 #[cfg(test)]

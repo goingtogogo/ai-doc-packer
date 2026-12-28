@@ -44,10 +44,17 @@ type FinderDragHandler = Box<dyn Fn(&DragMoveEvent<ExternalPaths>, &mut Window, 
 type MenuBuilder = Box<dyn Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu>;
 
 impl Render for FileList {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The files may have been dragged out of the window again.
         if !cx.has_active_drag() {
             self.drop_target = None;
+            self.drag_at = None;
+            if !self.arrived.is_empty() {
+                cx.defer_in(window, |list, window, cx| list.show_arrived(window, cx));
+            }
+        }
+        if !self.library.read(cx).is_indexing() {
+            self.dropped_too_early = false;
         }
         let empty = self.rows.is_empty() && !self.library.read(cx).shows_progress();
         let body = if empty {
@@ -57,6 +64,11 @@ impl Render for FileList {
             } else {
                 empty_card(&NOTHING_FOUND, cx).into_any_element()
             }
+        } else if self.dropped_too_early {
+            let text = "Your folder is still being read. Drop the files again when it is done.";
+            let middle = v_flex().flex_1().items_center().justify_center().p_8();
+            let note = hint(text, cx).debug_selector(|| "dropped-too-early".into());
+            middle.child(note).into_any_element()
         } else {
             self.render_list(cx).into_any_element()
         };
@@ -114,6 +126,10 @@ impl Render for FileList {
                         window.defer(cx, |window, cx| {
                             window.dispatch_event(PlatformInput::MouseMove(event), cx);
                         });
+                    }
+                    this.drag_to(drag.event.position);
+                    if !this.drag_moved {
+                        return;
                     }
                     if drag.bounds.contains(&drag.event.position) {
                         this.drag_over_list(cx);
@@ -216,7 +232,7 @@ impl FileList {
             cx.listener(move |this, dragged: &DraggedFiles, _, cx| this.drop_on(ix, dragged, cx));
         let on_finder_drag = cx.listener(move |this, drag: &DragMoveEvent<ExternalPaths>, _, _| {
             // A line at the edge reaches past the list, where nothing can be dropped.
-            let over_list = this.drop_target.is_some();
+            let over_list = this.drag_moved && this.drop_target.is_some();
             if over_list && drag.bounds.contains(&drag.event.position) {
                 this.drag_over_line(ix);
             }

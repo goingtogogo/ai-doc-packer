@@ -2,14 +2,14 @@
 //! keyboard selection. The rows come from the [`Library`]; this view only arranges and
 //! filters them.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
-    AppContext as _, Context, Entity, EventEmitter, FocusHandle, ScrollStrategy, Subscription,
-    UniformListScrollHandle, Window,
+    AppContext as _, Context, Entity, EventEmitter, FocusHandle, Pixels, Point, ScrollStrategy,
+    SharedString, Subscription, UniformListScrollHandle, Window,
 };
 
 use crate::keymap::{ApplyPlan, OpenInQuickLook};
@@ -55,10 +55,23 @@ pub struct FileList {
     renaming: Option<edit::Renaming>,
     /// The folder that gets the files being dragged in from Finder, while they are over the list.
     drop_target: Option<PathBuf>,
+    /// Where the pointer is while files are dragged in from Finder.
+    drag_at: Option<Point<Pixels>>,
+    /// Whether it moved there with the last event.
+    drag_moved: bool,
+    /// What the user had selected and searched for at the last drop.
+    place_at_drop: Option<Place>,
+    /// Dropped files that are in the list, but not selected yet as another drag goes on.
+    arrived: Vec<PathBuf>,
+    /// Files were dropped while the very first folder was being read.
+    dropped_too_early: bool,
     /// Typing in the search box cleared the selection, and no line was clicked since.
     search_typed: bool,
     _subscriptions: Vec<Subscription>,
 }
+
+/// The selected files and folders, and the search.
+type Place = (Vec<PathBuf>, SharedString);
 
 impl EventEmitter<FileListEvent> for FileList {}
 
@@ -87,8 +100,9 @@ impl FileList {
                 } = event
                 {
                     list.rows_changed(*keep_scroll, moved, cx);
-                    if !dropped.is_empty() {
-                        list.show_dropped(dropped, window, cx);
+                    if !dropped.is_empty() && list.is_as_at_drop(cx) {
+                        list.arrived.extend_from_slice(dropped);
+                        list.show_arrived(window, cx);
                     }
                 }
             }),
@@ -111,6 +125,11 @@ impl FileList {
             clipboard: None,
             renaming: None,
             drop_target: None,
+            drag_at: None,
+            drag_moved: false,
+            place_at_drop: None,
+            arrived: Vec::new(),
+            dropped_too_early: false,
             search_typed: false,
             _subscriptions: subscriptions,
         }
@@ -185,6 +204,30 @@ impl FileList {
         }
     }
 
+    fn place(&self, cx: &Context<Self>) -> Place {
+        let selected = self.selection.marked();
+        let selected = selected.filter_map(|ix| self.path_of(ix)).collect();
+        (selected, self.filter.read(cx).value())
+    }
+
+    /// False if the user went on with something else after the drop. It must not be lost.
+    fn is_as_at_drop(&self, cx: &Context<Self>) -> bool {
+        self.renaming.is_none() && self.place_at_drop == Some(self.place(cx))
+    }
+
+    /// Waits while something is dragged, as the selected line decides where files go.
+    fn show_arrived(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if cx.has_active_drag() {
+            return;
+        }
+        let files = std::mem::take(&mut self.arrived);
+        if !files.is_empty() && self.is_as_at_drop(cx) {
+            self.show_dropped(&files, window, cx);
+            // Another drop may still be on its way.
+            self.place_at_drop = Some(self.place(cx));
+        }
+    }
+
     /// Selects the copies of files dropped from Finder: opens their folder and clears a search
     /// that hides one of them.
     fn show_dropped(&mut self, files: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
@@ -206,11 +249,8 @@ impl FileList {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let hides_one = self.matches.as_ref().is_some_and(|matches| {
-            let mut rows = self.rows.iter().zip(matches);
-            rows.any(|(row, shown)| !shown && files.contains(&row.path))
-        });
-        if hides_one {
+        let matches = self.matches.as_ref();
+        if matches.is_some_and(|matches| hides_one(&self.rows, matches, files)) {
             // This sends no `Change`, so `apply_filter` does not run.
             self.filter
                 .update(cx, |input, cx| input.set_value("", window, cx));
@@ -525,6 +565,12 @@ fn file_beside(lines: &[Line], selected: Option<usize>, down: bool) -> Option<us
     }
 }
 
+fn hides_one(rows: &[Row], matches: &[bool], files: &[PathBuf]) -> bool {
+    let files: HashSet<&Path> = files.iter().map(PathBuf::as_path).collect();
+    let mut rows = rows.iter().zip(matches);
+    rows.any(|(row, shown)| !shown && files.contains(row.path.as_path()))
+}
+
 /// One flag per row, true where it passes the filter; none when the filter is empty.
 fn match_flags(rows: &[Row], query: &str) -> Option<Vec<bool>> {
     if query.trim().is_empty() {
@@ -575,6 +621,19 @@ mod tests {
         assert_eq!(beside(Some(4)), [lease]);
         assert_eq!(beside(Some(0)), [passport]);
         assert!(beside(None).is_empty());
+    }
+
+    /// Comparing each file with each row takes many seconds here.
+    #[test]
+    fn a_very_large_drop_is_looked_up_quickly() {
+        let rows: Vec<Row> = (0..10_000).map(|n| row(&format!("{n}.pdf"))).collect();
+        let files = (0..3_000).map(|n| format!("/docs/new-{n}.pdf").into());
+        let files: Vec<PathBuf> = files.collect();
+        let started = std::time::Instant::now();
+        assert!(!hides_one(&rows, &vec![false; rows.len()], &files));
+        let (found, waiting) = crate::library::split_found(files, &rows);
+        assert_eq!((found.len(), waiting.len()), (0, 3_000));
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
     }
 
     #[test]

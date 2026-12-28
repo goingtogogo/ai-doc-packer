@@ -24,7 +24,7 @@ impl TestWindow {
         self.cx.run_until_parked();
     }
 
-    fn search_text(&mut self) -> String {
+    pub(super) fn search_text(&mut self) -> String {
         self.cx.update(|_, cx| {
             let filter = self.workspace.read(cx).file_list.read(cx).filter();
             filter.read(cx).value().to_string()

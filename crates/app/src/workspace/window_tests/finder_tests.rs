@@ -66,9 +66,23 @@ impl TestWindow {
 
     /// Lets go of the files and waits until the list has them.
     fn let_go(&mut self, position: Point<Pixels>) {
+        self.let_go_unlisted(position);
+        self.index_now();
+    }
+
+    /// Lets go of the files. They are copied, but the list doesn't have them yet.
+    fn let_go_unlisted(&mut self, position: Point<Pixels>) {
         self.cx.simulate_event(FileDropEvent::Submit { position });
         self.wait_for("the copy", |window| !window.is_acting());
-        self.index_now();
+    }
+
+    /// Drops `new.pdf` on the folder `visa`; the list doesn't have it yet.
+    fn drop_new_on_visa(&mut self) {
+        let visa = self.line("visa");
+        let finder = Finder::with(&["new.pdf"]);
+        self.drag_in(&finder, visa);
+        self.let_go_unlisted(visa);
+        assert!(self.path_of("visa/new.pdf").exists());
     }
 
     /// What the folder watcher starts a moment after a change.
@@ -133,6 +147,22 @@ impl TestWindow {
             let list = self.workspace.read(cx).file_list.read(cx);
             list.marked_paths()
         })
+    }
+
+    /// The list has no folder any more.
+    fn remove_the_folder(&mut self) {
+        let root = self._dirs[0].path().canonicalize().unwrap();
+        self.cx.update(|_, cx| {
+            let library = self.workspace.read(cx).library.clone();
+            library.update(cx, |library, cx| library.remove_folder(root, cx));
+        });
+        self.wait_for("the empty list", |window| {
+            let workspace = window.workspace.clone();
+            window.cx.update(|_, cx| {
+                let library = workspace.read(cx).library.read(cx);
+                library.settings().folders.is_empty() && !library.is_busy()
+            })
+        });
     }
 
     fn files_in_folder(&self) -> usize {
@@ -289,18 +319,7 @@ fn a_drop_undone_at_once_is_forgotten(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn with_no_folder_the_footer_says_to_add_one(cx: &mut TestAppContext) {
     let mut window = TestWindow::open(cx, WIDE);
-    let root = window._dirs[0].path().canonicalize().unwrap();
-    window.cx.update(|_, cx| {
-        let library = window.workspace.read(cx).library.clone();
-        library.update(cx, |library, cx| library.remove_folder(root, cx));
-    });
-    window.wait_for("the empty list", |window| {
-        let workspace = window.workspace.clone();
-        window.cx.update(|_, cx| {
-            let library = workspace.read(cx).library.read(cx);
-            library.settings().folders.is_empty() && !library.is_busy()
-        })
-    });
+    window.remove_the_folder();
     let before = window.files_in_folder();
     let empty = window.empty_space();
     window.drop_at(&Finder::with(&["new.pdf"]), empty);
@@ -332,11 +351,16 @@ fn dragging_inside_the_list_moves_only_onto_a_line(cx: &mut TestAppContext) {
     window.cx.update(|window, cx| window.render_frame(cx));
     assert_eq!(window.marked(), Vec::<PathBuf>::new());
 
-    let (b, empty) = (window.line("b.pdf"), window.empty_space());
-    window.cx.update(|window, cx| window.drag(b, empty, cx));
-    window.cx.run_until_parked();
-    assert!(!window.is_acting() && window.path_of("b.pdf").exists());
+    // A file in another folder than the selected line, so a move there would show.
+    window.cx.simulate_click(visa, Modifiers::default());
+    let a = window.line("a.pdf");
+    window.cx.simulate_click(a, Modifiers::default());
+    let (c, empty) = (window.line("visa/c.pdf"), window.empty_space());
+    window.cx.update(|window, cx| window.drag(c, empty, cx));
+    window.wait_for("a move", |window| !window.is_acting());
+    assert!(window.path_of("visa/c.pdf").exists());
 
+    let b = window.line("b.pdf");
     window.cx.update(|window, cx| window.drag(b, visa, cx));
     window.wait_for("the move", |window| !window.is_acting());
     assert!(window.path_of("visa/b.pdf").exists());
@@ -357,4 +381,135 @@ fn in_a_long_list_the_dropped_file_comes_into_view(cx: &mut TestAppContext) {
     // Only lines on the screen are drawn, so `line` finds no other.
     assert!(window.line("z.pdf").y < list_bottom);
     assert_eq!(window.selected(), window.paths(&["z.pdf"]));
+}
+
+#[gpui_kit::test]
+fn a_file_the_user_clicked_after_the_drop_stays_selected(cx: &mut TestAppContext) {
+    let mut window = TestWindow::open(cx, WIDE);
+    window.drop_new_on_visa();
+    let b = window.line("b.pdf");
+    window.cx.simulate_click(b, Modifiers::default());
+    window.index_now();
+    window.check_file("b.pdf");
+}
+
+#[gpui_kit::test]
+fn a_search_typed_after_the_drop_stays(cx: &mut TestAppContext) {
+    let mut window = TestWindow::open(cx, WIDE);
+    window.drop_new_on_visa();
+    window.type_search("b.pdf");
+    window.index_now();
+    assert_eq!(window.search_text(), "b.pdf");
+    assert_eq!(window.selected(), Vec::<PathBuf>::new());
+}
+
+#[gpui_kit::test]
+fn a_rename_started_after_the_drop_goes_on(cx: &mut TestAppContext) {
+    let mut window = TestWindow::open(cx, WIDE);
+    window.drop_new_on_visa();
+    window.press("enter");
+    window.index_now();
+    assert_eq!(window.selected(), window.paths(&["a.pdf"]));
+    window.press("cmd-a");
+    window.paste("z.pdf");
+    window.press("enter");
+    window.wait_for("the rename", |window| window.path_of("z.pdf").exists());
+}
+
+#[gpui_kit::test]
+fn a_file_that_arrives_during_the_next_drag_waits_for_its_end(cx: &mut TestAppContext) {
+    let mut window = TestWindow::open(cx, WIDE);
+    window.drop_new_on_visa();
+    let empty = window.empty_space();
+    let second = Finder::with(&["two.pdf"]);
+    window.drag_in(&second, empty);
+    window.index_now();
+    // The pointer moves a little, so the folder is picked again.
+    let near = empty + point(px(3.0), px(0.0));
+    window.drag_on(near);
+    assert!(window.marked().contains(&window.path_of("a.pdf")));
+    assert_eq!(window.selected(), window.paths(&["a.pdf"]));
+
+    window.let_go_unlisted(near);
+    assert!(window.path_of("two.pdf").exists());
+    assert_eq!(window.selected(), window.paths(&["visa/new.pdf"]));
+    window.index_now();
+    assert_eq!(window.selected(), window.paths(&["two.pdf"]));
+}
+
+#[gpui_kit::test]
+fn the_marked_folder_stays_while_the_pointer_is_still(cx: &mut TestAppContext) {
+    let mut window = TestWindow::open(cx, WIDE);
+    let visa = window.line("visa");
+    let finder = Finder::with(&["new.pdf"]);
+    window.drag_in(&finder, visa);
+    fs::create_dir(window.path_of("aaa")).unwrap();
+    fs::write(window.path_of("aaa/x.pdf"), blank_pdf(1, A4)).unwrap();
+    window.index_now();
+    assert_eq!(window.line("aaa"), visa);
+    window.drag_on(visa);
+    assert_eq!(window.marked(), window.paths(&["visa"]));
+    window.let_go(visa);
+    assert!(window.path_of("visa/new.pdf").exists());
+}
+
+#[gpui_kit::test]
+fn a_drop_while_the_first_folder_is_read_says_to_drop_again(cx: &mut TestAppContext) {
+    let mut window = TestWindow::open(cx, WIDE);
+    window.remove_the_folder();
+    let folder = window.path_of("");
+    let empty = window.empty_space();
+    let finder = Finder::with(&["new.pdf"]);
+    let library = window
+        .cx
+        .update(|_, cx| window.workspace.read(cx).library.clone());
+    window
+        .cx
+        .simulate_mouse_move(empty, None, Modifiers::default());
+    // In one step, so the run can't end meanwhile.
+    window.cx.update(|window, cx| {
+        library.update(cx, |library, cx| library.add_chosen(&[folder], cx));
+        window.render_frame(cx);
+        let paths = finder.files();
+        let entered = FileDropEvent::Entered {
+            position: empty,
+            paths,
+        };
+        window.dispatch_event(gpui_kit::PlatformInput::FileDrop(entered), cx);
+        let submit = FileDropEvent::Submit { position: empty };
+        window.dispatch_event(gpui_kit::PlatformInput::FileDrop(submit), cx);
+        window.render_frame(cx);
+        assert!(library.read(cx).is_indexing());
+    });
+    assert!(window.cx.debug_bounds("dropped-too-early").is_some());
+    // Reading to the end would start labelling, which waits for the first-run notice.
+    window.cx.update(|_, cx| {
+        library.update(cx, |library, cx| library.cancel_index(cx));
+    });
+    window.cx.run_until_parked();
+    window.cx.update(|window, cx| window.render_frame(cx));
+    assert!(window.cx.debug_bounds("dropped-too-early").is_none());
+}
+
+/// Whether the index run or the check before it is what sees that the copy is gone.
+#[gpui_kit::test]
+fn a_copy_deleted_before_it_is_listed_is_forgotten(cx: &mut TestAppContext) {
+    for only_checked in [false, true] {
+        let mut window = TestWindow::open(cx, WIDE);
+        window.drop_new_on_visa();
+        fs::remove_file(window.path_of("visa/new.pdf")).unwrap();
+        if only_checked {
+            window.cx.update(|_, cx| {
+                let workspace = window.workspace.clone();
+                workspace.update(cx, |workspace, cx| workspace.check_disk(cx));
+            });
+            window.cx.run_until_parked();
+        } else {
+            window.index_now();
+        }
+        // Another file with that name, not dropped here.
+        fs::write(window.path_of("visa/new.pdf"), blank_pdf(1, A4)).unwrap();
+        window.index_now();
+        assert_eq!(window.selected(), window.paths(&["a.pdf"]));
+    }
 }

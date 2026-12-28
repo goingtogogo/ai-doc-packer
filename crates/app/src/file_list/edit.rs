@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
-    AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, SharedString,
-    Styled as _, Subscription, Window, div,
+    AppContext as _, Context, Entity, IntoElement, ParentElement as _, Pixels, Point, Render,
+    SharedString, Styled as _, Subscription, Window, div,
 };
 
 use gpui_kit::component::ActiveTheme as _;
@@ -155,6 +155,12 @@ impl FileList {
         }));
     }
 
+    /// While the pointer is still, the marked folder must stay the same, even if the lines
+    /// under it change.
+    pub(super) fn drag_to(&mut self, position: Point<Pixels>) {
+        self.drag_moved = self.drag_at.replace(position) != Some(position);
+    }
+
     /// Files from Finder are over the list, not on a line: they would go into the selected
     /// line's folder, or the first one.
     pub(super) fn drag_over_list(&mut self, cx: &mut Context<Self>) {
@@ -184,7 +190,13 @@ impl FileList {
     /// Files from Finder dropped on the list: copied into the marked folder, so the originals
     /// stay in Finder.
     pub(super) fn drop_from_finder(&mut self, files: &[PathBuf], cx: &mut Context<Self>) {
+        self.place_at_drop = Some(self.place(cx));
         let Some(target) = self.drop_target.take() else {
+            // The first folder is added only once it has been read.
+            if self.library.read(cx).is_indexing() {
+                self.dropped_too_early = true;
+                return cx.notify();
+            }
             return self.library.update(cx, |library, cx| {
                 library.set_status("Add a folder first (⌘O)", cx)
             });
