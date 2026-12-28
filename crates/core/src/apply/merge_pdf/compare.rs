@@ -12,13 +12,10 @@ use objc2_core_foundation::CGSize;
 use objc2_core_graphics::CGContext;
 use objc2_pdf_kit::{PDFAnnotation, PDFDisplayBox, PDFPage};
 
-use super::{
-    Content, Page, draw_signature, draw_with_notes, image, is_comment_window, is_signature,
-    shown_notes,
-};
+use super::{Content, Page, draw_with_notes, image};
 use crate::preview::{
-    Area, PageSize, Pixels, area_on_page, draw_on_white, guarded, is_choice, kind_of, notes,
-    size_in_pixels,
+    Area, PageSize, Pixels, area_on_page, draw_on_white, draw_signature, guarded, is_choice,
+    is_comment_window, is_signature, kind_of, notes, shown_notes, size_in_pixels,
 };
 
 const WIDTH: u32 = 1000;

@@ -202,6 +202,9 @@ Text, search, links, forms and thumbnails are for PDFs. Printing and rotating al
   doesn't turn the print. If the PDF doesn't allow printing, a note in it is damaged, or
   the file can't be read, a message says so. When the column shows a message instead of a file,
   `⌘P` does nothing.
+  macOS leaves signatures out of some turned, wide or cropped pages, though the column shows
+  them. Such a file isn't printed either: a message says to export it as a PDF first, which
+  keeps the signature.
 - **Links.** The pointer turns into a hand and shows the address. A link inside the PDF jumps to
   its page. A web or email link asks first, with the full address, then opens in the user's
   browser or mail app. Any other kind (a file, an app) does nothing. Neither does an address over

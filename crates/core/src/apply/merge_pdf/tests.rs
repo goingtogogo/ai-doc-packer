@@ -1,8 +1,11 @@
 //! PDFKit draws a changed note again on a thread of its own. A damaged note raises an exception
 //! there that nothing can catch, so these run in other processes.
 
+use super::form_tests::turned;
 use super::*;
 use crate::extract::pdf::tests::{build_pdf, save};
+use crate::preview::PreviewFile;
+use crate::preview::form_tests::{at, form_pdf};
 use crate::preview::text_tests::{damaged_note_pdf, damaged_note_pdf_with};
 use pdf_extract::{Dictionary, Object, Stream};
 use std::path::PathBuf;
@@ -28,6 +31,11 @@ fn hold_a_drawn_pdf() {
     let held: Vec<_> = held.map(|document| (0, document)).into_iter().collect();
     if let Drawn::Finished(bytes) = draw_all(&held).unwrap() {
         assert!(different_documents(&bytes, &held).unwrap().is_empty());
+    }
+    // The preview draws a signature the same way and keeps its document open too.
+    let preview = PreviewFile::from_pdf(&documents[1].1).unwrap();
+    for page in 0..preview.page_sizes().len() {
+        let _ = preview.draw(page, 100, 0);
     }
     std::thread::sleep(HOLD);
     println!("skipped {}", merged.skipped.len());
@@ -73,6 +81,17 @@ fn with_its_own_look() -> Vec<u8> {
     save(&mut doc)
 }
 
+/// On a turned page, which is changed for a moment to draw the signature.
+fn next_to_a_signature() -> Vec<u8> {
+    let signature = "/FT /Sig /T (s) /V << /Type /Sig >> /AP << /N 6 0 R >>";
+    let hidden = "/Subtype /Ink /F 2 /Rect [0 0 50 50] /InkList 7";
+    let form = form_pdf(&[&at(0, signature), hidden], &[]);
+    let form = turned(&form, 90);
+    let preview = PreviewFile::from_pdf(&form).unwrap();
+    assert!(preview.draw(0, 100, 0).is_ok());
+    form
+}
+
 #[test]
 fn a_damaged_note_leaves_its_document_out_only_if_it_shows_and_never_closes_the_app() {
     let mut broken_look = Dictionary::new();
@@ -87,6 +106,7 @@ fn a_damaged_note_leaves_its_document_out_only_if_it_shows_and_never_closes_the_
         ("hidden", with_flags(2), 0),
         ("not on screen", with_flags(32), 0),
         ("its own look", with_its_own_look(), 0),
+        ("hidden, next to a signature", next_to_a_signature(), 0),
     ];
     std::thread::scope(|scope| {
         let running = cases.map(|(name, pdf, expected)| {

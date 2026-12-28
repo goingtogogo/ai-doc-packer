@@ -9,6 +9,8 @@ mod forms;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
+mod signatures;
+#[cfg(target_os = "macos")]
 mod text;
 #[cfg(target_os = "macos")]
 mod tick;
@@ -20,6 +22,8 @@ pub(crate) use forms::{is_choice, is_hidden, string_value, widgets};
 pub use macos::{PreviewFile, guarded};
 #[cfg(target_os = "macos")]
 pub(crate) use macos::{draw_on_white, notes, pdf_page_size, upright_image};
+#[cfg(target_os = "macos")]
+pub(crate) use signatures::{draw_signature, is_comment_window, is_signature, shown_notes};
 #[cfg(target_os = "macos")]
 pub(crate) use text::{area_on_page, kind_of, to_text};
 
@@ -240,6 +244,10 @@ impl PreviewFile {
     }
 
     pub fn can_draw_notes(&self) -> bool {
+        false
+    }
+
+    pub fn loses_signature_on_paper(&self) -> bool {
         false
     }
 
