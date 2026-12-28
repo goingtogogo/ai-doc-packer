@@ -382,9 +382,11 @@ impl Workspace {
     }
 
     fn open_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // A double-click while the column is open: it already follows the list.
+        // A double-click while the column is open: it already follows the list, unless it stayed
+        // on a form without asking, as after a drop.
         if self.preview.read(cx).is_open() {
-            return;
+            self.ask_again();
+            return self.follow_list(window, cx);
         }
         let list = self.file_list.clone();
         let width = self.columns_as(Mode::Open, window).preview;

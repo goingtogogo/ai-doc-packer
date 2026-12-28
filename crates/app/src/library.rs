@@ -77,6 +77,8 @@ pub enum LibraryEvent {
         keep_scroll: bool,
         /// The files the user moved or renamed since the last one.
         moved: Vec<Moved>,
+        /// Copies of files dropped from Finder that are in the rows for the first time.
+        dropped: Vec<PathBuf>,
     },
     /// An index run finished: the root starts classifying what is new (spec §7, steps 1–3).
     /// `agreed` are the hashes of the files in the folders the user just added.
@@ -107,6 +109,8 @@ pub struct Library {
     actions: Vec<UndoStep>,
     /// The user's moves and renames since the last `RowsChanged`.
     moved: Vec<Moved>,
+    /// Copies of files dropped from Finder that the index has not found yet.
+    dropped: Vec<PathBuf>,
     /// A move, rename, copy or its undo is running; only one at a time.
     acting: bool,
     /// The add-folder dialog is open; its answer starts an index run.
@@ -153,6 +157,7 @@ impl Library {
             generation: ListGeneration::default(),
             actions: Vec::new(),
             moved: Vec::new(),
+            dropped: Vec::new(),
             acting: false,
             choosing: false,
             _load: Task::ready(()),
@@ -259,6 +264,7 @@ impl Library {
         self.acting = true;
         self.copying = action.copying_text();
         let if_failed = action.if_failed();
+        let is_drop = matches!(action, FileAction::CopyDropped { .. });
         let is_filled_copy = matches!(action, FileAction::SaveFilled { .. });
         let db = paths.db.clone();
         let roots = self.settings.folders.clone();
@@ -271,6 +277,9 @@ impl Library {
                 let saved = matches!(&result, Ok(done) if done.operation_id.is_some());
                 match result {
                     Ok(outcome) => {
+                        if is_drop {
+                            library.dropped.extend(outcome.paths.iter().cloned());
+                        }
                         if let Some(operation_id) = outcome.operation_id {
                             library.actions.push(UndoStep {
                                 operation_id,
@@ -307,6 +316,8 @@ impl Library {
         };
         let operation_id = step.operation_id;
         self.file_action_starts(cx);
+        // Another file with this name must not be taken for the copy later.
+        self.dropped.retain(|file| !step.paths.contains(file));
         self.acting = true;
         let roots = self.settings.folders.clone();
         let work = cx.background_spawn(async move { undo(&db, &roots, operation_id) });
@@ -334,6 +345,16 @@ impl Library {
             });
         });
         cx.notify();
+    }
+
+    /// Copies of dropped files that the index has not found yet.
+    pub fn dropped(&self) -> &[PathBuf] {
+        &self.dropped
+    }
+
+    /// These were deleted before the index found them.
+    pub fn forget_dropped(&mut self, gone: &[PathBuf]) {
+        self.dropped.retain(|file| !gone.contains(file));
     }
 
     /// Where a file from the list is, also right after a move, before the list shows it.
@@ -407,7 +428,13 @@ impl Library {
         }
         self.rows = rows.into();
         let moved = std::mem::take(&mut self.moved);
-        cx.emit(LibraryEvent::RowsChanged { keep_scroll, moved });
+        let (dropped, not_found_yet) = split_found(std::mem::take(&mut self.dropped), &self.rows);
+        self.dropped = not_found_yet;
+        cx.emit(LibraryEvent::RowsChanged {
+            keep_scroll,
+            moved,
+            dropped,
+        });
         cx.notify();
     }
 
@@ -455,7 +482,7 @@ impl Library {
     }
 
     /// Adds the chosen folders, or says why none were added. Never silent.
-    fn add_chosen(&mut self, chosen: &[PathBuf], cx: &mut Context<Self>) {
+    pub fn add_chosen(&mut self, chosen: &[PathBuf], cx: &mut Context<Self>) {
         if self.paths.is_none() {
             return self.show_no_data_folder(cx);
         }
@@ -550,6 +577,8 @@ impl Library {
                 if *self.rows != *rows {
                     self.set_rows(rows, true, cx);
                 }
+                // Files are not copied during a run, so what it did not find is gone.
+                self.dropped.clear();
                 cx.emit(LibraryEvent::Synced {
                     new_files: hashes(&new_files),
                 });
@@ -621,6 +650,7 @@ impl Library {
                 // Makes any read still in flight stale.
                 self.generation.next();
                 self.set_rows(rows, false, cx);
+                self.dropped.clear();
                 cx.emit(LibraryEvent::Indexed {
                     agreed: hashes(&agreed),
                 });
@@ -936,6 +966,14 @@ fn labelling_failure(err: &anyhow::Error) -> FooterMessage {
     FooterMessage::problem(Cause::Labelling, short, full)
 }
 
+/// The files that are in the rows, and the others.
+pub fn split_found(files: Vec<PathBuf>, rows: &[Row]) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let paths: HashSet<&Path> = rows.iter().map(|row| row.path.as_path()).collect();
+    files
+        .into_iter()
+        .partition(|file| paths.contains(file.as_path()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -958,6 +996,7 @@ mod tests {
             generation: ListGeneration::default(),
             actions: Vec::new(),
             moved: Vec::new(),
+            dropped: Vec::new(),
             acting: false,
             choosing: false,
             _load: Task::ready(()),

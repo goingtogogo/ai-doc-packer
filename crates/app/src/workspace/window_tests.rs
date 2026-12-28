@@ -20,6 +20,7 @@ use crate::preview::test_pdf::{A4, blank_pdf};
 use crate::settings::{Settings, db_path, settings_path};
 
 mod chat_tests;
+mod finder_tests;
 mod footer_tests;
 mod form_tests;
 mod print_tests;
@@ -59,6 +60,17 @@ impl TestWindow {
         page: (u32, u32),
         first: String,
     ) -> TestWindow {
+        TestWindow::with_more_folders(cx, width, page, first, &[])
+    }
+
+    /// The same, with these folders added after the first one.
+    fn with_more_folders(
+        cx: &mut TestAppContext,
+        width: f32,
+        page: (u32, u32),
+        first: String,
+        more: &[PathBuf],
+    ) -> TestWindow {
         let (docs, data) = (TempDir::new().unwrap(), TempDir::new().unwrap());
         let root = docs.path().canonicalize().unwrap();
         fs::create_dir(root.join("visa")).unwrap();
@@ -67,7 +79,8 @@ impl TestWindow {
             fs::write(root.join(name), blank_pdf(pages, page)).unwrap();
         }
         let app_dir = data.path().to_path_buf();
-        let folders = vec![root];
+        let mut folders = vec![root];
+        folders.extend_from_slice(more);
         run_index(&db_path(&app_dir), &folders, &IndexJob::default(), None).unwrap();
         let settings = Settings {
             folders,
