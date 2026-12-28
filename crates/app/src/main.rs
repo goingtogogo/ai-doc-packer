@@ -17,6 +17,7 @@ mod file_list;
 mod finder;
 mod folders;
 mod follow;
+mod footer;
 mod indexer;
 mod keymap;
 mod library;

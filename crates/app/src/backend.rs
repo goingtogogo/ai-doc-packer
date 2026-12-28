@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Context as _;
 use chrono::NaiveDate;
 use doc_packer_core::packs::{Pack, Packs};
+use doc_packer_core::provider::key::NEBIUS_KEYCHAIN_SERVICE;
 use doc_packer_core::provider::{
     KeyError, KeySource, KeychainKeySource, MockProvider, Provider, ProviderConfig, ReplayDefaults,
     ReplayProvider,
@@ -93,10 +94,18 @@ impl Backend {
 /// Where the key is read and saved: `KEYCHAIN_SERVICE_ENV`'s service if set, else
 /// `aidm-nebius`. Settings uses the same one, so a saved key is the key the runs read.
 pub fn key_source(keychain_service: Option<&str>) -> KeychainKeySource {
-    match non_blank(keychain_service) {
-        Some(service) => KeychainKeySource::new(service),
-        None => KeychainKeySource::nebius(),
-    }
+    let service = key_service(keychain_service);
+    // Every Keychain call in the app starts here, so no test can reach the user's own key.
+    #[cfg(test)]
+    assert_ne!(
+        service, NEBIUS_KEYCHAIN_SERVICE,
+        "a test tried to use the real key"
+    );
+    KeychainKeySource::new(service)
+}
+
+fn key_service(keychain_service: Option<&str>) -> &str {
+    non_blank(keychain_service).unwrap_or(NEBIUS_KEYCHAIN_SERVICE)
 }
 
 /// The footer's short line when a run failed for want of a usable key, or `None` for any
@@ -259,9 +268,22 @@ mod tests {
 
     #[test]
     fn the_key_source_follows_the_override() {
-        assert_eq!(key_source(None).service(), "aidm-nebius");
-        assert_eq!(key_source(Some(" ")).service(), "aidm-nebius");
+        assert_eq!(key_service(None), "aidm-nebius");
+        assert_eq!(key_service(Some(" ")), "aidm-nebius");
         assert_eq!(key_source(Some("aidm-test")).service(), "aidm-test");
+    }
+
+    /// `key_source` only names the item, so this makes no Keychain call even without the guard.
+    #[test]
+    fn a_test_that_would_use_the_real_key_panics() {
+        for service in [None, Some(" "), Some("aidm-nebius")] {
+            let panic = std::panic::catch_unwind(|| key_source(service)).unwrap_err();
+            let message = panic.downcast_ref::<String>().unwrap();
+            assert!(
+                message.contains("a test tried to use the real key"),
+                "{message}"
+            );
+        }
     }
 
     #[test]

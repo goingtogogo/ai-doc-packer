@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use gpui_kit::{App, AppContext as _, Context, PromptButton, PromptLevel, Window};
 
+use crate::footer::{Cause, FooterMessage};
 use crate::keymap::Quit;
 use crate::preview::TEXT_REFUSED;
 use crate::preview::form::Values;
@@ -23,10 +24,34 @@ pub(super) fn waiting_answers() -> [PromptButton; 3] {
     ["Wait, then quit", "Quit now", "Cancel"].map(PromptButton::new)
 }
 
-// No full stops: the footer shows only a message's first sentence.
-const BUSY: &str = "The app was busy with your files; save it again in a moment";
-const BOX_REFUSED: &str = "One box can't be filled in, so it is as it was before; check the \
-     form, then save again";
+/// Why a filled copy was not saved: for the footer, and in full.
+type WhyNotSaved = (&'static str, &'static str);
+
+const BUSY: WhyNotSaved = (
+    "the app was busy; save it again in a moment",
+    "The app was busy with your files; save it again in a moment",
+);
+const BAD_TEXT: WhyNotSaved = ("change or clear the text in the red box", TEXT_REFUSED);
+const BOX_REFUSED: WhyNotSaved = (
+    "one box can't be filled in; check the form",
+    "One box can't be filled in, so it is as it was before; check the form, then save again",
+);
+
+fn not_saved_message((short, full): WhyNotSaved) -> FooterMessage {
+    FooterMessage::problem(
+        Cause::FileAction,
+        format!("Copy not saved: {short}"),
+        format!("The filled copy was not saved. {full}"),
+    )
+}
+
+fn quits_once_saved() -> FooterMessage {
+    FooterMessage::done(
+        Cause::FileAction,
+        "Quits once saved; press ⌘Q again to quit now",
+        "The app quits once the filled copy is saved. To quit now, press ⌘Q again.",
+    )
+}
 
 /// What the user was about to do. If they do more while a question is open, the last of these
 /// counts.
@@ -149,10 +174,7 @@ impl Workspace {
             if quits_already && leave == Leave::Quit {
                 self.ask_about_waiting(window, cx);
             } else if leave == Leave::Quit {
-                self.set_status(
-                    "The app quits once the filled copy is saved · to quit now, press ⌘Q again",
-                    cx,
-                );
+                self.show(quits_once_saved(), cx);
             }
             return;
         }
@@ -273,10 +295,12 @@ impl Workspace {
         // The footer says how it went.
         self.leave_expanded(window, cx);
         if self.index_in_use(cx) {
+            // Answers also while the footer shows how far the app is.
+            self.index_busy(cx);
             return self.not_saved(BUSY, cx);
         }
         if self.preview.read(cx).has_refused_text() {
-            return self.not_saved(TEXT_REFUSED, cx);
+            return self.not_saved(BAD_TEXT, cx);
         }
         let copy = self
             .preview
@@ -284,6 +308,7 @@ impl Workspace {
         let Some((original, form)) = copy else {
             return;
         };
+        self.file_action_starts(cx);
         self.unsaved.saving = Some(Saving {
             values: form.values.clone(),
             then,
@@ -294,6 +319,7 @@ impl Workspace {
             let made = work.await;
             let _ = this.update(cx, |workspace, cx| match &made.filled {
                 Some(_) if made.refused.is_empty() && workspace.index_in_use(cx) => {
+                    workspace.index_busy(cx);
                     workspace.not_saved(BUSY, cx)
                 }
                 Some(filled) if made.refused.is_empty() => {
@@ -312,7 +338,7 @@ impl Workspace {
                         .preview
                         .update(cx, |preview, cx| preview.form_made(&values, made, cx));
                     let why = match workspace.preview.read(cx).has_refused_text() {
-                        true => TEXT_REFUSED,
+                        true => BAD_TEXT,
                         false => BOX_REFUSED,
                     };
                     workspace.not_saved(why, cx);
@@ -331,9 +357,9 @@ impl Workspace {
         });
     }
 
-    fn not_saved(&mut self, why: &str, cx: &mut Context<Self>) {
+    fn not_saved(&mut self, why: WhyNotSaved, cx: &mut Context<Self>) {
         self.unsaved.saving = None;
-        self.set_status(&format!("The filled copy was not saved · {why}"), cx);
+        self.show(not_saved_message(why), cx);
         self.stay_on_form(cx);
     }
 
@@ -355,5 +381,19 @@ impl Workspace {
         if let Some(leave) = saving.then {
             self.leave_form(leave, window, cx);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::footer::assert_short;
+
+    #[test]
+    fn the_messages_about_a_copy_read_at_a_glance() {
+        for why in [BUSY, BAD_TEXT, BOX_REFUSED] {
+            assert_short(&not_saved_message(why));
+        }
+        assert_short(&quits_once_saved());
     }
 }

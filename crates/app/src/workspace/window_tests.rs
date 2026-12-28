@@ -21,6 +21,7 @@ use crate::settings::{Settings, db_path, settings_path};
 
 mod chat_tests;
 mod finder_tests;
+mod footer_tests;
 mod form_tests;
 mod print_tests;
 mod text;
@@ -293,10 +294,11 @@ impl TestWindow {
             .update(|_, cx| self.workspace.read(cx).library.read(cx).is_acting())
     }
 
+    /// All the footer has to tell, as on hover.
     fn status(&mut self) -> String {
         self.cx.update(|_, cx| {
             let library = self.workspace.read(cx).library.read(cx);
-            library.status().to_string()
+            library.footer().hover()
         })
     }
 
@@ -844,7 +846,9 @@ fn an_undo_that_leaves_an_edited_file_alone_stays_on_it(cx: &mut TestAppContext)
     window.press("cmd-z");
     window.wait_for("the undo", |window| !window.is_acting());
     window.cx.run_until_parked();
-    assert!(window.status().contains("z.pdf: kept, it was edited after"));
+    let status = window.status();
+    assert!(status.contains("Kept, it was edited after"), "{status}");
+    assert!(status.contains("z.pdf"), "{status}");
     window.check_file("z.pdf");
 }
 

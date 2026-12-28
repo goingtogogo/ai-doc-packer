@@ -24,7 +24,7 @@ use crate::keymap::{FORM_BOX_CONTEXT, NextBox, PREVIEW_BUTTONS_CONTEXT, Previous
 use crate::theme::{color, tokens};
 use crate::ui::hint;
 
-/// In the column, the footer and the print message. No full stop, as the footer stops there.
+/// In the column, the print message and the footer's hover text.
 pub const TEXT_REFUSED: &str =
     "The text in the red box can't go into the PDF; change it or clear it";
 

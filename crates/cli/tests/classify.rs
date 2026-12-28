@@ -9,7 +9,10 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 fn docpack() -> Command {
-    Command::cargo_bin("docpack").expect("docpack binary not built")
+    let mut cmd = Command::cargo_bin("docpack").expect("docpack binary not built");
+    // No test may reach the real key, also one that runs `--provider live` by mistake.
+    cmd.env("AIDM_KEYCHAIN_SERVICE", NO_KEY_SERVICE);
+    cmd
 }
 
 /// Text-layer PDFs only: extracting them makes no model call, so the mock script holds
@@ -436,7 +439,6 @@ fn mock_script_with_live_is_refused() {
     fs::write(&setup.config, "base_url = \"http://127.0.0.1:1\"\n").unwrap();
     let script = setup.script(&two_good_replies());
     let output = docpack()
-        .env("AIDM_KEYCHAIN_SERVICE", NO_KEY_SERVICE)
         .arg("classify")
         .arg("--db")
         .arg(&setup.db)
@@ -459,7 +461,6 @@ fn live_with_the_test_key_service_reads_no_key() {
     let setup = Setup::new();
     fs::write(&setup.config, "base_url = \"http://127.0.0.1:1\"\n").unwrap();
     let output = docpack()
-        .env("AIDM_KEYCHAIN_SERVICE", NO_KEY_SERVICE)
         .arg("classify")
         .arg("--db")
         .arg(&setup.db)

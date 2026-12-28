@@ -78,8 +78,10 @@ impl Setup {
         assert_eq!(fs::read(&copy).unwrap(), b"letter");
         workspace.read_with(cx, |workspace, cx| {
             assert!(workspace.waiting_drops.is_empty());
-            let status = workspace.library.read(cx).status();
-            assert!(status.starts_with("Copied letter.pdf to docs"), "{status}");
+            let footer = workspace.library.read(cx).footer();
+            assert_eq!(footer.text(), "Copied to docs");
+            let full = footer.hover();
+            assert!(full.starts_with("Copied letter.pdf to docs"), "{full}");
         });
     }
 }
@@ -140,10 +142,32 @@ fn where_the_last_copy_is_stays_in_the_footer_through_the_first_runs(cx: &mut Te
     workspace.update(cx, |workspace, cx| {
         workspace.library.update(cx, |library, _| {
             assert!(!library.rows().is_empty(), "the new file was found");
-            // What a labelling run does before it starts.
-            library.clear_old_status();
-            let status = library.status();
-            assert!(status.contains(hidden.to_str().unwrap()), "{status}");
+            let footer = library.footer();
+            assert!(footer.text().contains("hidden file"), "{footer:?}");
+            let full = footer.hover();
+            assert!(full.contains(hidden.to_str().unwrap()), "{full}");
         });
+    });
+
+    // The user's next action takes the line, but the way to the file stays on hover.
+    let list = workspace.read_with(cx, |workspace, _| workspace.file_list.clone());
+    let rename = FileAction::Rename {
+        file: setup.docs.join("new.pdf"),
+        new_name: "newer.pdf".into(),
+    };
+    list.update(cx, |_, cx| cx.emit(FileListEvent::Act(rename)));
+    cx.run_until_parked();
+    workspace.read_with(cx, |workspace, cx| {
+        let footer = workspace.library.read(cx).footer();
+        assert_eq!(footer.text(), "Renamed");
+        let full = footer.hover();
+        assert!(full.contains(hidden.to_str().unwrap()), "{full}");
+    });
+
+    // With nothing else to say, the footer says it again.
+    workspace.update(cx, |workspace, cx| {
+        workspace.file_action_starts(cx);
+        let footer = workspace.library.read(cx).footer();
+        assert!(footer.text().contains("hidden file"), "{footer:?}");
     });
 }

@@ -14,6 +14,7 @@ use gpui_kit::component::ActiveTheme as _;
 
 use crate::file_list::FileList;
 use crate::finder;
+use crate::footer::{Cause, FooterMessage};
 use crate::rows::Row;
 use crate::tree::{Line, LineKind, Tree, line_path};
 use doc_packer_core::index::file_name;
@@ -99,12 +100,7 @@ impl FileList {
         if files.is_empty() {
             return;
         }
-        let verb = if cut { "Cut" } else { "Copied" };
-        let message = format!(
-            "{verb} {}; select a folder and press ⌘V to {} here",
-            count_text(files.len()),
-            if cut { "move them" } else { "paste copies" }
-        );
+        let message = picked_message(files.len(), cut);
         // Finder has no cut on the pasteboard: emptied, so Finder can't paste an older copy.
         if cut {
             finder::clear_pasteboard();
@@ -112,8 +108,13 @@ impl FileList {
             finder::put_on_pasteboard(&files);
         }
         self.clipboard = Some(Clipboard { files, cut });
-        self.library
-            .update(cx, |library, cx| library.set_status(&message, cx));
+        self.library.update(cx, |library, cx| {
+            // How an action that still runs went must show too.
+            if !library.is_acting() {
+                library.file_action_starts(cx);
+            }
+            library.show(message, cx);
+        });
     }
 
     /// ⌘V: into the selected folder, or the folder of the selected file.
@@ -198,7 +199,8 @@ impl FileList {
                 return cx.notify();
             }
             return self.library.update(cx, |library, cx| {
-                library.set_status("Add a folder first (⌘O)", cx)
+                let text = "Add a folder first (⌘O)";
+                library.show(FooterMessage::problem(Cause::FolderList, text, text), cx)
             });
         };
         cx.emit(FileListEvent::Act(FileAction::CopyDropped {
@@ -265,6 +267,20 @@ impl FileList {
             cx.notify();
         }
     }
+}
+
+/// After ⌘C or ⌘X. Nothing is copied or moved yet, so it doesn't say so.
+fn picked_message(count: usize, cut: bool) -> FooterMessage {
+    let files = count_text(count);
+    let (short, verb, to) = match cut {
+        true => ("move", "Cut", "move them"),
+        false => ("paste", "Copied", "paste copies"),
+    };
+    FooterMessage::done(
+        Cause::FileAction,
+        format!("{files} ready to {short}"),
+        format!("{verb} {files}; select a folder and press ⌘V to {to} here"),
+    )
 }
 
 /// The files on lines `picked`, in list order; folder lines are skipped.
@@ -363,6 +379,19 @@ mod tests {
             Some(PathBuf::from("/docs"))
         );
         assert_eq!(folder_of(&tree, &lines, &rows, None), None);
+    }
+
+    #[test]
+    fn copy_and_cut_say_how_many_files_are_ready() {
+        for (count, cut, short) in [
+            (1, false, "1 file ready to paste"),
+            (1234, true, "1234 files ready to move"),
+        ] {
+            let message = picked_message(count, cut);
+            assert_eq!(message.short, short);
+            assert!(message.full.contains("press ⌘V to"));
+            crate::footer::assert_short(&message);
+        }
     }
 
     #[test]

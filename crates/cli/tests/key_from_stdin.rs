@@ -24,7 +24,6 @@ fn live_command(setup: &Setup, base_url: &str, args: &[&str], key: &str) -> asse
     fs::write(&config, format!("base_url = \"{base_url}\"\n")).unwrap();
     let mut command = docpack();
     command
-        .env("AIDM_KEYCHAIN_SERVICE", NO_KEY_SERVICE)
         .env_remove("AIDM_SHOW_PROVIDER_ERRORS")
         .args(args)
         .args(["--provider", "live", "--key-from-stdin", "--json", "--db"])

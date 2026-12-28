@@ -12,6 +12,7 @@ use crate::agent_panel::file_ops::PlanOutput;
 use crate::agent_panel::{AgentPanel, PanelEvent};
 use crate::file_list::{FileList, FileListEvent};
 use crate::follow::Follower;
+use crate::footer::{Cause, FooterMessage};
 use crate::indexer::FilesToLabel;
 use crate::keymap::{OpenInQuickLook, is_key_repeat};
 use crate::library::{Library, LibraryEvent, NotReady};
@@ -70,6 +71,34 @@ pub struct Workspace {
     _subscriptions: Vec<Subscription>,
 }
 
+fn files_busy() -> FooterMessage {
+    FooterMessage::busy(
+        "Busy with your files; try again in a moment",
+        "The app is reading or labelling your files. Try again when it's done.",
+    )
+}
+
+fn copy_busy() -> FooterMessage {
+    FooterMessage::busy(
+        "Still copying; try again in a moment",
+        "The app is still copying files. Try again when it's done.",
+    )
+}
+
+fn action_busy() -> FooterMessage {
+    FooterMessage::busy(
+        "Busy with your files; try again in a moment",
+        "The app is still working on your last change to a file. Try again when it's done.",
+    )
+}
+
+fn chat_busy() -> FooterMessage {
+    FooterMessage::busy(
+        "The chat is busy; try again when it's done",
+        "The chat is still working on your message, or on Apply, Export or Undo. Try again when it's done.",
+    )
+}
+
 impl Workspace {
     pub fn new(
         started: Instant,
@@ -100,6 +129,7 @@ impl Workspace {
                     .update(cx, |panel, cx| panel.redraw_notice(cx));
                 workspace.uncover_notice(window, cx);
                 workspace.check_waiting_drops(window, cx);
+                workspace.end_busy(cx);
                 cx.notify()
             }),
             cx.observe_in(&file_list, window, |workspace, _, window, cx| {
@@ -109,6 +139,7 @@ impl Workspace {
             cx.observe_in(&panel, window, |workspace, _, window, cx| {
                 workspace.uncover_notice(window, cx);
                 workspace.check_waiting_drops(window, cx);
+                workspace.end_busy(cx);
                 cx.notify()
             }),
             cx.observe_window_bounds(window, |workspace, _, cx| workspace.window_changed(cx)),
@@ -206,6 +237,7 @@ impl Workspace {
     ) {
         match self.library.read(cx).run_settings() {
             Ok(settings) => {
+                self.end_message(Cause::NotOpened, cx);
                 let files = self.follower.within_limit();
                 self.follower.ask_declined_again();
                 panel.update(cx, |panel, cx| {
@@ -238,6 +270,9 @@ impl Workspace {
             LibraryEvent::Synced { new_files } => self
                 .follower
                 .add_new_files(new_files.clone(), Instant::now()),
+            LibraryEvent::SyncBusy => {
+                let _ = self.changed.try_send(());
+            }
             LibraryEvent::RowsChanged { moved, .. } => {
                 let rows = library.read(cx).rows();
                 self.preview
@@ -289,8 +324,9 @@ impl Workspace {
             FileListEvent::OpenPreview => return self.open_preview(window, cx),
         };
         if matches!(action, FileAction::CopyDropped { .. }) {
-            if !self.index_in_use(cx) {
-                self.set_status("", cx);
+            // One that still runs or waits may fail, or just did: that must show too.
+            if self.waiting_drops.is_empty() && !self.library.read(cx).is_acting() {
+                self.file_action_starts(cx);
             }
             self.waiting_drops.add(action.clone());
             return self.run_next_drop(cx);
@@ -298,6 +334,7 @@ impl Workspace {
         if self.index_busy(cx) {
             return;
         }
+        self.file_action_starts(cx);
         let action = action.clone();
         self.library
             .update(cx, |library, cx| library.run_file_action(action, cx));
@@ -326,6 +363,12 @@ impl Workspace {
     fn check_waiting_drops(&self, window: &Window, cx: &mut Context<Self>) {
         if !self.waiting_drops.is_empty() {
             cx.defer_in(window, |workspace, _, cx| workspace.run_next_drop(cx));
+        }
+    }
+
+    fn end_busy(&mut self, cx: &mut Context<Self>) {
+        if !self.index_in_use(cx) {
+            self.end_message(Cause::Busy, cx);
         }
     }
 
@@ -360,12 +403,11 @@ impl Workspace {
             .file_list
             .update(cx, |list, cx| list.show_file(path, window, cx));
         if !shown {
-            return self.set_status(FILE_GONE, cx);
+            let message = FooterMessage::problem(Cause::NotOpened, FILE_GONE, FILE_GONE);
+            return self.show(message, cx);
         }
         self.ask_again();
-        if self.library.read(cx).status() == FILE_GONE {
-            self.set_status("", cx);
-        }
+        self.end_message(Cause::NotOpened, cx);
         self.file_list.update(cx, |list, cx| list.focus(window, cx));
         self.open_preview(window, cx);
     }
@@ -486,15 +528,23 @@ impl Workspace {
 
     /// True, with a status line saying why, while something else writes the index.
     fn index_busy(&mut self, cx: &mut Context<Self>) -> bool {
+        self.library_busy(cx) || self.panel_busy(cx)
+    }
+
+    /// True, with a status line saying why, while the list's files are read or changed.
+    fn library_busy(&mut self, cx: &mut Context<Self>) -> bool {
         let library = self.library.read(cx);
-        if library.is_indexing() {
-            self.set_status("Wait for indexing to finish.", cx);
-            return true;
-        }
-        if library.is_acting() {
-            return true;
-        }
-        self.panel_busy(cx)
+        let message = if library.is_indexing() {
+            files_busy()
+        } else if library.copying().is_some() {
+            copy_busy()
+        } else if library.is_acting() {
+            action_busy()
+        } else {
+            return false;
+        };
+        self.show(message, cx);
+        true
     }
 
     fn on_settings_event(
@@ -536,13 +586,12 @@ impl Workspace {
     /// index run and an apply both write the same database.
     fn request_file_op(&mut self, op: FileOp, cx: &mut Context<Self>) {
         let Some(db) = self.library.read(cx).db_path() else {
-            return self.set_status("The app data folder is not available.", cx);
+            return self
+                .library
+                .update(cx, |library, cx| library.show_no_data_folder(cx));
         };
-        if self.library.read(cx).is_indexing() {
-            return self.set_status("Wait for indexing to finish.", cx);
-        }
-        if self.library.read(cx).is_acting() {
-            return self.set_status("Wait for the move or copy to finish.", cx);
+        if self.library_busy(cx) {
+            return;
         }
         self.panel.update(cx, |panel, cx| match op {
             FileOp::Save(output) => panel.save_plan(output, db, cx),
@@ -553,18 +602,25 @@ impl Workspace {
     /// True, with a status line saying why, while a chat message uses the index.
     fn panel_busy(&mut self, cx: &mut Context<Self>) -> bool {
         if self.panel.read(cx).is_busy() {
-            self.set_status(
-                "Wait for the agent run, Apply, Export or Undo to finish.",
-                cx,
-            );
+            self.show(chat_busy(), cx);
             return true;
         }
         false
     }
 
-    fn set_status(&mut self, text: &str, cx: &mut Context<Self>) {
+    fn show(&mut self, message: FooterMessage, cx: &mut Context<Self>) {
         self.library
-            .update(cx, |library, cx| library.set_status(text, cx));
+            .update(cx, |library, cx| library.show(message, cx));
+    }
+
+    fn file_action_starts(&mut self, cx: &mut Context<Self>) {
+        self.library
+            .update(cx, |library, cx| library.file_action_starts(cx));
+    }
+
+    fn end_message(&mut self, cause: Cause, cx: &mut Context<Self>) {
+        self.library
+            .update(cx, |library, cx| library.end_message(cause, cx));
     }
 
     fn toggle_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {

@@ -18,8 +18,10 @@ use doc_packer_core::pricing::Pricing;
 use doc_packer_core::provider::{Provider, ProviderConfig};
 use doc_packer_core::telemetry::{Step, TraceContext};
 
+use crate::footer::{Cause, FooterMessage};
 use crate::meter::SessionMeter;
 use crate::pipeline::{Event, RunInput};
+use crate::user_actions::count_text;
 
 /// What classifying needs besides the provider: shared by a chat message and the run that
 /// follows adding a folder.
@@ -121,6 +123,33 @@ pub struct ClassifyReport {
 }
 
 impl ClassifyReport {
+    /// For the footer: `None` if every file got a label. The cost beside it has a dot when a
+    /// fallback answered.
+    pub fn problem(&self) -> Option<FooterMessage> {
+        let count = self.failed.len() + self.images_skipped;
+        if count == 0 {
+            return None;
+        }
+        let short = format!("{} not labelled. Point here to see why.", count_text(count));
+        let mut full = vec![format!("{} not labelled.", count_text(count))];
+        if !self.failed.is_empty() {
+            let reasons = self.reasons();
+            full.push(format!(
+                "Not read: {reasons}. Check that they open in Finder."
+            ));
+        }
+        if self.images_skipped > 0 {
+            let images = count_text(self.images_skipped);
+            full.push(format!("Not sent, as you chose: {images}."));
+        }
+        full.push("Send a message in the chat to try again.".to_string());
+        Some(FooterMessage::problem(
+            Cause::Labelling,
+            short,
+            full.join("\n"),
+        ))
+    }
+
     /// A note for the chat; `None` when nothing was new, so a question stays quiet.
     pub fn summary(&self, total: usize) -> Option<String> {
         if total == 0 {
@@ -140,22 +169,26 @@ impl ClassifyReport {
             ));
         }
         if !self.failed.is_empty() {
-            // Counted by reason, never by name: the reasons hold no paths.
-            let mut counts: Vec<(String, usize)> = Vec::new();
-            for reason in &self.failed {
-                match counts.iter_mut().find(|(r, _)| r == reason) {
-                    Some((_, n)) => *n += 1,
-                    None => counts.push((reason.clone(), 1)),
-                }
-            }
-            let parts: Vec<String> = counts
-                .iter()
-                .map(|(reason, n)| format!("{n} × {reason}"))
-                .collect();
-            text.push_str(&format!(" Not read: {}.", parts.join(", ")));
+            text.push_str(&format!(" Not read: {}.", self.reasons()));
         }
         text.push_str("\n\n");
         Some(text)
+    }
+
+    /// "2 × the PDF could not be read". Counted, never by name: the reasons hold no paths.
+    fn reasons(&self) -> String {
+        let mut counts: Vec<(&str, usize)> = Vec::new();
+        for reason in &self.failed {
+            match counts.iter_mut().find(|(r, _)| r == reason) {
+                Some((_, n)) => *n += 1,
+                None => counts.push((reason, 1)),
+            }
+        }
+        let parts: Vec<String> = counts
+            .iter()
+            .map(|(reason, n)| format!("{n} × {reason}"))
+            .collect();
+        parts.join(", ")
     }
 }
 
@@ -286,5 +319,31 @@ mod tests {
             "Classified 3 of 5 new documents. 1 answered by a fallback (retry, second model \
              or keyword rules). Not read: 2 × the PDF could not be read.\n\n"
         );
+        let problem = report.problem().unwrap();
+        crate::footer::assert_short(&problem);
+        assert_eq!(
+            problem.short,
+            "2 files not labelled. Point here to see why."
+        );
+        assert!(problem.full.contains("2 × the PDF could not be read"));
+        assert!(!problem.full.contains("fallback"), "{problem:?}");
+        assert!(
+            problem.full.contains("end a message in the chat"),
+            "{problem:?}"
+        );
+    }
+
+    #[test]
+    fn labels_that_worked_need_no_message_but_images_left_out_do() {
+        let mut report = ClassifyReport {
+            classified: 3,
+            fallback: 1,
+            ..ClassifyReport::default()
+        };
+        assert_eq!(report.problem(), None);
+        report.images_skipped = 1;
+        let problem = report.problem().unwrap();
+        assert!(problem.short.starts_with("1 file not labelled"));
+        assert!(problem.full.contains("Not sent, as you chose: 1 file."));
     }
 }

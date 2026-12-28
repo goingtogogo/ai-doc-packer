@@ -8,12 +8,20 @@ use async_channel::Receiver;
 use gpui_kit::{AppContext as _, Context, Task};
 
 use crate::follow::Step;
+use crate::footer::{Cause, FooterMessage};
 use crate::indexer::{DiskCheck, FilesToLabel, check_disk};
+use crate::library::folders_failure;
+use crate::user_actions::{failure, is_busy};
 use crate::watch;
 use crate::workspace::Workspace;
 
 /// Wait after a change before looking, so a burst is one check; also the pace of retries.
 const TICK: Duration = Duration::from_millis(300);
+
+pub(super) fn not_watched(err: &anyhow::Error) -> FooterMessage {
+    let what = "New files may not show up";
+    failure(Cause::Watching, what, "restart the app", err)
+}
 
 impl Workspace {
     /// Runs for as long as the window is open. Asleep until the watcher says something changed.
@@ -45,6 +53,7 @@ impl Workspace {
         let folders = library.settings().folders.clone();
         if folders.is_empty() {
             self.watcher = None;
+            self.end_message(Cause::Watching, cx);
             // The last folder may have just been removed, with a question about its files.
             let _ = self.changed.try_send(());
             return;
@@ -58,10 +67,11 @@ impl Workspace {
                 match result {
                     Ok(watcher) => {
                         let old = workspace.watcher.replace(watcher);
+                        workspace.end_message(Cause::Watching, cx);
                         // Stopping one waits for its thread, so not on the UI thread.
                         cx.background_spawn(async move { drop(old) }).detach();
                     }
-                    Err(err) => workspace.set_status(&format!("{err:#}"), cx),
+                    Err(err) => workspace.show(not_watched(&err), cx),
                 }
                 // Whatever changed before the watcher was up.
                 let _ = workspace.changed.try_send(());
@@ -106,12 +116,21 @@ impl Workspace {
         });
     }
 
-    fn disk_checked(&mut self, result: anyhow::Result<DiskCheck>, cx: &mut Context<Self>) {
+    pub(super) fn disk_checked(
+        &mut self,
+        result: anyhow::Result<DiskCheck>,
+        cx: &mut Context<Self>,
+    ) {
         let check = match result {
             Ok(check) => check,
+            // The user started nothing, so this only looks again until the index is free.
+            Err(err) if is_busy(&err) => {
+                self.follower.check_ended();
+                return self.follower.disk_changed();
+            }
             Err(err) => {
                 self.follower.check_failed();
-                return self.set_status(&format!("{err:#}"), cx);
+                return self.show(folders_failure(&err), cx);
             }
         };
         self.follower.check_ended();
@@ -126,8 +145,11 @@ impl Workspace {
             self.follower.found_difference(now);
             self.library
                 .update(cx, |library, cx| library.start_sync(cx));
-        } else if self.follower.may_decide(now) {
-            self.label_batch(check.unlabelled, cx);
+        } else {
+            self.end_message(Cause::FoldersRead, cx);
+            if self.follower.may_decide(now) {
+                self.label_batch(check.unlabelled, cx);
+            }
         }
         cx.notify();
     }
@@ -153,8 +175,6 @@ impl Workspace {
     }
 
     fn label_new_files(&mut self, files: HashSet<String>, cx: &mut Context<Self>) {
-        self.library
-            .update(cx, |library, _| library.clear_old_status());
         let library = self.library.clone();
         self.classify_unlabelled(&library, FilesToLabel::Only(files), cx);
     }

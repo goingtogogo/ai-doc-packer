@@ -12,14 +12,18 @@ use gpui_kit::{AppContext as _, Context, EventEmitter, PathPromptOptions, Task};
 
 use crate::agent_panel::RunSettings;
 use crate::backend::key_problem_text;
-use crate::folders::{AddedFolder, added_message, plan_add, without};
+use crate::folders::{AddedFolder, added_messages, plan_add, skipped_messages, without};
+use crate::footer::{Cause, Footer, FooterMessage};
 use crate::indexer::{
     ClassifyOutcome, ClassifyRun, IndexJob, IndexOutcome, canonical_folders, files_of_added,
     hashes, read_rows, run_classify, run_sync,
 };
 use crate::rows::{ListGeneration, Row};
 use crate::settings::{self, Settings};
-use crate::user_actions::{FileAction, Moved, clean_up, error_text, new_path, run_action, undo};
+use crate::user_actions::{
+    FileAction, Moved, action_failure, clean_up, count_text, failure, is_busy, new_path,
+    run_action, undo, undo_failure,
+};
 
 /// Why a chat message can't start: something to wait for or do first, or a real fault.
 #[derive(Debug, Clone, PartialEq)]
@@ -42,6 +46,9 @@ impl NotReady {
 
 /// How often the progress line redraws while indexing.
 const PROGRESS_TICK: Duration = Duration::from_millis(100);
+
+/// How long to wait before reading the list again if another app was using the index.
+const READ_AGAIN: Duration = Duration::from_secs(1);
 
 /// Where the app keeps its files. `None` if the data folder could not be made; the list
 /// then stays empty and the status line says why.
@@ -78,6 +85,9 @@ pub enum LibraryEvent {
     Indexed { agreed: HashSet<String> },
     /// The index caught up with a change on disk; `new_files` are the hashes to label.
     Synced { new_files: HashSet<String> },
+    /// Another copy of the app or `docpack` was using the index, so the change on disk is not
+    /// in it yet.
+    SyncBusy,
     /// "Save a filled copy" ended. If nothing was saved, the status says why.
     FilledCopySaved { saved: bool },
 }
@@ -90,12 +100,7 @@ pub struct Library {
     rows: Rc<[Row]>,
     /// The running index or classify run, if any. Only one runs at a time.
     job: Option<Arc<IndexJob>>,
-    /// The last thing worth telling the user (an error, "cancelled", how many files).
-    status: String,
-    /// The hover text when `status` is a short form, such as the Keychain's full error.
-    status_detail: Option<String>,
-    /// The status says what a file action did, so the next labelling run must not clear it.
-    keep_status: bool,
+    footer: Footer,
     /// What is being copied, while it is.
     copying: Option<String>,
     /// Tags each list read, so a slow start-up read cannot replace a newer list.
@@ -122,7 +127,7 @@ impl EventEmitter<LibraryEvent> for Library {}
 impl Library {
     /// `app_dir` holds the settings and the index.
     pub fn new(app_dir: anyhow::Result<PathBuf>, cx: &mut Context<Self>) -> Self {
-        let mut status = String::new();
+        let mut footer = Footer::default();
         let paths = match app_dir {
             Ok(dir) => Some(Paths {
                 settings: settings::settings_path(&dir),
@@ -130,13 +135,13 @@ impl Library {
                 dir,
             }),
             Err(err) => {
-                status = format!("{err:#}");
+                footer.add(no_data_folder(&err));
                 None
             }
         };
         let settings = match &paths {
             Some(paths) => Settings::load(&paths.settings).unwrap_or_else(|err| {
-                status = format!("{err:#}");
+                footer.add(settings_not_read(&err));
                 Settings::default()
             }),
             None => Settings::default(),
@@ -147,9 +152,7 @@ impl Library {
             home: dirs::home_dir(),
             rows: Rc::from(Vec::new()),
             job: None,
-            status,
-            status_detail: None,
-            keep_status: false,
+            footer,
             copying: None,
             generation: ListGeneration::default(),
             actions: Vec::new(),
@@ -178,7 +181,7 @@ impl Library {
             let kept = work.await.unwrap_or_default();
             let _ = this.update(cx, |library, cx| {
                 if let Some(message) = kept {
-                    library.show_result(message, true);
+                    library.footer.add(message);
                 }
                 library.load_rows(cx);
             });
@@ -197,12 +200,8 @@ impl Library {
         self.home.as_deref()
     }
 
-    pub fn status(&self) -> &str {
-        &self.status
-    }
-
-    pub fn status_detail(&self) -> Option<&str> {
-        self.status_detail.as_deref()
+    pub fn footer(&self) -> &Footer {
+        &self.footer
     }
 
     pub fn copying(&self) -> Option<&str> {
@@ -264,6 +263,7 @@ impl Library {
         }
         self.acting = true;
         self.copying = action.copying_text();
+        let if_failed = action.if_failed();
         let is_drop = matches!(action, FileAction::CopyDropped { .. });
         let is_filled_copy = matches!(action, FileAction::SaveFilled { .. });
         let db = paths.db.clone();
@@ -287,9 +287,12 @@ impl Library {
                             });
                         }
                         library.moved.extend(outcome.moved);
-                        library.show_result(outcome.message, is_drop);
+                        if let Some(kept) = outcome.kept {
+                            library.footer.add(kept);
+                        }
+                        library.footer.add(outcome.message);
                     }
-                    Err(err) => library.replace_status(error_text(&err)),
+                    Err(err) => library.footer.add(action_failure(if_failed, &err)),
                 }
                 if is_filled_copy {
                     cx.emit(LibraryEvent::FilledCopySaved { saved });
@@ -304,7 +307,7 @@ impl Library {
 
     /// ⌘Z after a move, rename or copy: undoes the newest one, where the files are unchanged.
     pub fn undo_last_action(&mut self, cx: &mut Context<Self>) {
-        let Some(paths) = &self.paths else { return };
+        let Some(db) = self.db_path() else { return };
         if self.job.is_some() || self.acting {
             return;
         }
@@ -312,10 +315,10 @@ impl Library {
             return;
         };
         let operation_id = step.operation_id;
+        self.file_action_starts(cx);
         // Another file with this name must not be taken for the copy later.
         self.dropped.retain(|file| !step.paths.contains(file));
         self.acting = true;
-        let db = paths.db.clone();
         let roots = self.settings.folders.clone();
         let work = cx.background_spawn(async move { undo(&db, &roots, operation_id) });
         self._action = cx.spawn(async move |this, cx| {
@@ -333,10 +336,10 @@ impl Library {
                     }
                     Err(err) => {
                         library.actions.push(step);
-                        format!("Undo failed: {}", error_text(&err))
+                        undo_failure(&err)
                     }
                 };
-                library.replace_status(message);
+                library.footer.add(message);
                 library.load_rows(cx);
                 cx.notify();
             });
@@ -363,35 +366,30 @@ impl Library {
         self.paths.as_ref().map(|paths| paths.db.clone())
     }
 
-    pub fn set_status(&mut self, text: &str, cx: &mut Context<Self>) {
-        self.replace_status(text.to_string());
+    pub fn show(&mut self, message: FooterMessage, cx: &mut Context<Self>) {
+        self.footer.add(message);
         cx.notify();
     }
 
-    /// A new status drops the old one's hover text.
-    fn replace_status(&mut self, text: String) {
-        self.status = text;
-        self.status_detail = None;
-        self.keep_status = false;
+    /// Call it when the user starts something new with their files. Not for work that starts by
+    /// itself: a problem they may not have seen yet must stay.
+    pub fn file_action_starts(&mut self, cx: &mut Context<Self>) {
+        self.footer.end(Cause::NotOpened);
+        self.footer.start(Cause::FileAction);
+        cx.notify();
     }
 
-    /// Several drops can run one after another, so each result goes before the last one.
-    fn show_result(&mut self, message: String, is_drop: bool) {
-        let text = if is_drop && !self.status.is_empty() {
-            format!("{message} · {}", self.status)
-        } else {
-            message
-        };
-        self.replace_status(text);
-        self.keep_status = true;
-    }
-
-    /// Labelling adds its result to the status, so old text goes first. What a file action
-    /// did, and which files it left out, stays for one run.
-    pub fn clear_old_status(&mut self) {
-        if !std::mem::take(&mut self.keep_status) {
-            self.replace_status(String::new());
+    /// What the message about `cause` said is over.
+    pub fn end_message(&mut self, cause: Cause, cx: &mut Context<Self>) {
+        if self.footer.end(cause) {
+            cx.notify();
         }
+    }
+
+    /// The footer has said so since the start, but maybe under a newer problem.
+    pub fn show_no_data_folder(&mut self, cx: &mut Context<Self>) {
+        self.footer.show_again(Cause::DataFolder);
+        cx.notify();
     }
 
     /// Reads the list from the index database on a background thread, so start-up does
@@ -404,17 +402,30 @@ impl Library {
         let work = cx.background_spawn(async move { read_rows(&db, home.as_deref()) });
         self._load = cx.spawn(async move |this, cx| {
             let result = work.await;
+            let is_index_busy = result.as_ref().is_err_and(is_busy);
             // `Err` here means the window was closed; nothing left to update.
             let _ = this.update(cx, |library, cx| match result {
                 // An index run finished while this read was slow: its list is newer.
-                Ok(_) if !library.generation.is_current(tag) => {}
+                _ if !library.generation.is_current(tag) => {}
                 Ok(rows) => library.set_rows(rows, false, cx),
-                Err(err) => library.set_status(&format!("{err:#}"), cx),
+                Err(err) => library.show(list_not_read(&err), cx),
             });
+            if is_index_busy {
+                cx.background_executor().timer(READ_AGAIN).await;
+                let _ = this.update(cx, |library, cx| {
+                    if library.generation.is_current(tag) {
+                        library.load_rows(cx);
+                    }
+                });
+            }
         });
     }
 
     fn set_rows(&mut self, rows: Vec<Row>, keep_scroll: bool, cx: &mut Context<Self>) {
+        self.footer.end(Cause::ListRead);
+        if rows.iter().all(|row| row.type_id.is_some()) {
+            self.footer.end(Cause::Labelling);
+        }
         self.rows = rows.into();
         let moved = std::mem::take(&mut self.moved);
         let (dropped, not_found_yet) = split_found(std::mem::take(&mut self.dropped), &self.rows);
@@ -424,6 +435,14 @@ impl Library {
             moved,
             dropped,
         });
+        cx.notify();
+    }
+
+    /// As if this run were going on, or none. No real one: that would go on to labelling, which
+    /// reads the user's API key.
+    #[cfg(test)]
+    pub fn pretend_job(&mut self, job: Option<IndexJob>, cx: &mut Context<Self>) {
+        self.job = job.map(Arc::new);
         cx.notify();
     }
 
@@ -447,8 +466,8 @@ impl Library {
                     let _ = this.update(cx, |library, cx| library.add_chosen(&chosen, cx));
                 }
                 Ok(Err(err)) => {
-                    let message = format!("Cannot open the folder dialog: {err:#}");
-                    let _ = this.update(cx, |library, cx| library.set_status(&message, cx));
+                    let message = no_folder_window(&format!("{err:#}"));
+                    let _ = this.update(cx, |library, cx| library.show(message, cx));
                 }
                 // The user closed the dialog without choosing.
                 _ => {}
@@ -464,14 +483,23 @@ impl Library {
 
     /// Adds the chosen folders, or says why none were added. Never silent.
     pub fn add_chosen(&mut self, chosen: &[PathBuf], cx: &mut Context<Self>) {
+        if self.paths.is_none() {
+            return self.show_no_data_folder(cx);
+        }
+        self.footer.start(Cause::FolderList);
         let new = match canonical_folders(chosen) {
             Ok(new) => new,
-            Err(err) => return self.set_status(&format!("{err:#}"), cx),
+            Err(err) => {
+                return self.show(folder_not_added(&err), cx);
+            }
         };
         let plan = plan_add(&self.settings.folders, &new);
         if plan.added.is_empty() {
             // Nothing new to index: re-running would change nothing the user can see.
-            return self.set_status(&plan.skipped.join(" · "), cx);
+            if let Some(message) = FooterMessage::join(skipped_messages(&plan.skipped)) {
+                self.show(message, cx);
+            }
+            return;
         }
         let change = Change::Added {
             added: plan.added,
@@ -496,7 +524,7 @@ impl Library {
         let Some(paths) = &self.paths else { return };
         let job = Arc::new(IndexJob::default());
         self.job = Some(job.clone());
-        self.status.clear();
+        self.footer.start(Cause::FolderList);
 
         let db = paths.db.clone();
         let home = self.home.clone();
@@ -513,7 +541,7 @@ impl Library {
     }
 
     /// Brings the index in line with the folders after a change on disk. The caller has
-    /// checked that nothing else uses the index. The status line stays as it is.
+    /// checked that nothing else uses the index. The footer stays as it is.
     pub fn start_sync(&mut self, cx: &mut Context<Self>) {
         let Some(paths) = &self.paths else { return };
         let job = Arc::new(IndexJob::quiet());
@@ -539,7 +567,12 @@ impl Library {
         self.job = None;
         match result {
             // Files that can't be read are not reported: one still being copied often can't.
-            Ok((IndexOutcome::Finished { rows, .. }, new_files)) => {
+            Ok((IndexOutcome::Finished { rows, unreadable }, new_files)) => {
+                self.footer.end(Cause::FoldersRead);
+                self.footer.end(Cause::ListRead);
+                if unreadable == 0 {
+                    self.footer.end(Cause::UnreadableItems);
+                }
                 self.generation.next();
                 if *self.rows != *rows {
                     self.set_rows(rows, true, cx);
@@ -550,10 +583,10 @@ impl Library {
                     new_files: hashes(&new_files),
                 });
             }
-            Ok((IndexOutcome::Cancelled, _)) => self.replace_status(
-                "Indexing cancelled; the list may not match your folders.".to_string(),
-            ),
-            Err(err) => self.replace_status(format!("{err:#}")),
+            Ok((IndexOutcome::Cancelled, _)) => self.footer.add(sync_stopped()),
+            // The user started nothing, so there is nothing for them to try again.
+            Err(err) if is_busy(&err) => cx.emit(LibraryEvent::SyncBusy),
+            Err(err) => self.footer.add(folders_failure(&err)),
         }
         cx.notify();
     }
@@ -592,19 +625,23 @@ impl Library {
                     Change::Removed => Vec::new(),
                 };
                 let agreed = files_of_added(new_files, &added, &self.settings.folders);
-                let mut messages = match change {
+                self.footer.end(Cause::FoldersRead);
+                self.footer.end(Cause::UnreadableItems);
+                if unreadable > 0 {
+                    self.footer.add(unreadable_message(unreadable));
+                }
+                let messages = match change {
                     Change::Added { added, skipped } => {
-                        let mut messages = added_message(&added, &rows);
-                        messages.extend(skipped);
+                        let mut messages = added_messages(&added, &rows);
+                        messages.extend(skipped_messages(&skipped));
                         messages
                     }
                     // The folder leaving the list says enough; no status line for it.
                     Change::Removed => Vec::new(),
                 };
-                if unreadable > 0 {
-                    messages.push(format!("{unreadable} paths could not be read"));
+                if let Some(message) = FooterMessage::join(messages) {
+                    self.footer.add(message);
                 }
-                self.replace_status(messages.join(" · "));
                 // Before `set_rows`: the file list builds its tree from these folders.
                 self.settings.folders = folders;
                 // ⌘Z must never reach into a folder that was just taken off the list.
@@ -619,9 +656,9 @@ impl Library {
                 });
             }
             Ok((IndexOutcome::Cancelled, _)) => {
-                self.replace_status("Indexing cancelled; nothing changed.".to_string());
+                self.footer.add(index_stopped());
             }
-            Err(err) => self.replace_status(format!("{err:#}")),
+            Err(err) => self.footer.add(folder_list_not_changed(&change, &err)),
         }
         cx.notify();
     }
@@ -635,7 +672,7 @@ impl Library {
         }
         let run = match run {
             Ok(run) => run,
-            Err(err) => return self.add_status(&format!("Not classified: {err}"), cx),
+            Err(err) => return self.show(labelling_not_ready(&err), cx),
         };
         let job = Arc::new(IndexJob::classifying());
         self.job = Some(job.clone());
@@ -659,46 +696,26 @@ impl Library {
     ) {
         self.job = None;
         let (rows, message) = match result {
-            Ok(ClassifyOutcome::Finished { rows, note }) => (rows, note),
+            Ok(ClassifyOutcome::Finished { rows, problem }) => (rows, problem),
             Ok(ClassifyOutcome::Stopped { rows, left }) => (rows, Some(stopped_message(left))),
-            Err(err) => {
-                let (text, detail) = classify_error_status(&err);
-                self.add_status(&text, cx);
-                if detail.is_some() {
-                    self.status_detail = detail;
-                }
-                return;
-            }
+            Err(err) => return self.show(labelling_failure(&err), cx),
         };
-        if let Some(message) = message {
-            self.add_status(&message, cx);
-        }
         self.generation.next();
         // Labels add no lines, and a run after a change on disk was not asked for.
         self.set_rows(rows, true, cx);
-    }
-
-    /// Keeps what the index run said, so both show.
-    fn add_status(&mut self, text: &str, cx: &mut Context<Self>) {
-        self.append_status(text);
-        cx.notify();
-    }
-
-    /// "API key saved" only holds the footer until the classify run it starts reports, so
-    /// that run's result (a 401 from a wrong key, say) shows first rather than on hover.
-    fn append_status(&mut self, text: &str) {
-        if self.status == KEY_SAVED_STATUS {
-            self.status.clear();
+        if let Some(message) = message {
+            self.footer.add(message);
         }
-        if !self.status.is_empty() {
-            self.status.push_str(" · ");
-        }
-        self.status.push_str(text);
     }
 
-    /// Called after Settings saves a key, just before classifying starts.
+    /// Called after Settings saves a key, just before labelling starts.
     pub fn key_saved(&mut self, cx: &mut Context<Self>) {
-        self.set_status(KEY_SAVED_STATUS, cx);
+        self.footer.end(Cause::Labelling);
+        let full = "API key saved in the Keychain";
+        self.show(
+            FooterMessage::done(Cause::Settings, "API key saved", full),
+            cx,
+        );
     }
 
     pub fn cancel_index(&mut self, cx: &mut Context<Self>) {
@@ -717,7 +734,9 @@ impl Library {
     fn set_owner(&mut self, name: String) {
         self.settings.owner_name = name;
         if self.save_settings() {
-            self.replace_status("Settings saved.".to_string());
+            let saved = "Settings saved";
+            self.footer
+                .add(FooterMessage::done(Cause::Settings, saved, saved));
         }
     }
 
@@ -742,9 +761,12 @@ impl Library {
             return false;
         };
         match self.settings.save(&paths.settings) {
-            Ok(()) => true,
+            Ok(()) => {
+                self.footer.end(Cause::Settings);
+                true
+            }
             Err(err) => {
-                self.replace_status(format!("{err:#}"));
+                self.footer.add(settings_not_saved(&err));
                 false
             }
         }
@@ -808,23 +830,140 @@ fn keep_steps_inside(steps: &mut Vec<UndoStep>, folders: &[PathBuf]) {
     });
 }
 
-/// After a cancel or a "Don't send": what is left is labelled on the next message.
-fn stopped_message(left: usize) -> String {
-    format!(
-        "Classifying stopped; {left} files not labelled yet. They are labelled when you send a message."
+pub const NO_DATA_FOLDER: &str = "The app's data folder can't be opened; restart the app";
+
+fn no_data_folder(err: &anyhow::Error) -> FooterMessage {
+    let full = format!("{NO_DATA_FOLDER}. The reason: {err:#}");
+    FooterMessage::problem(Cause::DataFolder, NO_DATA_FOLDER, full)
+}
+
+/// The added folders could not be compared with the index, or read.
+pub fn folders_failure(err: &anyhow::Error) -> FooterMessage {
+    let what = "Your folders can't be read";
+    failure(Cause::FoldersRead, what, "restart the app", err)
+}
+
+fn folder_list_not_changed(change: &Change, err: &anyhow::Error) -> FooterMessage {
+    let what = match change {
+        Change::Added { .. } => "Folder not added",
+        Change::Removed => "Folder not removed",
+    };
+    let next = "something went wrong; try again";
+    failure(Cause::FolderList, what, next, err)
+}
+
+fn list_not_read(err: &anyhow::Error) -> FooterMessage {
+    if is_busy(err) {
+        // It is read again by itself, so the user has nothing to do but wait.
+        return FooterMessage::problem(
+            Cause::ListRead,
+            "The file list updates once another copy of the app is done",
+            "Another copy of the app or docpack is using the index. The file list updates by \
+             itself once it is done.",
+        );
+    }
+    let what = "The file list can't be read";
+    failure(Cause::ListRead, what, "restart the app", err)
+}
+
+fn settings_not_read(err: &anyhow::Error) -> FooterMessage {
+    FooterMessage::problem(
+        Cause::Settings,
+        "Your settings can't be read. Point here to see the file.",
+        format!(
+            "Your settings can't be read, so your folders and your name are missing. Add them \
+             again (⌘O, and your name in Settings), or correct the file and restart the app. The \
+             reason: {err:#}"
+        ),
     )
 }
 
-const KEY_SAVED_STATUS: &str = "API key saved";
+fn settings_not_saved(err: &anyhow::Error) -> FooterMessage {
+    FooterMessage::problem(
+        Cause::Settings,
+        "Settings not saved. Point here to see why.",
+        format!(
+            "Settings not saved, so they will be lost when you quit. Check that the disk is not \
+             full, then try again. The reason: {err:#}"
+        ),
+    )
+}
 
-/// The footer text for a failed classify run, and its hover text. A key problem gets a
-/// short plain line; the Keychain's raw error only shows on hover.
-fn classify_error_status(err: &anyhow::Error) -> (String, Option<String>) {
-    let full = format!("Not classified: {err:#}");
-    match key_problem_text(err) {
-        Some(short) => (short.to_string(), Some(full)),
-        None => (full, None),
-    }
+fn no_folder_window(err: &str) -> FooterMessage {
+    let short = "The folder window can't be opened; try again";
+    let full = format!("The folder window can't be opened. Try again (⌘O). The reason: {err}");
+    FooterMessage::problem(Cause::FolderList, short, full)
+}
+
+fn folder_not_added(err: &anyhow::Error) -> FooterMessage {
+    let next = "check in Finder that it is still there";
+    failure(Cause::FolderList, "Folder not added", next, err)
+}
+
+fn sync_stopped() -> FooterMessage {
+    FooterMessage::done(
+        Cause::FoldersRead,
+        "Stopped; the list may be out of date",
+        "You stopped the reading; the list may not match your folders.",
+    )
+}
+
+fn index_stopped() -> FooterMessage {
+    FooterMessage::done(
+        Cause::FolderList,
+        "Stopped; nothing changed",
+        "You stopped the reading; your list of folders is as it was.",
+    )
+}
+
+fn unreadable_message(count: usize) -> FooterMessage {
+    let items = if count == 1 { "item" } else { "items" };
+    FooterMessage::problem(
+        Cause::UnreadableItems,
+        format!("{count} {items} can't be read; check your folders in Finder"),
+        format!("{count} {items} in your folders could not be read; check them in Finder"),
+    )
+}
+
+/// After a cancel or a "Don't send": what is left is labelled on the next message.
+fn stopped_message(left: usize) -> FooterMessage {
+    let has = if left == 1 { "has" } else { "have" };
+    let files = count_text(left);
+    FooterMessage::done(
+        Cause::Labelling,
+        format!("Labelling stopped; {files} {has} no type"),
+        format!(
+            "Labelling stopped; {files} {has} no type yet. Send a message in the chat to label \
+             them."
+        ),
+    )
+}
+
+/// `full` says what to do; the footer points to it.
+fn not_labelled(full: String) -> FooterMessage {
+    let short = "Files not labelled. Point here to see why.";
+    FooterMessage::problem(Cause::Labelling, short, full)
+}
+
+/// The chat could not be set up, so labelling can't start.
+fn labelling_not_ready(why: &str) -> FooterMessage {
+    not_labelled(format!(
+        "Files not labelled. Restart the app, then send a message in the chat to try again. The \
+         reason: {why}"
+    ))
+}
+
+/// A failed labelling run. A key problem says what to do; other errors are on hover.
+fn labelling_failure(err: &anyhow::Error) -> FooterMessage {
+    let Some(short) = key_problem_text(err) else {
+        return not_labelled(format!(
+            "Files not labelled. Send a message in the chat to try again. The reason: {err:#}"
+        ));
+    };
+    let full = format!(
+        "Files not labelled. {short}. Send a message in the chat to try again. The reason: {err:#}"
+    );
+    FooterMessage::problem(Cause::Labelling, short, full)
 }
 
 /// The files that are in the rows, and the others.
@@ -838,6 +977,7 @@ pub fn split_found(files: Vec<PathBuf>, rows: &[Row]) -> (Vec<PathBuf>, Vec<Path
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::footer::assert_short;
     use doc_packer_core::provider::KeyError;
 
     fn library(settings: Settings) -> Library {
@@ -851,9 +991,7 @@ mod tests {
             home: None,
             rows: Rc::from(Vec::new()),
             job: None,
-            status: String::new(),
-            status_detail: None,
-            keep_status: false,
+            footer: Footer::default(),
             copying: None,
             generation: ListGeneration::default(),
             actions: Vec::new(),
@@ -911,7 +1049,8 @@ mod tests {
         assert!(!cut_off.exists());
         assert!(last_one.exists());
         library.read_with(cx, |library, _| {
-            let status = &library.status;
+            let status = library.footer.hover();
+            assert!(library.footer.text().contains("hidden file"));
             assert!(status.contains("What was copied of lease.pdf"), "{status}");
             assert!(status.contains(last_one.to_str().unwrap()), "{status}");
             assert!(!status.contains("passport"), "{status}");
@@ -959,20 +1098,6 @@ mod tests {
         library.read_with(cx, |library, _| assert_eq!(library.last_action(), None));
     }
 
-    #[test]
-    fn a_result_stays_for_one_labelling_run_and_the_newest_drop_comes_first() {
-        let mut library = library(ready_settings());
-        library.show_result("Copied a".into(), true);
-        library.show_result("Copied b".into(), true);
-        assert_eq!(library.status, "Copied b · Copied a");
-
-        library.show_result("Moved c".into(), false);
-        library.clear_old_status();
-        assert_eq!(library.status, "Moved c");
-        library.clear_old_status();
-        assert_eq!(library.status, "");
-    }
-
     fn ready_settings() -> Settings {
         Settings {
             folders: vec![PathBuf::from("/docs")],
@@ -1003,53 +1128,283 @@ mod tests {
             message: "The user name or passphrase you entered is not correct.".into(),
         })
         .context("reading the API key");
-        let (text, detail) = classify_error_status(&err);
-        assert_eq!(text, "Couldn't read the API key; check it in Settings");
-        assert!(detail.unwrap().contains("-25293"));
+        let message = labelling_failure(&err);
+        assert_eq!(
+            message.short,
+            "Couldn't read the API key; check it in Settings"
+        );
+        assert!(message.full.contains("-25293"));
 
         let denied = anyhow::Error::new(KeyError::AccessDenied).context("reading the API key");
-        let (text, _) = classify_error_status(&denied);
+        let message = labelling_failure(&denied);
         assert!(
-            text.starts_with("macOS didn't allow access to the key"),
-            "{text}"
+            message
+                .short
+                .starts_with("macOS didn't allow access to the key"),
+            "{message:?}"
         );
-        assert!(!text.contains(". "), "the footer would cut it: {text}");
+        assert_short(&message);
+
+        let other = labelling_failure(&anyhow::anyhow!("disk full"));
+        assert_eq!(other.short, "Files not labelled. Point here to see why.");
+        assert!(other.full.ends_with("The reason: disk full"));
+    }
+
+    #[gpui_kit::test]
+    fn a_saved_key_clears_the_old_problem_and_a_new_one_shows(cx: &mut gpui_kit::TestAppContext) {
+        let library = cx.new(|_| library(ready_settings()));
+        library.update(cx, |library, cx| {
+            library.show(labelling_failure(&KeyError::Empty.into()), cx);
+            library.key_saved(cx);
+            assert_eq!(library.footer.text(), "API key saved");
+            let wrong_key = anyhow::anyhow!("provider returned 401 Unauthorized");
+            library.show(labelling_failure(&wrong_key), cx);
+            assert!(library.footer.text().starts_with("Files not labelled"));
+            assert!(library.footer.hover().contains("401 Unauthorized"));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn saving_a_name_or_a_key_never_hides_a_file_problem(cx: &mut gpui_kit::TestAppContext) {
+        let dir = tempfile::TempDir::new().unwrap();
+        let library = cx.new(|cx| Library::new(Ok(dir.path().to_path_buf()), cx));
+        library.update(cx, |library, cx| {
+            let not_copied = FooterMessage::problem(Cause::FileAction, "Not copied", "a.pdf");
+            library.show(not_copied, cx);
+            library.show(settings_not_saved(&anyhow::anyhow!("disk full")), cx);
+            library.save_owner("Sam Sample".into(), cx);
+            assert_eq!(library.footer.text(), "Not copied");
+            assert!(!library.footer.hover().contains("disk full"));
+            library.key_saved(cx);
+            assert_eq!(library.footer.text(), "Not copied");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn labelling_that_worked_says_nothing_and_hides_nothing(cx: &mut gpui_kit::TestAppContext) {
+        let library = cx.new(|_| library(ready_settings()));
+        let finished = |problem| {
+            Ok(ClassifyOutcome::Finished {
+                rows: Vec::new(),
+                problem,
+            })
+        };
+        library.update(cx, |library, cx| {
+            library.classify_finished(finished(None), cx);
+            assert_eq!(library.footer.text(), "");
+
+            let copied = FooterMessage::done(Cause::FileAction, "Copied to visa", "Copied a");
+            library.show(copied, cx);
+            library.classify_finished(finished(None), cx);
+            assert_eq!(library.footer.text(), "Copied to visa");
+
+            let failed = FooterMessage::problem(Cause::Labelling, "1 file not labelled", "why");
+            library.classify_finished(finished(Some(failed)), cx);
+            assert_eq!(library.footer.text(), "1 file not labelled");
+        });
+    }
+
+    fn index_busy() -> anyhow::Error {
+        let code = rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY);
+        let busy = rusqlite::Error::SqliteFailure(code, None);
+        doc_packer_core::db::DbError::Sqlite(busy).into()
+    }
+
+    /// A library over a real folder with `a.pdf` and `b.pdf`, both read and not labelled.
+    fn two_files(
+        cx: &mut gpui_kit::TestAppContext,
+    ) -> (tempfile::TempDir, gpui_kit::Entity<Library>) {
+        let dir = tempfile::TempDir::new().unwrap();
+        let app_data = dir.path().canonicalize().unwrap();
+        let docs = app_data.join("docs");
+        std::fs::create_dir(&docs).unwrap();
+        for name in ["a.pdf", "b.pdf"] {
+            std::fs::write(docs.join(name), name).unwrap();
+        }
+        let settings = Settings {
+            folders: vec![docs],
+            ..ready_settings()
+        };
+        settings.save(&settings::settings_path(&app_data)).unwrap();
+        let library = cx.new(|cx| Library::new(Ok(app_data), cx));
+        library.update(cx, |library, cx| library.start_sync(cx));
+        cx.run_until_parked();
+        library.read_with(cx, |library, _| assert_eq!(library.rows.len(), 2));
+        (dir, library)
+    }
+
+    #[gpui_kit::test]
+    fn a_labelling_problem_goes_once_every_file_has_a_label(cx: &mut gpui_kit::TestAppContext) {
+        let (dir, library) = two_files(cx);
+        let denied = labelling_failure(&KeyError::AccessDenied.into());
+        library.update(cx, |library, cx| library.show(denied.clone(), cx));
+        // What a chat message does: it labels the files, then the list is read again.
+        let db = doc_packer_core::db::IndexDb::open(&settings::db_path(dir.path())).unwrap();
+        let files = db.files().unwrap();
+        for (file, text) in files.iter().zip([denied.short.as_str(), ""]) {
+            db.store_classification(&file.hash, &a_label()).unwrap();
+            library.update(cx, |library, cx| library.load_rows(cx));
+            cx.run_until_parked();
+            library.read_with(cx, |library, _| assert_eq!(library.footer.text(), text));
+        }
+    }
+
+    fn a_label() -> doc_packer_core::classify::Classification {
+        doc_packer_core::classify::Classification {
+            fields: doc_packer_core::types::DocumentFields {
+                doc_type: doc_packer_core::types::DocType::Passport,
+                confidence: 0.9,
+                person_name: None,
+                issue_date: None,
+                expiry_date: None,
+                period_start: None,
+                period_end: None,
+                issuer: None,
+                evidence: None,
+            },
+            fallback_level: 0,
+            model: "m".into(),
+            prompt_version: None,
+            by_hand: false,
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_folder_problem_goes_once_the_folders_can_be_read(cx: &mut gpui_kit::TestAppContext) {
+        let (_dir, library) = two_files(cx);
+        library.update(cx, |library, cx| {
+            library.sync_finished(Err(anyhow::anyhow!("disk error")), cx);
+            assert!(
+                library
+                    .footer
+                    .text()
+                    .starts_with("Your folders can't be read")
+            );
+            library.start_sync(cx);
+        });
+        cx.run_until_parked();
+        library.read_with(cx, |library, _| assert_eq!(library.footer.text(), ""));
+    }
+
+    #[gpui_kit::test]
+    fn a_folder_change_that_failed_says_so_and_not_that_folders_cannot_be_read(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let (_dir, library) = two_files(cx);
+        let added = Change::Added {
+            added: Vec::new(),
+            skipped: Vec::new(),
+        };
+        for (change, start) in [
+            (added, "Folder not added: "),
+            (Change::Removed, "Folder not removed: "),
+        ] {
+            library.update(cx, |library, cx| {
+                library.footer.start(Cause::FolderList);
+                let failed = Err(anyhow::anyhow!("raw"));
+                library.index_finished(failed, Vec::new(), change, cx);
+                library.start_sync(cx);
+            });
+            cx.run_until_parked();
+            library.read_with(cx, |library, _| {
+                let shown = library.footer.text();
+                assert!(shown.starts_with(start), "{shown}");
+            });
+        }
+    }
+
+    #[gpui_kit::test]
+    fn an_index_in_use_elsewhere_is_waited_for(cx: &mut gpui_kit::TestAppContext) {
+        let (dir, library) = two_files(cx);
+        let syncs_to_repeat = Rc::new(std::cell::Cell::new(0));
+        let count = syncs_to_repeat.clone();
+        let _events = cx.update(|cx| {
+            cx.subscribe(&library, move |_, event, _| {
+                if let LibraryEvent::SyncBusy = event {
+                    count.set(count.get() + 1);
+                }
+            })
+        });
+        let other_app = rusqlite::Connection::open(settings::db_path(dir.path())).unwrap();
+        other_app.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        library.update(cx, |library, cx| {
+            library.start_sync(cx);
+            library.load_rows(cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(syncs_to_repeat.get(), 1);
+        library.read_with(cx, |library, _| {
+            let shown = library.footer.text();
+            assert!(shown.starts_with("The file list updates once"), "{shown}");
+            assert!(
+                !library
+                    .footer
+                    .hover()
+                    .contains("Your folders can't be read")
+            );
+        });
+
+        other_app.execute_batch("ROLLBACK").unwrap();
+        cx.executor().advance_clock(READ_AGAIN);
+        cx.run_until_parked();
+        library.read_with(cx, |library, _| assert_eq!(library.footer.text(), ""));
+    }
+
+    #[gpui_kit::test]
+    fn with_no_data_folder_adding_a_folder_says_so(cx: &mut gpui_kit::TestAppContext) {
+        let dir = tempfile::TempDir::new().unwrap();
+        let library = cx.new(|cx| Library::new(Err(anyhow::anyhow!("no home")), cx));
+        library.update(cx, |library, cx| {
+            library.add_chosen(&[dir.path().to_path_buf()], cx);
+            assert_eq!(library.footer.text(), NO_DATA_FOLDER);
+        });
     }
 
     #[test]
-    fn after_a_key_save_the_classify_result_shows_first() {
-        let mut library = library(ready_settings());
-        library.replace_status(KEY_SAVED_STATUS.to_string());
-        let err = anyhow::anyhow!("provider returned 401 Unauthorized");
-        let (text, _) = classify_error_status(&err);
-        library.append_status(&text);
-        assert_eq!(
-            library.status(),
-            "Not classified: provider returned 401 Unauthorized"
-        );
-
-        // Any other status is kept, so both show.
-        library.replace_status("Added 3 files".to_string());
-        library.append_status("Classified 3 of 3 new documents.");
-        assert_eq!(
-            library.status(),
-            "Added 3 files · Classified 3 of 3 new documents."
-        );
+    fn a_problem_says_on_hover_what_to_do_next() {
+        let raw = anyhow::anyhow!("raw");
+        for (message, next) in [
+            (settings_not_saved(&raw), "try again"),
+            (settings_not_read(&raw), "Add them again"),
+            (labelling_not_ready("raw"), "send a message in the chat"),
+            (labelling_failure(&raw), "Send a message in the chat"),
+            (folder_not_added(&raw), "check in Finder"),
+            (no_folder_window("raw"), "Try again"),
+            (list_not_read(&raw), "restart the app"),
+            (no_data_folder(&raw), "restart the app"),
+            (folders_failure(&raw), "restart the app"),
+        ] {
+            assert!(message.full.contains(next), "{message:?}");
+            assert!(message.full.contains("raw"), "{message:?}");
+        }
     }
 
     #[test]
-    fn other_classify_errors_show_whole() {
-        let (text, detail) = classify_error_status(&anyhow::anyhow!("disk full"));
-        assert_eq!(text, "Not classified: disk full");
-        assert_eq!(detail, None);
-    }
-
-    #[test]
-    fn a_new_status_drops_the_old_hover_text() {
-        let mut library = library(ready_settings());
-        library.status_detail = Some("Keychain error".into());
-        library.replace_status("Settings saved.".into());
-        assert_eq!(library.status_detail(), None);
+    fn every_message_here_reads_at_a_glance() {
+        let raw = anyhow::anyhow!("a long raw error {}", "x".repeat(200));
+        for message in [
+            no_data_folder(&raw),
+            folders_failure(&raw),
+            list_not_read(&raw),
+            list_not_read(&index_busy()),
+            folder_list_not_changed(&Change::Removed, &raw),
+            folder_list_not_changed(&Change::Removed, &index_busy()),
+            settings_not_read(&raw),
+            settings_not_saved(&raw),
+            no_folder_window("raw"),
+            folder_not_added(&raw),
+            sync_stopped(),
+            index_stopped(),
+            unreadable_message(1),
+            unreadable_message(1234),
+            stopped_message(1),
+            stopped_message(1234),
+            labelling_not_ready("raw"),
+            labelling_failure(&raw),
+            labelling_failure(&KeyError::Empty.into()),
+        ] {
+            assert_short(&message);
+        }
     }
 
     #[test]
