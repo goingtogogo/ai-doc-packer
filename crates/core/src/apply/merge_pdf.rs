@@ -6,20 +6,20 @@
 //! No document's notes are ever changed: PDFKit would draw them again on a thread of its own,
 //! where an exception closes the app.
 
+use objc2::AnyThread as _;
 use objc2::rc::Retained;
-use objc2::{AnyThread as _, msg_send};
 use objc2_core_foundation::{CFData, CFDictionary, CFMutableData, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{
     CGContext, CGDataConsumer, CGPDFContextBeginPage, CGPDFContextClose, CGPDFContextCreate,
     CGPDFContextEndPage, kCGPDFContextMediaBox,
 };
-use objc2_foundation::{NSData, NSString};
-use objc2_pdf_kit::{PDFAnnotation, PDFDisplayBox, PDFDocument, PDFPage};
+use objc2_foundation::NSData;
+use objc2_pdf_kit::{PDFDisplayBox, PDFDocument, PDFPage};
 use pdf_extract::Document;
 
 use super::export::{ExportError, ExportSkip};
 use crate::extract::FileKind;
-use crate::preview::{guarded, is_hidden, kind_of, notes, pdf_page_size, to_text};
+use crate::preview::{draw_signature, guarded, is_signature, pdf_page_size, shown_notes};
 
 mod answers;
 mod compare;
@@ -154,54 +154,6 @@ fn draw_with_notes(page: &PDFPage, context: &CGContext) {
             unsafe { note.drawWithBox_inContext(PDFDisplayBox::CropBox, context) };
         }
         CGContext::restore_g_state(Some(context));
-    }
-}
-
-/// Without comment windows: they may be private, and printing leaves them out too.
-fn shown_notes(page: &PDFPage) -> Vec<Retained<PDFAnnotation>> {
-    let notes = notes(page);
-    let notes = notes.iter().flat_map(|notes| notes.iter());
-    // SAFETY: a plain read.
-    notes
-        .filter(
-            |note| unsafe { note.shouldDisplay() } && !is_hidden(note) && !is_comment_window(note),
-        )
-        .collect()
-}
-
-fn is_comment_window(note: &PDFAnnotation) -> bool {
-    kind_of(note).as_deref() == Some("/Popup")
-}
-
-fn is_signature(note: &PDFAnnotation) -> bool {
-    // SAFETY: a plain read. Asked this way as most notes have no such kind, and the crate's own
-    // method panics on that.
-    let field: Option<Retained<NSString>> = unsafe { msg_send![note, widgetFieldType] };
-    field.is_some_and(|field| to_text(&field) == "/Sig")
-}
-
-/// PDFKit leaves a signature out if its page is turned, or cropped far from its corner. So the
-/// page gets a plain box for a moment, and the drawing is moved to its place here.
-fn draw_signature(page: &PDFPage, note: &PDFAnnotation, context: &CGContext) {
-    let (media, crop) = (PDFDisplayBox::MediaBox, PDFDisplayBox::CropBox);
-    // SAFETY: plain PDFKit calls on the thread that opened the document, and only in memory.
-    unsafe {
-        let (old_media, old_crop) = (page.boundsForBox(media), page.boundsForBox(crop));
-        let rotation = page.rotation();
-        CGContext::concat_ctm(Some(context), page.transformForBox(crop));
-        let bounds = note.bounds();
-        let plain = CGSize::new(
-            bounds.origin.x + bounds.size.width,
-            bounds.origin.y + bounds.size.height,
-        );
-        let plain = CGRect::new(CGPoint::new(0.0, 0.0), plain);
-        page.setRotation(0);
-        page.setBounds_forBox(plain, media);
-        page.setBounds_forBox(plain, crop);
-        note.drawWithBox_inContext(crop, context);
-        page.setBounds_forBox(old_media, media);
-        page.setBounds_forBox(old_crop, crop);
-        page.setRotation(rotation);
     }
 }
 

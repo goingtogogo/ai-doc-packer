@@ -150,6 +150,31 @@ pub fn long_form_pdf(empty_pages: usize) -> String {
     write_pdf(&objects)
 }
 
+/// One page with a signature at `place`, drawn as a black bar.
+pub fn signed_pdf(page: &str, place: &str, flags: u32) -> String {
+    let look = "/V << /Type /Sig >> /AP << /N 5 0 R >>";
+    signature_box(page, place, &format!("/F {flags} {look}"))
+}
+
+/// The same with a signature box that nobody has signed.
+pub fn unsigned_pdf(page: &str, place: &str) -> String {
+    signature_box(page, place, "/F 4")
+}
+
+fn signature_box(page: &str, place: &str, entries: &str) -> String {
+    let bar = "0 g 0 0 200 20 re f";
+    write_pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>".to_string(),
+        "<< /Type /Pages /Count 1 /Kids [3 0 R] >>".to_string(),
+        format!("<< /Type /Page /Parent 2 0 R {page} /Annots [4 0 R] >>"),
+        format!("<< /Type /Annot /Subtype /Widget /Rect [{place}] /FT /Sig /T (s) {entries} >>"),
+        format!(
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 200 20] /Length {} >>\nstream\n{bar}\nendstream",
+            bar.len()
+        ),
+    ])
+}
+
 fn write_pdf(objects: &[String]) -> String {
     let mut pdf = "%PDF-1.4\n".to_string();
     let mut table = format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1);

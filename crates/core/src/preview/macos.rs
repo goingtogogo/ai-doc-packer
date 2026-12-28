@@ -22,6 +22,7 @@ use objc2_image_io::{
 };
 use objc2_pdf_kit::{PDFAnnotation, PDFDisplayBox, PDFDocument, PDFPage};
 
+use super::signatures::{draw_left_out, draw_note};
 use super::{FALLBACK_SIZE, PageSize, Pixels, PreviewError, check_readable, size_in_pixels};
 use crate::extract::FileKind;
 
@@ -82,7 +83,13 @@ impl PreviewFile {
     /// `width_px` wide. An image is never drawn larger than it is.
     pub fn draw(&self, page: usize, width_px: u32, turns: u8) -> Result<Pixels, PreviewError> {
         let drawn = guarded(|| match &self.0 {
-            Kind::Pdf(doc) => draw_pdf_page(doc, page, width_px, turns),
+            Kind::Pdf(doc) => {
+                let page = pdf_page(doc, page).ok_or(PreviewError::CantShow)?;
+                page_picture(&page, width_px, turns, |context| {
+                    draw_by_pdfkit(&page, context);
+                    draw_left_out(&page, context);
+                })
+            }
             Kind::Image(source, size) if page == 0 => draw_image(source, *size, width_px, turns),
             Kind::Image(..) => Err(PreviewError::CantShow),
         });
@@ -100,9 +107,18 @@ impl PreviewFile {
                 return true;
             }
             // A page that just can't be read is no danger, so the others can still be printed.
-            let draws_page = guarded(|| draw_pdf_page(doc, page, 50, 0)).is_some();
+            let draw = || {
+                let page = pdf_page(doc, page)?;
+                page_picture(&page, 50, 0, |context| draw_by_pdfkit(&page, context)).ok()
+            };
+            let draws_page = guarded(draw).is_some();
             let mut notes = notes.iter().flatten().flat_map(|notes| notes.iter());
-            draws_page && notes.all(|note| guarded(|| draw_note(&note)).is_some())
+            draws_page
+                && notes.all(|note| {
+                    let draw =
+                        || draw_on_white((50, 50), 0, |context, _| draw_note(&note, context));
+                    guarded(draw).is_some()
+                })
         })
     }
 
@@ -167,14 +183,14 @@ fn upright(width: f64, height: f64, on_its_side: bool) -> PageSize {
     PageSize { width, height }.turned(on_its_side.into())
 }
 
-fn draw_pdf_page(
-    doc: &PDFDocument,
-    page: usize,
+/// What `draw` draws on an empty page, in points from the page's bottom left corner.
+pub(super) fn page_picture(
+    page: &PDFPage,
     width_px: u32,
     turns: u8,
+    draw: impl FnOnce(&CGContext),
 ) -> Result<Pixels, PreviewError> {
-    let page = pdf_page(doc, page).ok_or(PreviewError::CantShow)?;
-    let size = pdf_page_size(&page);
+    let size = pdf_page_size(page);
     let turned = size_in_pixels(size.turned(turns), width_px)?;
     draw_on_white(turned, turns, |context, area| {
         CGContext::scale_ctm(
@@ -182,18 +198,14 @@ fn draw_pdf_page(
             area.size.width / size.width,
             area.size.height / size.height,
         );
-        // SAFETY: a live context. PDFKit applies the page's rotation and crop box, and
-        // draws form fields and notes, which CGPDFDocument leaves out.
-        unsafe { page.drawWithBox_toContext(PDFDisplayBox::CropBox, context) };
+        draw(context);
     })
 }
 
-/// Only to see whether it raises an exception.
-fn draw_note(note: &PDFAnnotation) {
-    let _ = draw_on_white((50, 50), 0, |context, _| {
-        // SAFETY: a live context, on the thread that opened the document.
-        unsafe { note.drawWithBox_inContext(PDFDisplayBox::CropBox, context) };
-    });
+fn draw_by_pdfkit(page: &PDFPage, context: &CGContext) {
+    // SAFETY: a live context. PDFKit applies the page's rotation and crop box, and
+    // draws form fields and notes, which CGPDFDocument leaves out.
+    unsafe { page.drawWithBox_toContext(PDFDisplayBox::CropBox, context) };
 }
 
 fn open_image(path: &Path) -> Result<Kind, PreviewError> {

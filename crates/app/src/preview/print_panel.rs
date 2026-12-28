@@ -1,9 +1,8 @@
 //! macOS's own print panel, as a sheet on the app's window.
 
 use objc2::MainThreadMarker;
-use objc2_app_kit::{NSApplication, NSPrintInfo, NSPrintPanelOptions};
-use objc2_foundation::{NSCopying as _, NSString};
-use objc2_pdf_kit::PDFPrintScalingMode;
+use objc2_app_kit::{NSApplication, NSPrintPanelOptions};
+use objc2_foundation::NSString;
 
 use super::print::{PrintCopy, PrintError};
 
@@ -24,19 +23,8 @@ pub fn show(copy: PrintCopy, title: &str) -> Result<(), PrintError> {
     if window.attachedSheet().is_some() {
         return Ok(());
     }
-    let info = NSPrintInfo::sharedPrintInfo().copy();
-    // SAFETY: this is the main thread, and our code doesn't use the document after this call.
-    // macOS then prints it on a thread of its own.
-    let operation = unsafe {
-        copy.document()
-            .printOperationForPrintInfo_scalingMode_autoRotate(
-                Some(&info),
-                PDFPrintScalingMode::PageScaleDownToFit,
-                true,
-                main,
-            )
-    }
-    .ok_or(PrintError::CantPrint)?;
+    // Our code doesn't use the document after this: macOS prints it on a thread of its own.
+    let operation = copy.operation(main).ok_or(PrintError::CantPrint)?;
     // The job's name in the print queue, and the name "Save as PDF" suggests.
     operation.setJobTitle(Some(&NSString::from_str(title)));
     let panel = operation.printPanel();

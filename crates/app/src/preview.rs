@@ -29,7 +29,7 @@ mod page_area;
 mod pages;
 pub mod print;
 mod search_box;
-// Not even built for tests, so none can open the panel or reach a printer.
+// Not even built for tests, so none can open the panel.
 #[cfg(not(test))]
 mod print_panel;
 mod state;

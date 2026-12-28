@@ -133,7 +133,7 @@ fn a_field_with_half_a_letter_in_its_name_is_exported() {
     assert_same(&merge_all(&[&form, &form]), 1, &form, 1);
 }
 
-fn turned(pdf: &[u8], degrees: i64) -> Vec<u8> {
+pub(super) fn turned(pdf: &[u8], degrees: i64) -> Vec<u8> {
     let mut doc = Document::load_mem(pdf).unwrap();
     let page = doc.get_pages()[&1];
     let page = doc.get_object_mut(page).unwrap().as_dict_mut().unwrap();
@@ -141,7 +141,7 @@ fn turned(pdf: &[u8], degrees: i64) -> Vec<u8> {
     save(&mut doc)
 }
 
-/// PDFKit itself leaves a signature out on a page that is turned.
+/// In the preview and in the export. PDFKit itself leaves it out on a page that is turned.
 #[test]
 fn a_signature_shows_on_a_turned_page_too() {
     let signed = "/FT /Sig /T (s) /V << /Type /Sig >> /AP << /N 6 0 R >>";
@@ -157,9 +157,11 @@ fn a_signature_shows_on_a_turned_page_too() {
     assert!(expected > 100);
     for turns in 0..4u8 {
         let form = turned(&upright, 90 * i64::from(turns));
-        let found = ink_in(&merge_all(&[&form]), 0, corner.turned(turns));
         // A page on its side is drawn smaller here.
-        assert!(found > expected / 2, "{turns} turns: {found}");
+        for pdf in [&form, &merge_all(&[&form])] {
+            let found = ink_in(pdf, 0, corner.turned(turns));
+            assert!(found > expected / 2, "{turns} turns: {found}");
+        }
     }
 }
 
@@ -178,7 +180,9 @@ fn a_signature_left_of_and_below_zero_shows_too() {
         width: 1.0,
         height: 1.0,
     };
-    assert!(ink_in(&merge_all(&[&save(&mut doc)]), 0, whole) > 100);
+    let form = save(&mut doc);
+    assert!(ink_in(&form, 0, whole) > 100);
+    assert!(ink_in(&merge_all(&[&form]), 0, whole) > 100);
 }
 
 /// `Print` is flag 4 and `NoView` is 32. PDFKit would go by `Print` here.
