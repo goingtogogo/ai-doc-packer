@@ -1,6 +1,9 @@
 //! Files dragged in from Finder can be dropped anywhere on the list.
 
-use gpui_kit::{ExternalPaths, FileDropEvent};
+use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::{
+    Bounds, ExternalPaths, FileDropEvent, MouseButton, ScaledPixels, ScrollDelta, ScrollEvent,
+};
 
 use super::form_tests::NAME;
 use super::*;
@@ -163,6 +166,49 @@ impl TestWindow {
                 library.settings().folders.is_empty() && !library.is_busy()
             })
         });
+    }
+
+    /// Picks up the file at `from` and holds it over `to`.
+    fn drag_inside(&mut self, from: Point<Pixels>, to: Point<Pixels>) {
+        self.cx.update(|window, cx| window.render_frame(cx));
+        self.cx
+            .simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+        self.drag_inside_on(from + point(px(10.0), px(0.0)));
+        self.drag_inside_on(to);
+    }
+
+    fn drag_inside_on(&mut self, position: Point<Pixels>) {
+        self.cx
+            .simulate_mouse_move(position, MouseButton::Left, Modifiers::default());
+        self.cx.update(|window, cx| window.render_frame(cx));
+    }
+
+    /// The boxes drawn in the mark's colour. None has round corners or a border.
+    fn painted_marks(&mut self) -> Vec<Bounds<ScaledPixels>> {
+        self.cx.update(|window, cx| {
+            let colour = cx.theme().drop_target.into();
+            let quads = window.painted_quads().into_iter();
+            let marks = quads.filter(|quad| quad.background == colour);
+            marks
+                .map(|mark| {
+                    assert_eq!(mark.corner_radii, Default::default());
+                    assert_eq!(mark.border_widths, Default::default());
+                    mark.bounds
+                })
+                .collect()
+        })
+    }
+
+    /// The file or folder drawn at `position`.
+    fn line_under(&mut self, position: Point<Pixels>) -> PathBuf {
+        let shown = self.shown();
+        self.cx.update(|window, _| {
+            let under = (0..shown.len()).find(|ix| {
+                let line = window.try_find(*ix);
+                line.is_some_and(|line| line.bounds().contains(&position))
+            });
+            shown[under.unwrap()].clone()
+        })
     }
 
     fn files_in_folder(&self) -> usize {
@@ -365,6 +411,75 @@ fn dragging_inside_the_list_moves_only_onto_a_line(cx: &mut TestAppContext) {
     window.wait_for("the move", |window| !window.is_acting());
     assert!(window.path_of("visa/b.pdf").exists());
     assert!(!window.path_of("b.pdf").exists());
+}
+
+/// Both kinds of drag draw the folder and what is in it as one block.
+#[gpui_kit::test]
+fn the_marked_folder_is_one_block(cx: &mut TestAppContext) {
+    let mut window = TestWindow::open(cx, WIDE);
+    let visa = window.line("visa");
+    window.cx.simulate_click(visa, Modifiers::default());
+    let (b, c) = (window.line("b.pdf"), window.line("visa/c.pdf"));
+    let folder = window.paths(&["visa", "visa/c.pdf"]);
+
+    let finder = Finder::with(&["new.pdf"]);
+    window.drag_in(&finder, c);
+    assert_eq!(window.marked(), folder);
+    let from_finder = window.painted_marks();
+    window.cx.simulate_event(FileDropEvent::Exited);
+
+    window.drag_inside(b, c);
+    assert_eq!(window.marked(), folder);
+    let from_list = window.painted_marks();
+
+    assert_eq!(from_finder, from_list);
+    assert_eq!(from_list.len(), 2);
+    assert_eq!(from_list[0].bottom(), from_list[1].top());
+}
+
+#[gpui_kit::test]
+fn a_drag_inside_the_list_marks_only_where_a_drop_works(cx: &mut TestAppContext) {
+    let mut window = TestWindow::open(cx, WIDE);
+    let (b, visa) = (window.line("b.pdf"), window.line("visa"));
+    window.drag_inside(b, visa);
+    assert_eq!(window.marked(), window.paths(&["visa"]));
+    let outside = [window.empty_space(), point(px(WIDE - 100.0), visa.y)];
+    for position in outside {
+        window.drag_inside_on(position);
+        assert_eq!(window.marked(), Vec::<PathBuf>::new());
+    }
+    window.drag_inside_on(visa);
+    window
+        .cx
+        .simulate_mouse_up(visa, MouseButton::Left, Modifiers::default());
+    window.wait_for("the move", |window| !window.is_acting());
+    window.cx.update(|window, cx| window.render_frame(cx));
+    assert!(window.path_of("visa/b.pdf").exists());
+    assert_eq!(window.marked(), Vec::<PathBuf>::new());
+}
+
+/// The list scrolls while the pointer holds a file still: the mark is on the new line there.
+#[gpui_kit::test]
+fn the_mark_follows_a_scroll_during_a_drag(cx: &mut TestAppContext) {
+    let mut window = TestWindow::nothing_selected(cx);
+    let names: Vec<String> = (10..50).map(|n| format!("m{n}.pdf")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let visa = window.line("visa");
+    window.drop_at(&Finder::with(&names), visa);
+    window.type_search("pdf");
+
+    let c = window.line("visa/m12.pdf");
+    window.drag_inside(c + point(px(0.0), px(60.0)), c);
+    assert!(window.marked().contains(&window.path_of("visa")));
+    window.cx.simulate_event(ScrollEvent {
+        position: c,
+        delta: ScrollDelta::Pixels(point(px(0.0), px(-5000.0))),
+        ..Default::default()
+    });
+    window.cx.update(|window, cx| window.render_frame(cx));
+    let under = window.line_under(c);
+    assert_ne!(under, window.path_of("visa/m12.pdf"));
+    assert!(window.marked().contains(&under));
 }
 
 #[gpui_kit::test]

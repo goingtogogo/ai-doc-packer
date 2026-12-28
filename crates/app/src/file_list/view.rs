@@ -49,9 +49,13 @@ impl Render for FileList {
         if !cx.has_active_drag() {
             self.drop_target = None;
             self.drag_at = None;
+            self.drag_inside = false;
             if !self.arrived.is_empty() {
                 cx.defer_in(window, |list, window, cx| list.show_arrived(window, cx));
             }
+        }
+        if self.drag_inside {
+            self.drag_inside_to(window.mouse_position());
         }
         if !self.library.read(cx).is_indexing() {
             self.dropped_too_early = false;
@@ -137,6 +141,10 @@ impl Render for FileList {
                         this.drop_target = None;
                     }
                 }),
+            )
+            // GPUI redraws on each move, and the folder is marked then.
+            .on_drag_move(
+                cx.listener(|this, _: &DragMoveEvent<DraggedFiles>, _, _| this.drag_inside = true),
             )
             .on_drop(cx.listener(|this, dropped: &ExternalPaths, _, cx| {
                 this.drop_from_finder(dropped.paths(), cx)
@@ -645,7 +653,7 @@ struct FileLine {
     drag: Option<DraggedFiles>,
     on_drop: DropHandler,
     on_finder_drag: FinderDragHandler,
-    /// Marked as the place the files dragged from Finder go to.
+    /// Marked as the place the dragged files go to.
     gets_drop: bool,
     menu: MenuBuilder,
 }
@@ -727,12 +735,14 @@ impl RenderOnce for FileLine {
         let mut item = ListItem::new(self.ix)
             .w_full()
             .py_0()
-            .rounded(cx.theme().radius)
             // The selection's colour would cover the mark.
             .selected(self.selected && !self.gets_drop)
-            .when(self.gets_drop, |item| item.bg(cx.theme().drop_target))
+            // Square, so the marked lines join into one block.
+            .map(|item| match self.gets_drop {
+                true => item.bg(cx.theme().drop_target),
+                false => item.rounded(cx.theme().radius),
+            })
             .on_click(self.on_click)
-            .drag_over::<DraggedFiles>(|style, _, _, cx| style.bg(cx.theme().drop_target))
             .on_drop(move |dragged: &DraggedFiles, window, cx| on_drop(dragged, window, cx))
             .on_drag_move(move |drag, window, cx| on_finder_drag(drag, window, cx));
         if let Some(drag) = self.drag {

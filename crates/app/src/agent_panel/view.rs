@@ -28,7 +28,7 @@ const NOTICE_LINE: f32 = 20.0;
 
 /// The side padding gpui-kit gives a standard button (`px_2p5`), for lining buttons up.
 pub const BUTTON_PADDING: f32 = 10.0;
-use crate::ui::{dark_button, hint, notice_box, wrapping_line};
+use crate::ui::{dark_button, hint, notice_box, turning, wrapping_line};
 
 impl AgentPanel {
     /// New chat, at the right of the top bar. A run is stopped from the message box.
@@ -74,7 +74,9 @@ impl AgentPanel {
             h_flex()
                 .gap_1p5()
                 .text_color(cx.theme().muted_foreground)
-                .child(Icon::new(AssetIcon::Hourglass).size_3().flex_shrink_0())
+                .child(turning(
+                    Icon::new(AssetIcon::Hourglass).size_3().flex_shrink_0(),
+                ))
                 .child(hint(text, cx)),
         )
     }
@@ -198,6 +200,7 @@ impl AgentPanel {
     }
 
     fn render_ending(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let hourglass = Icon::new(AssetIcon::Hourglass).size_3p5();
         let element = match self.ending.as_ref()? {
             Ending::Replied(reply) => {
                 let mut column = v_flex().gap_3();
@@ -242,7 +245,12 @@ impl AgentPanel {
                     h_flex()
                         .h(px(NOTICE_LINE))
                         .flex_shrink_0()
-                        .child(Icon::new(AssetIcon::Hourglass).size_3p5()),
+                        .child(if self.is_busy() {
+                            turning(hourglass).into_any_element()
+                        } else {
+                            // The message can stay after the work ends.
+                            hourglass.into_any_element()
+                        }),
                 )
                 .child(div().flex_1().min_w_0().child(message.clone()))
                 .into_any_element(),

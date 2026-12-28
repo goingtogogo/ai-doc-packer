@@ -42,6 +42,8 @@ use std::time::Instant;
 use gpui_kit::component::TitleBar;
 use gpui_kit::{App, AppContext as _, TaskExt as _};
 
+use objc2_app_kit::NSWorkspace;
+
 use library::Library;
 use workspace::Workspace;
 
@@ -58,6 +60,10 @@ fn main() {
             gpui_kit::init(cx);
             theme::apply(cx);
             dock_icon::set();
+            // GPUI has the switch, but doesn't read the macOS setting itself.
+            cx.set_reduce_motion(
+                NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion(),
+            );
             keymap::bind_keys(cx);
             cx.on_action(|_: &keymap::Quit, cx| cx.quit());
             quit_event::listen(cx);
