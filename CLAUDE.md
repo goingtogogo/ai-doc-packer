@@ -48,6 +48,7 @@ both). `npm run eval:golden -- --live` (evals/README.md) calls the live model: o
 - **Privacy:** read only folders the user added, and files the user drags in from Finder.
   Telemetry and traces carry metadata only: never document text, names, paths or filenames.
   API keys live in macOS Keychain, never in files, logs or tests.
+  No test may reach the real key: app tests panic if they try, CLI tests use an empty service.
 - **Money:** tests and CI never call a live model provider. Use the mock provider or
   `--replay evals/cassettes/`. Live eval runs are started by the owner only.
 - **Data:** the repo holds synthetic documents only. Never commit real personal documents.

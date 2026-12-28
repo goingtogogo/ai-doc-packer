@@ -427,7 +427,6 @@ fn live_planner_with_the_test_key_service_reads_no_key() {
     let config = setup.tmp.path().join("dead-port.toml");
     fs::write(&config, "base_url = \"http://127.0.0.1:1\"\n").unwrap();
     let output = docpack()
-        .env("AIDM_KEYCHAIN_SERVICE", NO_KEY_SERVICE)
         .args(["pack", "uk-visa", "--as-of", "2026-12-10", "--owner", "P"])
         .args(["--json", "--provider", "live", "--db"])
         .arg(&setup.db)

@@ -9,7 +9,10 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 pub fn docpack() -> Command {
-    Command::cargo_bin("docpack").expect("docpack binary not built")
+    let mut cmd = Command::cargo_bin("docpack").expect("docpack binary not built");
+    // No test may reach the real key, also one that runs `--provider live` by mistake.
+    cmd.env("AIDM_KEYCHAIN_SERVICE", NO_KEY_SERVICE);
+    cmd
 }
 
 /// A §7.3 reply. `dates` = [issue, expiry, period start, period end].
