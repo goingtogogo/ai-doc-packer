@@ -2,7 +2,8 @@
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
-    Bounds, ExternalPaths, FileDropEvent, MouseButton, ScaledPixels, ScrollDelta, ScrollEvent,
+    Bounds, Corners, ExternalPaths, FileDropEvent, MouseButton, ScaledPixels, ScrollDelta,
+    ScrollEvent,
 };
 
 use super::form_tests::NAME;
@@ -183,19 +184,34 @@ impl TestWindow {
         self.cx.update(|window, cx| window.render_frame(cx));
     }
 
-    /// The boxes drawn in the mark's colour. None has round corners or a border.
-    fn painted_marks(&mut self) -> Vec<Bounds<ScaledPixels>> {
+    /// The boxes drawn in the mark's colour, with their corners. None has a border.
+    fn painted_marks(&mut self) -> Vec<(Bounds<ScaledPixels>, Corners<ScaledPixels>)> {
         self.cx.update(|window, cx| {
             let colour = cx.theme().drop_target.into();
             let quads = window.painted_quads().into_iter();
-            let marks = quads.filter(|quad| quad.background == colour);
+            let mut marks: Vec<(Bounds<ScaledPixels>, Corners<ScaledPixels>)> = Vec::new();
+            for quad in quads.filter(|quad| quad.background == colour) {
+                assert_eq!(quad.border_widths, Default::default());
+                // GPUI draws a rounded box in parts with the same bounds: first a square inside.
+                marks.pop_if(|(bounds, _)| *bounds == quad.bounds);
+                marks.push((quad.bounds, quad.corner_radii));
+            }
             marks
-                .map(|mark| {
-                    assert_eq!(mark.corner_radii, Default::default());
-                    assert_eq!(mark.border_widths, Default::default());
-                    mark.bounds
-                })
-                .collect()
+        })
+    }
+
+    /// The corners of a box that is rounded at the top, the bottom, or both.
+    fn corners(&mut self, top: bool, bottom: bool) -> Corners<ScaledPixels> {
+        self.cx.update(|window, cx| {
+            let round = cx.theme().radius.scale(window.scale_factor());
+            assert!(round > ScaledPixels::default());
+            let radius = |rounded| if rounded { round } else { Default::default() };
+            Corners {
+                top_left: radius(top),
+                top_right: radius(top),
+                bottom_left: radius(bottom),
+                bottom_right: radius(bottom),
+            }
         })
     }
 
@@ -413,14 +429,14 @@ fn dragging_inside_the_list_moves_only_onto_a_line(cx: &mut TestAppContext) {
     assert!(!window.path_of("b.pdf").exists());
 }
 
-/// Both kinds of drag draw the folder and what is in it as one block.
+/// Both kinds of drag draw the folder and what is in it as one block, rounded on the outside.
 #[gpui_kit::test]
 fn the_marked_folder_is_one_block(cx: &mut TestAppContext) {
     let mut window = TestWindow::open(cx, WIDE);
     let visa = window.line("visa");
-    window.cx.simulate_click(visa, Modifiers::default());
+    window.drop_at(&Finder::with(&["d.pdf"]), visa);
     let (b, c) = (window.line("b.pdf"), window.line("visa/c.pdf"));
-    let folder = window.paths(&["visa", "visa/c.pdf"]);
+    let folder = window.paths(&["visa", "visa/c.pdf", "visa/d.pdf"]);
 
     let finder = Finder::with(&["new.pdf"]);
     window.drag_in(&finder, c);
@@ -433,8 +449,25 @@ fn the_marked_folder_is_one_block(cx: &mut TestAppContext) {
     let from_list = window.painted_marks();
 
     assert_eq!(from_finder, from_list);
-    assert_eq!(from_list.len(), 2);
-    assert_eq!(from_list[0].bottom(), from_list[1].top());
+    let corners: Vec<_> = from_list.iter().map(|(_, corners)| *corners).collect();
+    let first = window.corners(true, false);
+    let inside = window.corners(false, false);
+    let last = window.corners(false, true);
+    assert_eq!(corners, [first, inside, last]);
+    for pair in from_list.windows(2) {
+        assert_eq!(pair[0].0.bottom(), pair[1].0.top());
+    }
+}
+
+#[gpui_kit::test]
+fn a_marked_line_on_its_own_has_four_round_corners(cx: &mut TestAppContext) {
+    let mut window = TestWindow::open(cx, WIDE);
+    let (b, visa) = (window.line("b.pdf"), window.line("visa"));
+    window.drag_inside(b, visa);
+    assert_eq!(window.marked(), window.paths(&["visa"]));
+    let marks = window.painted_marks();
+    assert_eq!(marks.len(), 1);
+    assert_eq!(marks[0].1, window.corners(true, true));
 }
 
 #[gpui_kit::test]
