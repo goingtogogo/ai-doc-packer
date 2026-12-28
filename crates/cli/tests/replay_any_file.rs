@@ -160,7 +160,6 @@ fn chosen(answer: &Answer) -> Vec<(String, &'static str)> {
 }
 
 #[test]
-#[ignore = "needs evals/cassettes/any-file: see evals/cassettes/README.md"]
 fn the_filled_form_goes_in_the_pack_and_no_other_file_does() {
     let answer = replayed("a pack that includes my filled form and right to rent");
 
@@ -169,7 +168,6 @@ fn the_filled_form_goes_in_the_pack_and_no_other_file_does() {
 }
 
 #[test]
-#[ignore = "needs evals/cassettes/any-file: see evals/cassettes/README.md"]
 fn an_expired_passport_asked_for_by_name_goes_in_and_the_reply_says_it_expired() {
     let answer = replayed("a pack with passport-old.pdf and my right to rent");
 
@@ -187,7 +185,6 @@ fn an_expired_passport_asked_for_by_name_goes_in_and_the_reply_says_it_expired()
 }
 
 #[test]
-#[ignore = "needs evals/cassettes/any-file: see evals/cassettes/README.md"]
 fn a_request_that_fits_two_files_gets_a_question_that_names_both() {
     let answer = replayed("a pack with my tenancy application form and right to rent");
 

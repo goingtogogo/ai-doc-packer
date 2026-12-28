@@ -204,7 +204,7 @@ the same checks (`cargo fmt`, `clippy`, `test`, and `npm` checks in `fixtures/` 
   missing recording is an error, never a silent live call. A recording folder can hold
   the date and owner it was recorded with, so a replay that is given neither uses those.
   Today `v1/` holds classify and picture recordings, and `crates/cli/tests/replay_v1.rs`
-  replays them over the fake corpus. Agent chats are not recorded yet.
+  replays them over the fake corpus. Of the agent's chats, three are recorded.
 - **Golden set.** A small set of hand-checked cases in `evals/golden/cases.json`, on fake
   documents only. Four kinds: classify a file, answer a question, refuse an off-topic
   question, build a pack. The agent may take a different path each time, so each case

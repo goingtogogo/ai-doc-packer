@@ -18,7 +18,8 @@ is a hash, so no name ever appears in a cassette file.
 
 Classify and vision keys have no scope. A key with no scope hashes exactly as it did before
 scopes existed, so `v1/` keeps its file names and still replays.
-Agent cassettes have not been recorded yet: replaying a pack or a question misses.
+The only agent cassettes are in [any-file](#any-file): replaying any other pack or question
+misses.
 
 Recording never replaces an existing cassette: it skips it and counts it. To record a key
 again, delete its file first.
@@ -62,7 +63,7 @@ cargo test && cargo test -p doc-packer
 
 Then update the model, the date and the cassette counts in the first paragraph under `## v1`.
 
-## any-file (not recorded yet)
+## any-file
 
 Three agent runs on `fixtures/any-file` for #167: the owner's request, an expired passport
 asked for by name, and a request that fits two files, so the chat must ask. The labels come
@@ -86,12 +87,11 @@ for QUESTION in "a pack that includes my filled form and right to rent" \
     --db /tmp/any-file.sqlite --config /tmp/no-such-provider.toml --json \
     --provider live --record evals/cassettes/any-file
 done
-cargo test -p doc-packer-cli --test replay_any_file -- --ignored
+cargo test -p doc-packer-cli --test replay_any_file
 )
 ```
 
 The block stops at the first command that fails. The config file does not exist on purpose, so
 your own `provider.toml` is not used. Recording never replaces a cassette, so an earlier try is
 deleted first. The last command checks the recording with no live call. If it fails, delete
-`evals/cassettes/any-file`: those answers are not what we want to keep. Once it passes, remove
-the three `#[ignore]` lines in `crates/cli/tests/replay_any_file.rs`.
+`evals/cassettes/any-file`: those answers are not what we want to keep.
