@@ -18,7 +18,9 @@ use doc_packer_core::pricing::Pricing;
 use doc_packer_core::provider::{Provider, ProviderConfig};
 use doc_packer_core::telemetry::{Step, TraceContext};
 
+use crate::backend::Backend;
 use crate::footer::{Cause, FooterMessage};
+use crate::local_model::LocalModel;
 use crate::meter::SessionMeter;
 use crate::pipeline::{Event, RunInput};
 use crate::user_actions::count_text;
@@ -29,8 +31,26 @@ pub struct ClassifySetup {
     /// The app's cache folder, for rendered PDF pages and converted HEIC images.
     pub cache_dir: PathBuf,
     pub config: ProviderConfig,
+    /// Set when the user chose the model on this Mac; `config` is for it then.
+    pub local_model: Option<LocalModel>,
     /// The status bar's numbers; shared by every run of this app session.
     pub meter: Arc<SessionMeter>,
+}
+
+impl ClassifySetup {
+    /// Blocks while the Keychain asks or Qwen starts, so call it on a background thread. If
+    /// Qwen can't start that is an error, never a reason to send anything to Nebius.
+    pub fn provider(
+        &self,
+        backend: &Backend,
+        keychain_service: Option<&str>,
+        stop: &AtomicBool,
+    ) -> anyhow::Result<Provider> {
+        match &self.local_model {
+            Some(local) => local.provider(stop),
+            None => backend.provider(&self.config, keychain_service),
+        }
+    }
 }
 
 /// How the steps before the agent ended.

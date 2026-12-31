@@ -112,6 +112,7 @@ fn soak_a_long_session() {
             classify: ClassifySetup {
                 cache_dir: data.path().join("cache"),
                 config: ProviderConfig::default(),
+                local_model: None,
                 meter: Arc::new(SessionMeter::default()),
             },
             files: crate::follow::Follower::default().within_limit(),

@@ -20,6 +20,15 @@ pub const DEFAULT_MODEL: &str = "deepseek-ai/DeepSeek-V4.1-Flash-1017";
 /// The fallback chain's secondary model (spec §7 "Fallback chain").
 pub const DEFAULT_SECONDARY_MODEL: &str = "nvidia/Nemotron-3.5-Super-VL";
 
+/// The model that runs on this Mac (ADR 0011).
+pub const LOCAL_MODEL: &str = "local-qwen3.5-4b";
+
+/// The same model: with a name of its own, the traces show which try answered.
+const LOCAL_SECONDARY_MODEL: &str = "local-qwen3.5-4b-secondary";
+
+/// A laptop can need minutes for a long scan.
+const LOCAL_TIMEOUT_SECS: u64 = 600;
+
 /// Primary-model timeout from the fallback chain (spec §7).
 pub const DEFAULT_TIMEOUT_SECS: u64 = 20;
 
@@ -97,6 +106,24 @@ impl RoleConfig {
             max_tokens: SCHEMA_MAX_TOKENS,
             timeout_secs: DEFAULT_TIMEOUT_SECS,
             extra: Map::new(),
+        }
+    }
+
+    /// The model on this Mac. Thinking is off: with it, a simple question took minutes.
+    fn local(model: &str, sampling: Value) -> RoleConfig {
+        let mut extra = Map::new();
+        if let Value::Object(fields) = sampling {
+            extra.extend(fields);
+        }
+        extra.insert(
+            "chat_template_kwargs".to_string(),
+            json!({ "enable_thinking": false }),
+        );
+        RoleConfig {
+            model: model.to_string(),
+            max_tokens: SCHEMA_MAX_TOKENS,
+            timeout_secs: LOCAL_TIMEOUT_SECS,
+            extra,
         }
     }
 
@@ -216,6 +243,22 @@ impl ProviderConfig {
         };
         config.validate()?;
         Ok(config)
+    }
+
+    /// For the model on this Mac. The app starts it on a free port, so the address here only
+    /// says that nothing leaves the computer.
+    pub fn local() -> ProviderConfig {
+        let exact = json!({ "temperature": 0 });
+        ProviderConfig {
+            base_url: "http://127.0.0.1/v1".to_string(),
+            classify: RoleConfig::local(LOCAL_MODEL, exact.clone()),
+            plan: RoleConfig::local(
+                LOCAL_MODEL,
+                json!({ "temperature": 0.7, "top_p": 0.8, "top_k": 20 }),
+            ),
+            vision: RoleConfig::local(LOCAL_MODEL, exact.clone()),
+            secondary: RoleConfig::local(LOCAL_SECONDARY_MODEL, exact),
+        }
     }
 
     /// The settings for one role.
@@ -358,6 +401,27 @@ mod tests {
             assert_eq!(settings.timeout_secs, 20);
             assert!(settings.extra.is_empty());
         }
+    }
+
+    #[test]
+    fn the_local_config_never_leaves_this_mac_and_costs_nothing() {
+        let config = ProviderConfig::local();
+        assert!(config.runs_on_this_mac());
+        assert!(config.validate().is_ok());
+        let prices = crate::pricing::Pricing::bundled().unwrap();
+        for settings in [
+            &config.classify,
+            &config.plan,
+            &config.vision,
+            &config.secondary,
+        ] {
+            assert!(settings.model.starts_with("local-"), "{}", settings.model);
+            let thinking = &settings.extra["chat_template_kwargs"]["enable_thinking"];
+            assert_eq!(thinking, &json!(false));
+            assert_eq!(prices.cost_usd(&settings.model, 1000, 1000, 1), Some(0.0));
+        }
+        assert_eq!(config.plan.extra["temperature"], json!(0.7));
+        assert_eq!(config.classify.extra["temperature"], json!(0));
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! The app's settings (`app.toml`): added folders, the owner's name and the background. The API key stays
+//! The app's settings (`app.toml`): added folders, the owner's name, the AI model and the background. The API key stays
 //! in Keychain, and core's provider config is never touched here.
 
 use std::path::{Path, PathBuf};
@@ -9,6 +9,17 @@ use serde::{Deserialize, Serialize};
 const SETTINGS_FILE_NAME: &str = "app.toml";
 const DB_FILE_NAME: &str = "index.sqlite";
 
+/// Which AI model reads the documents and answers in the chat.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelChoice {
+    /// DeepSeek at Nebius, or what `provider.toml` says.
+    #[default]
+    Hosted,
+    /// Qwen, started by the app (`local_model`).
+    ThisMac,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 // A field missing from the file (an older version wrote it) takes its default.
 #[serde(default)]
@@ -17,6 +28,7 @@ pub struct Settings {
     /// removes rows outside the roots it is given.
     pub folders: Vec<PathBuf>,
     pub owner_name: String,
+    pub model: ModelChoice,
     /// The user has seen and accepted the first-run notice that documents are sent to the
     /// model provider (spec §11), so it is not shown again.
     pub provider_notice_acknowledged: bool,
@@ -82,6 +94,7 @@ mod tests {
         let settings = Settings {
             folders: vec![PathBuf::from("/tmp/a"), PathBuf::from("/tmp/b")],
             owner_name: "Alex Example".into(),
+            model: ModelChoice::ThisMac,
             provider_notice_acknowledged: true,
             background_colour: Some(62),
             background_grain: Some(0),
@@ -106,6 +119,7 @@ mod tests {
         assert_eq!(settings.owner_name, "Alex Example");
         assert!(settings.folders.is_empty());
         assert_eq!(settings.background_colour, None);
+        assert_eq!(settings.model, ModelChoice::Hosted);
         // An older file has no answer stored: the notice shows.
         assert!(!settings.provider_notice_acknowledged);
     }

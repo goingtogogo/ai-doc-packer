@@ -34,3 +34,14 @@ image = 0.0
 prompt = 0.0000003
 completion = 0.0000012
 image = 0.0
+
+# The model on this Mac (ADR 0011): free to use.
+[models."local-qwen3.5-4b"]
+prompt = 0.0
+completion = 0.0
+image = 0.0
+
+[models."local-qwen3.5-4b-secondary"]
+prompt = 0.0
+completion = 0.0
+image = 0.0

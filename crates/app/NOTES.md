@@ -34,7 +34,8 @@ CLI indexed from other folders are dropped on the app's next run.
   model call waits for the first-run notice (`notice_gate`, a `Provider::with_before_send`
   hook); accepting it is stored in
   `app.toml` (`provider_notice_acknowledged`), so it shows once.
-  A model on this Mac (`base_url` is localhost) gets no notice and no key: nothing is sent out.
+  A model on this Mac gets no notice and no key: nothing is sent out. `local_model.rs` starts
+  Qwen when a run needs it and stops it with the app (ADR 0011).
   The last plan shown goes with the next message, so the user can change it by chat.
 
 Environment variables:
@@ -46,6 +47,7 @@ Environment variables:
   folder's `defaults.toml` is used, else today. Live runs always use today.
 - `AIDM_PACKS_DIR=<dir>`: where pack YAML files are read; default the repo's `packs/`.
 - `AIDM_KEYCHAIN_SERVICE=<name>`: the Keychain item the live key is read from.
+- `AIDM_LOCAL_MODEL_DIR=<dir>`: the folder with Qwen's two files; default `~/models/Qwen3.5-4B-GGUF`.
 - `AIDM_THEME=<name>`: a built-in theme to use instead of `macOS Classic Light`, e.g.
   `Hybrid Light`.
 

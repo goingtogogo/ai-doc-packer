@@ -40,7 +40,6 @@ a pack folder, and copies the files after you approve — with undo.
 - Folder reorganisation (stretch, §13).
 - Windows/Linux builds (code should not block them, but only macOS is shipped).
 - Cloud sync, accounts, multi-user, mobile.
-- Local model inference (provider trait allows it later).
 - Filling in application forms or uploading documents anywhere.
 
 ## 4. Users and core flows
@@ -183,8 +182,8 @@ Principles: minimal chrome, keyboard-first, instant. No branding work in MVP bey
 - **Right-click menu:** on a line or the selection: Add to Chat (paths inside their added
   folder go into the agent input), Open in Quick Look `⌘Y`, Reveal in Finder `⌥⌘R`, Copy/Cut/Paste,
   Copy Path `⌥⌘C`, Rename. ⌘C also puts the files on the macOS pasteboard.
-- **Settings:** owner name, provider base URL, API key (stored in macOS
-  Keychain), model per role, telemetry upload on/off (off by default), and a note that zero
+- **Settings:** owner name, AI model (DeepSeek at Nebius, or Qwen on this Mac, ADR 0011), API key
+  (stored in macOS Keychain; not shown for Qwen), telemetry upload on/off (off by default), and a note that zero
   data retention must be on for the user's own key (§11).
 
 Performance budgets: cold start < 500 ms to first frame; file list scroll 120 fps on 10k rows;
@@ -461,7 +460,8 @@ direct image classify; small vs large model for classify).
   are watched for changes only while the app is open.
 - New files found this way are sent for labelling only if the user has accepted the first-run
   notice. For more than 20 at once, the app asks first.
-- Document content goes to the configured model provider; the app says so on first run and
+- With the model on this Mac (ADR 0011) document content never leaves the computer.
+- Otherwise document content goes to the configured model provider; the app says so on first run and
   shows the provider in the status bar. Text is preferred over images where a text layer exists.
 - **Retention:** Nebius keeps inputs and outputs by default (for speculative decoding);
   zero data retention (ZDR) is an opt-in account setting. The owner turns ZDR on before any
@@ -500,7 +500,7 @@ direct image classify; small vs large model for classify).
 
 1. **Reorganise suggestions** — group documents (by type / person / year) and propose a structure;
    eval with pairwise F1 against ground-truth groups.
-2. Local provider (Ollama) behind the same trait, with an eval comparison.
+2. Download the model for this Mac from the app (ADR 0011).
 3. Embeddings for semantic search / near-duplicate detection.
 4. Signed + notarised macOS build.
 

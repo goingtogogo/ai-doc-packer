@@ -1,10 +1,12 @@
-//! The Settings view (⌘,): owner name, the API key, the added folders, and the background.
+//! The Settings view (⌘,): owner name, the AI model, the API key, the added folders, and the
+//! background.
 
 use std::path::PathBuf;
 
 use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::radio::{Radio, RadioGroup};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::{Disableable as _, Icon, h_flex, v_flex};
 use gpui_kit::{
@@ -17,11 +19,21 @@ use doc_packer_core::provider::{ApiKey, KeyError, KeychainKeySource};
 use crate::assets::APP_ICON;
 use crate::backend::key_source;
 use crate::library::Library;
+use crate::local_model::what_is_missing;
 use crate::rows::short_folder;
+use crate::settings::ModelChoice;
 use crate::theme::{Appearance, color, to_percent, tokens};
 use crate::ui::hint;
 
+/// In the order Settings shows them.
+const MODELS: [(ModelChoice, &str); 2] = [
+    (ModelChoice::Hosted, "DeepSeek, at Nebius (faster)"),
+    (ModelChoice::ThisMac, "Qwen, on this Mac (private)"),
+];
+
 pub enum SettingsEvent {
+    /// The root checks that nothing runs first.
+    ModelChosen(ModelChoice),
     /// The root checks that no agent run uses the index first.
     RemoveFolder(PathBuf),
     /// Done: the root hands the keyboard back to the list.
@@ -264,7 +276,9 @@ impl Render for SettingsView {
                         ),
                 ),
             )
-            .child(self.render_key(cx))
+            .child(self.render_model(cx))
+            // The model on this Mac needs no key.
+            .children((self.model(cx) == ModelChoice::Hosted).then(|| self.render_key(cx)))
             .child(section(AssetIcon::Folder, "Folders").child(self.render_folders(cx)))
             .child(
                 section(AssetIcon::Palette, "Background")
@@ -278,6 +292,44 @@ impl Render for SettingsView {
 }
 
 impl SettingsView {
+    fn model(&self, cx: &App) -> ModelChoice {
+        self.library.read(cx).settings().model
+    }
+
+    /// Who reads the documents. A click while the app is busy changes nothing, and the footer
+    /// says why.
+    fn render_model(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let chosen = self.model(cx);
+        let about = match chosen {
+            ModelChoice::Hosted => {
+                "The text and pictures of your documents are sent to Nebius.".to_string()
+            }
+            ModelChoice::ThisMac => what_is_missing().unwrap_or_else(|| {
+                "Your documents never leave this Mac. Answers are slower, and the first one \
+                 takes about half a minute."
+                    .to_string()
+            }),
+        };
+        let group = RadioGroup::vertical("model")
+            .selected_index(MODELS.iter().position(|(model, _)| *model == chosen))
+            .children(MODELS.map(|(model, label)| {
+                Radio::new(match model {
+                    ModelChoice::Hosted => "model-hosted",
+                    ModelChoice::ThisMac => "model-this-mac",
+                })
+                .label(label)
+            }))
+            .on_change(cx.listener(|_, index: &usize, _, cx| {
+                if let Some((model, _)) = MODELS.get(*index) {
+                    cx.emit(SettingsEvent::ModelChosen(*model));
+                }
+            }));
+        section(AssetIcon::Sparkles, "AI model")
+            .child(group)
+            .child(hint(about, cx))
+            .child(hint("Changing it starts a new chat.", cx))
+    }
+
     /// The API key row: a masked field, Save and Remove, and whether a key is stored.
     fn render_key(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let state = if self.key_busy {

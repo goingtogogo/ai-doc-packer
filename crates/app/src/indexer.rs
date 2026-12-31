@@ -250,9 +250,20 @@ pub fn run_classify(
         });
     }
     job.total.store(files.len(), Ordering::Relaxed);
-    let provider = run
-        .backend
-        .provider(&run.setup.config, run.keychain_service.as_deref())?;
+    let keychain_service = run.keychain_service.as_deref();
+    let provider = match run
+        .setup
+        .provider(&run.backend, keychain_service, &job.stop)
+    {
+        // Cancel while the model on this Mac was starting.
+        Err(_) if job.stop.load(Ordering::Relaxed) => {
+            return Ok(ClassifyOutcome::Stopped {
+                rows: load_rows(&db, home)?,
+                left: files.len(),
+            });
+        }
+        provider => provider?,
+    };
     let pricing = Pricing::bundled().context("cannot read the bundled prices")?;
     // The gate asks before the meter counts, so a request the user refused is never counted.
     let metered = metered(
@@ -318,6 +329,7 @@ pub fn canonical_folders(chosen: &[PathBuf]) -> anyhow::Result<Vec<PathBuf>> {
 mod tests {
     use super::*;
     use crate::follow::Follower;
+    use crate::local_model::LocalModel;
     use crate::meter::SessionMeter;
     use crate::rows::Confidence;
     use doc_packer_core::classify::Classification;
@@ -537,6 +549,7 @@ mod tests {
             setup: ClassifySetup {
                 cache_dir: cache.to_path_buf(),
                 config: ProviderConfig::default(),
+                local_model: None,
                 meter: Arc::new(SessionMeter::default()),
             },
             // Holds no key: a stray live call fails instead of using the owner's key.
@@ -588,6 +601,28 @@ mod tests {
             ClassifyOutcome::Finished { problem: None, .. }
         ));
         assert!(!run.consent.is_waiting());
+    }
+
+    #[test]
+    fn a_model_on_this_mac_that_cannot_start_leaves_the_files_for_later() {
+        let docs = corpus_docs();
+        let data = TempDir::new().unwrap();
+        let db_path = data.path().join("index.sqlite");
+        run_index(&db_path, &roots(&docs), &IndexJob::default(), None).unwrap();
+        // In tests its files are never found.
+        let mut run = classify_run(Backend::Live, Consent::default(), data.path());
+        run.setup.config = ProviderConfig::local();
+        run.setup.local_model = Some(LocalModel::default());
+
+        let job = IndexJob::classifying();
+        assert!(run_classify(&db_path, &run, &job, None).is_err());
+        // No keyword label is stored, which would never be asked about again.
+        let left = run.files.pick(&open_db(&db_path).unwrap()).unwrap();
+        assert_eq!(left.len(), 2);
+
+        job.request_stop();
+        let stopped = run_classify(&db_path, &run, &job, None).unwrap();
+        assert!(matches!(stopped, ClassifyOutcome::Stopped { left: 2, .. }));
     }
 
     #[test]

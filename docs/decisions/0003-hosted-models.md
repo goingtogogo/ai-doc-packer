@@ -20,7 +20,7 @@ URL and key works) behind an `LlmProvider` trait, with separate roles: `classify
 - Public Nebius endpoints are not pinned to the EU (Region "Global"); only dedicated
   endpoints are, and they don't fit the budget. Accepted risk; revisit if EU-only processing
   becomes a requirement.
-- A local provider (Ollama) can plug in later (stretch).
+- A local model can be chosen in Settings since [0011](0011-model-on-this-mac.md).
 - **Week-1 spike (done, #2):** GO with one model, `MiniMaxAI/MiniMax-M3.1-Flash`, for all
   three roles; `Qwen/Qwen3.8-27B` (thinking off) is the fallback secondary. Spec §7, §9 and
   §11 carry the results.

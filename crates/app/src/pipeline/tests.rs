@@ -124,6 +124,7 @@ fn setup() -> Setup {
         classify: ClassifySetup {
             cache_dir: data.path().join("cache"),
             config: ProviderConfig::default(),
+            local_model: None,
             meter: Arc::new(SessionMeter::default()),
         },
         files: crate::follow::Follower::default().within_limit(),
@@ -888,6 +889,7 @@ fn a_message_after_a_folder_was_classified_goes_straight_to_the_agent() {
         setup: ClassifySetup {
             cache_dir: input.classify.cache_dir.clone(),
             config: ProviderConfig::default(),
+            local_model: None,
             meter: input.classify.meter.clone(),
         },
         keychain_service: None,
