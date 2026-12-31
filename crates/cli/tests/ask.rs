@@ -33,7 +33,7 @@ fn ask_prints_the_answer_and_the_documents_it_cites() {
     let out: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(
         keys(&out),
-        ["answer", "as_of", "documents", "turns", "undo"]
+        ["answer", "as_of", "documents", "pack", "turns", "undo"]
     );
     assert_eq!(out["undo"], Value::Null);
     assert_eq!(out["as_of"], "2026-12-10");
@@ -56,6 +56,50 @@ fn ask_prints_the_answer_and_the_documents_it_cites() {
             .unwrap()
             .ends_with("b-passport-old.pdf")
     );
+}
+
+#[test]
+fn a_second_message_sees_the_first_answer_and_comes_last() {
+    let setup = Setup::new(true);
+    let reply = |text: &str| {
+        json!({
+            "kind": "reply", "content": text, "finish_reason": "stop",
+            "usage": { "input_tokens": 900, "output_tokens": 30 }
+        })
+    };
+    let script = setup.script(json!([reply("First."), reply("Second.")]));
+    let output = docpack()
+        .args(["ask", "When does it expire?", "--then", "and the old one?"])
+        .args(["--owner", "Priya Example", "--as-of", "2026-12-10"])
+        .args(["--json", "--provider", "mock", "--mock-script"])
+        .arg(&script)
+        .arg("--packs-dir")
+        .arg(repo_packs())
+        .arg("--config")
+        .arg(setup.tmp.path().join("provider.toml"))
+        .arg("--db")
+        .arg(&setup.db)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", stderr(&output));
+    let out: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(out["answer"], "Second.");
+    assert_eq!(out["earlier"][0]["answer"], "First.");
+}
+
+#[test]
+fn a_history_file_that_is_no_list_of_turns_is_refused() {
+    let setup = Setup::new(true);
+    let history = setup.tmp.path().join("history.json");
+    fs::write(&history, r#"{"user": "hello"}"#).unwrap();
+    let output = docpack()
+        .args(["ask", "and the old one?", "--owner", "Priya Example"])
+        .args(["--provider", "live", "--history"])
+        .arg(&history)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stderr(&output).contains("not a list of turns"));
 }
 
 #[test]

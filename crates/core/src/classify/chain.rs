@@ -14,14 +14,15 @@ use crate::provider::{ErrorKind, JsonSchema, Message, Provider, ProviderError, R
 use crate::telemetry::{TraceContext, traced_chat};
 use crate::types::{DocType, DocumentFields};
 
+use super::dates::dates_in;
 use super::heuristic::classify_heuristic;
 
 /// The classify prompt. Built into the binary so a missing file can never change what is
 /// sent; a new prompt is a new file (`v2.md`) and a new version id.
-pub const CLASSIFY_PROMPT: &str = include_str!("../../../../prompts/classify/v2.md");
+pub const CLASSIFY_PROMPT: &str = include_str!("../../../../prompts/classify/v3.md");
 
 /// Recorded in every request, trace and cassette key built from `CLASSIFY_PROMPT`.
-pub const CLASSIFY_PROMPT_VERSION: &str = "classify-v2";
+pub const CLASSIFY_PROMPT_VERSION: &str = "classify-v3";
 
 /// Sent after the model's own invalid reply on the repair retry.
 pub const REPAIR_INSTRUCTION: &str = "Your last reply was not valid JSON that matches the \
@@ -107,14 +108,19 @@ impl Classifier<'_> {
         trace: &TraceContext,
         on_token: &mut dyn FnMut(&str) -> ControlFlow<()>,
     ) -> Result<Classification, ClassifyError> {
-        let messages = vec![Message::system(CLASSIFY_PROMPT), Message::user(text)];
+        let dates = dates_in(text);
+        let messages = vec![
+            Message::system(CLASSIFY_PROMPT),
+            Message::user(message_with_dates(text, &dates)),
+        ];
 
         // Level 0: the primary model.
         let level_0 = trace.clone().with_fallback_level(0);
-        let (kind, reply) = match self.hop(db, self.primary, &messages, &level_0, on_token)? {
-            Hop::Answered(fields) => return Ok(model_answer(fields, 0, self.primary)),
-            Hop::Failed { kind, reply } => (kind, reply),
-        };
+        let (kind, reply) =
+            match self.hop(db, self.primary, &messages, &dates, &level_0, on_token)? {
+                Hop::Answered(fields) => return Ok(model_answer(fields, 0, self.primary)),
+                Hop::Failed { kind, reply } => (kind, reply),
+            };
 
         // Level 1: one retry of the primary, unless the reply was cut off.
         let retry = match (kind, reply) {
@@ -136,7 +142,9 @@ impl Classifier<'_> {
         };
         if let Some(retry) = retry {
             let level_1 = trace.clone().with_fallback_level(1);
-            if let Hop::Answered(fields) = self.hop(db, self.primary, &retry, &level_1, on_token)? {
+            if let Hop::Answered(fields) =
+                self.hop(db, self.primary, &retry, &dates, &level_1, on_token)?
+            {
                 return Ok(model_answer(fields, 1, self.primary));
             }
         }
@@ -145,7 +153,7 @@ impl Classifier<'_> {
         // chain allows one repair, and the heuristic is the next safety net.
         let level_2 = trace.clone().with_fallback_level(2);
         if let Hop::Answered(fields) =
-            self.hop(db, self.secondary, &messages, &level_2, on_token)?
+            self.hop(db, self.secondary, &messages, &dates, &level_2, on_token)?
         {
             return Ok(model_answer(fields, 2, self.secondary));
         }
@@ -180,11 +188,12 @@ impl Classifier<'_> {
         db: &IndexDb,
         role: &RoleConfig,
         messages: &[Message],
+        dates: &[NaiveDate],
         context: &TraceContext,
         on_token: &mut dyn FnMut(&str) -> ControlFlow<()>,
     ) -> Result<Hop, ClassifyError> {
         let mut request = role.request(messages.to_vec());
-        request.json_schema = Some(classification_schema());
+        request.json_schema = Some(classification_schema(dates));
         request.prompt_version = Some(CLASSIFY_PROMPT_VERSION.to_string());
 
         let (outcome, mut record) =
@@ -219,6 +228,17 @@ impl Classifier<'_> {
         db.insert_trace(&record)?;
         hop
     }
+}
+
+fn message_with_dates(text: &str, dates: &[NaiveDate]) -> String {
+    if dates.is_empty() {
+        return text.to_string();
+    }
+    let dates: Vec<String> = dates.iter().map(NaiveDate::to_string).collect();
+    format!(
+        "{text}\n\n---\nDates found in this document: {}",
+        dates.join(", ")
+    )
 }
 
 fn model_answer(fields: DocumentFields, level: u8, role: &RoleConfig) -> Classification {
@@ -276,10 +296,16 @@ struct WireReply {
 
 /// The strict `response_format` schema that passed in the provider spike. `doc_type`
 /// comes from `DocType::ALL`, so it can't drift from the enum.
-pub fn classification_schema() -> JsonSchema {
+pub fn classification_schema(dates: &[NaiveDate]) -> JsonSchema {
     let doc_types: Vec<&str> = DocType::ALL.iter().map(|t| t.as_str()).collect();
     let text_or_null = json!({ "type": ["string", "null"] });
-    let date_or_null = json!({ "type": ["string", "null"], "description": "YYYY-MM-DD" });
+    let mut date_or_null = json!({ "type": ["string", "null"], "description": "YYYY-MM-DD" });
+    // No date found may mean an odd format, so then any date is allowed.
+    if !dates.is_empty() {
+        let mut allowed: Vec<Value> = dates.iter().map(|date| json!(date)).collect();
+        allowed.push(Value::Null);
+        date_or_null["enum"] = Value::Array(allowed);
+    }
     let schema: Value = json!({
         "type": "object",
         "additionalProperties": false,

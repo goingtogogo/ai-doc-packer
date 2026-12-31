@@ -7,7 +7,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
-use doc_packer_core::agent::ChatTurn;
+use doc_packer_core::agent::{ChatTurn, ProposedPack};
 use doc_packer_core::packs::{Pack, Packs};
 use doc_packer_core::rules::OwnerProfile;
 use gpui_kit::component::input::{InputEvent, InputState};
@@ -71,7 +71,7 @@ pub struct RunSettings {
 
 /// How the last message ended.
 enum Ending {
-    Replied(Reply),
+    Replied(Box<Reply>),
     Stopped,
     Failed(String),
     /// Not an error: why a message can't start yet, or what to do first.
@@ -98,6 +98,8 @@ pub struct AgentPanel {
     transcript: Transcript,
     /// The exchanges so far, sent with each question so follow-ups work.
     history: Vec<ChatTurn>,
+    /// The last plan shown, for the next message to change.
+    plan: Option<ProposedPack>,
     /// The message the current run answers, for the history.
     asked: String,
     /// The Stop button of the current run.
@@ -182,6 +184,7 @@ impl AgentPanel {
             consent: Arc::new(Consent::default()),
             transcript: Transcript::default(),
             history: Vec::new(),
+            plan: None,
             asked: String::new(),
             stop: Arc::new(AtomicBool::new(false)),
             running: false,
@@ -219,12 +222,13 @@ impl AgentPanel {
             name: doc_packer_core::index::file_name(path),
             path: path.clone(),
         });
-        self.ending = Some(Ending::Replied(Reply {
+        self.ending = Some(Ending::Replied(Box::new(Reply {
             text: String::new(),
             card: None,
             links: links.collect(),
             undo: None,
-        }));
+            plan: None,
+        })));
         cx.notify();
     }
 
@@ -270,6 +274,7 @@ impl AgentPanel {
         self.markdown.update(cx, |md, cx| md.set_text("", cx));
         self.transcript = Transcript::default();
         self.history.clear();
+        self.plan = None;
         self.ending = None;
         self.file_note = None;
         self.pending_owner = None;

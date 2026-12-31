@@ -2,6 +2,7 @@
 //! model; `heuristic.rs` is the last hop and the no-LLM eval baseline.
 
 pub mod chain;
+pub(crate) mod dates;
 pub mod heuristic;
 
 pub use chain::{

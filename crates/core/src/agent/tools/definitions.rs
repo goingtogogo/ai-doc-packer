@@ -3,8 +3,8 @@
 use serde_json::{Value, json};
 
 use crate::agent::tools::{
-    CHECK_PACK, CLASSIFY_DOCUMENT, EXCERPT_CHARS, PROPOSE_PACK, READ_DOCUMENT, SEARCH_DOCUMENTS,
-    UNDO_LAST_APPLY,
+    CHANGE_PACK, CHECK_PACK, CLASSIFY_DOCUMENT, EXCERPT_CHARS, PROPOSE_PACK, READ_DOCUMENT,
+    SEARCH_DOCUMENTS, UNDO_LAST_APPLY,
 };
 use crate::types::DocType;
 
@@ -18,28 +18,44 @@ pub fn definitions() -> Vec<(&'static str, String, Value)> {
         "required": ["id"],
         "properties": { "id": { "type": "string" } }
     });
-    let item = json!({
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["requirement_id", "doc_ids", "rationale"],
-        "properties": {
-            "requirement_id": { "type": "string" },
-            "doc_ids": { "type": "array", "items": { "type": "string" } },
-            "rationale": { "type": "string" }
-        }
-    });
-    let pack_id = json!({ "type": "string", "description": "A pack id, e.g. uk-visa" });
+    let pack_id = json!({ "type": "string", "description": "`uk-visa` or `rental`, or the pack_id in the message" });
     let pack_types = json!({
         "type": "array",
         "description": "For a custom pack: the document types, one slot each",
         "items": { "type": "string", "enum": doc_types }
     });
+    let types_or_id: Vec<&str> = std::iter::once("photo_id")
+        .chain(doc_types.iter().copied())
+        .collect();
+    let asked_types = json!({
+        "type": "array",
+        "description": "For a custom pack: every kind of document the user listed. `photo_id` \
+                        is for the word \"ID\" only: for \"my passport\" give `passport`",
+        "items": { "type": "string", "enum": types_or_id }
+    });
     let files = json!({
         "type": "array",
         "description": "Ids of the exact documents the user asked for by name or description, \
-                        one slot each, whatever their type. One whose check fails goes in too, \
-                        with a warning. Give no item for them",
+                        such as \"my old passport\". Leave empty if they named none. \
+                        One whose check fails goes in too, with a warning",
         "items": { "type": "string" }
+    });
+    let asked_files = json!({
+        "type": "array",
+        "description": "Only the exact documents the user asked for, such as \"my old passport\". \
+                        Leave empty if they asked for the pack only: the rules choose its files",
+        "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["user_words", "id"],
+            "properties": {
+                "user_words": {
+                    "type": "string",
+                    "description": "The user's own words for this file, copied from their message"
+                },
+                "id": { "type": "string" }
+            }
+        }
     });
     vec![
         (
@@ -51,7 +67,7 @@ pub fn definitions() -> Vec<(&'static str, String, Value)> {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
-                    "doc_types": { "type": "array", "items": { "type": "string", "enum": doc_types } },
+                    "doc_types": { "type": "array", "items": { "type": "string", "enum": types_or_id } },
                     "text": { "type": "string", "description": "Words to find in the issuer, person, document text or file name. For a file name the user typed, that name alone. `name_match` lists the words that are in a document's file name; `whole_name` marks a document whose whole file name this is" },
                     "date_range": {
                         "type": "object",
@@ -59,7 +75,7 @@ pub fn definitions() -> Vec<(&'static str, String, Value)> {
                         "description": "Keeps documents with any date in the range",
                         "properties": { "from": date, "to": date }
                     },
-                    "person": { "type": "string", "description": "Part of the person's name" }
+                    "person": { "type": "string", "description": "The person's name, in any word order" }
                 }
             }),
         ),
@@ -77,9 +93,8 @@ pub fn definitions() -> Vec<(&'static str, String, Value)> {
         ),
         (
             CHECK_PACK,
-            "Run the deterministic rules for a pack (pack_id, or doc_types for a custom \
-             pack, and files for exact documents). Without items: what the rules alone pick for each slot. With items: \
-             the rule results for that choice. A `fail` is final."
+            "Show which files the rules choose for a pack, and what is missing. For questions \
+             about a pack. To build one, call propose_pack instead."
                 .to_string(),
             json!({
                 "type": "object",
@@ -87,26 +102,54 @@ pub fn definitions() -> Vec<(&'static str, String, Value)> {
                 "properties": {
                     "pack_id": pack_id,
                     "doc_types": pack_types,
-                    "files": files,
-                    "items": { "type": "array", "items": item }
+                    "files": files
                 }
             }),
         ),
         (
             PROPOSE_PACK,
-            "Show the plan to the user: one item per requirement of the pack (pack_id, or \
-             doc_types for a custom pack), and files for exact documents. Nothing is copied until the user clicks Apply."
+            "Build the pack and show the plan to the user. The rules choose the files, so give \
+             only the pack, and the exact files the user asked for, if any. Call it once per \
+             message: it finishes the job. Nothing is copied until the user clicks Apply."
                 .to_string(),
             json!({
                 "type": "object",
                 "additionalProperties": false,
-                "required": ["items"],
                 "properties": {
                     "pack_id": pack_id,
-                    "doc_types": pack_types,
-                    "files": files,
-                    "items": { "type": "array", "items": item },
+                    "doc_types": asked_types,
+                    "files": asked_files.clone(),
+                    "leave_out": {
+                        "type": "array",
+                        "description": "What the user does not want in the pack: for \"without the P60\", `p60`",
+                        "items": { "type": "string" }
+                    },
                     "target": { "type": "string", "description": "The folder the user named, if any" }
+                }
+            }),
+        ),
+        (
+            CHANGE_PACK,
+            "Change the plan that is on the user's screen. Give only what they want different: \
+             everything else stays. For \"my council tax bill instead of the energy bill, and no \
+             P60\": put_in [\"council_tax_bill\"], take_out [\"utility_bill\", \"p60\"]. \
+             Call it once with every change: it finishes the job."
+                .to_string(),
+            json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "put_in": {
+                        "type": "array",
+                        "description": "Kinds of document to put in. The rules choose the file",
+                        "items": { "type": "string", "enum": types_or_id }
+                    },
+                    "take_out": {
+                        "type": "array",
+                        "description": "What to take out: a document type, a slot or an id from the plan",
+                        "items": { "type": "string" }
+                    },
+                    "files": asked_files
                 }
             }),
         ),

@@ -4,7 +4,8 @@
 use std::collections::HashMap;
 
 use doc_packer_core::agent::tools::{
-    CHECK_PACK, CLASSIFY_DOCUMENT, PROPOSE_PACK, READ_DOCUMENT, SEARCH_DOCUMENTS, UNDO_LAST_APPLY,
+    CHANGE_PACK, CHECK_PACK, CLASSIFY_DOCUMENT, PROPOSE_PACK, READ_DOCUMENT, SEARCH_DOCUMENTS,
+    UNDO_LAST_APPLY,
 };
 use doc_packer_core::agent::{ChatTurn, shown_text};
 
@@ -127,47 +128,25 @@ pub fn tool_step(name: &str) -> (&'static str, String) {
         CLASSIFY_DOCUMENT => ("classify", "Classifying a document again"),
         CHECK_PACK => ("check", "Checking the pack's rules"),
         PROPOSE_PACK => ("plan", "Proposing a plan"),
+        CHANGE_PACK => ("plan", "Changing the plan"),
         UNDO_LAST_APPLY => ("undo", "Proposing an undo"),
         other => return ("tool", format!("Using `{other}`")),
     };
     (kind, label.to_string())
 }
 
-/// The exchange as the next question's history. A Plan card is named by its pack, so a
-/// follow-up ("use the newer bank statement") can propose the same pack again.
+/// The exchange as the next question's history. The plan itself goes with the question
+/// (`RunInput::plan`), so only its being there is said, when the rules wrote no text.
 pub fn history_turn(message: &str, reply: &Reply) -> ChatTurn {
-    let mut assistant = reply.text.trim().to_string();
-    if let Some(card) = &reply.card {
-        let pack = &card.pack;
-        let (files, slots): (Vec<_>, Vec<_>) = pack.requirements.iter().partition(|r| r.by_file);
-        let mut named = if pack.id != doc_packer_core::packs::CUSTOM_PACK_ID {
-            format!("pack_id {}", pack.id)
-        } else if slots.is_empty() {
-            "a custom pack".to_string()
-        } else {
-            let types: Vec<&str> = slots
-                .iter()
-                .flat_map(|req| req.doc_types.iter().map(|t| t.as_str()))
-                .collect();
-            format!("a custom pack with doc_types {}", types.join(", "))
-        };
-        // No ids: they change when files are added, and the wrong file must not slip in.
-        if !files.is_empty() {
-            named.push_str(&format!(
-                " and {} of the user's exact files; search for them again to propose it again",
-                files.len()
-            ));
-        }
-        let by = if card.warning.is_some() {
-            "picked by the rules only"
-        } else {
-            "proposed"
-        };
-        assistant.push_str(&format!("\n\n(Plan card shown: {named}, {by}.)"));
-    }
+    let text = reply.text.trim();
+    let assistant = if text.is_empty() && reply.card.is_some() {
+        "The plan is on your screen."
+    } else {
+        text
+    };
     ChatTurn {
         user: message.to_string(),
-        assistant: assistant.trim().to_string(),
+        assistant: assistant.to_string(),
     }
 }
 
@@ -175,8 +154,7 @@ pub fn history_turn(message: &str, reply: &Reply) -> ChatTurn {
 mod tests {
     use super::*;
     use crate::plan_card::PlanCard;
-    use doc_packer_core::packs::{Pack, Packs, parse_pack};
-    use doc_packer_core::types::DocType;
+    use doc_packer_core::packs::parse_pack;
 
     #[test]
     fn tool_calls_show_as_steps_between_the_text() {
@@ -278,58 +256,21 @@ mod tests {
     }
 
     #[test]
-    fn the_history_names_the_pack_of_a_plan_card() {
+    fn the_history_says_that_a_plan_without_text_was_shown() {
         let yaml = "id: rental\nname: Rental\nrequirements:\n  - id: p\n    label: P\n    \
                     doc_types: [passport]\n    count: 1\n    rules: []\n";
-        let reply = Reply {
-            text: "Here is your pack. ".to_string(),
-            card: Some(card(yaml, None)),
-            links: Vec::new(),
-            undo: None,
-        };
-        let turn = history_turn("Build my rental pack", &reply);
-        assert_eq!(turn.user, "Build my rental pack");
-        assert_eq!(
-            turn.assistant,
-            "Here is your pack.\n\n(Plan card shown: pack_id rental, proposed.)"
-        );
-
-        let custom = yaml.replace("id: rental", "id: custom");
-        let reply = Reply {
-            text: String::new(),
-            card: Some(card(&custom, Some("no plan"))),
-            links: Vec::new(),
-            undo: None,
-        };
-        assert_eq!(
-            history_turn("a pack with my passport", &reply).assistant,
-            "(Plan card shown: a custom pack with doc_types passport, picked by the rules only.)"
-        );
-    }
-
-    #[test]
-    fn the_history_says_a_pack_held_exact_files_without_their_ids_or_names() {
-        let packs = Packs::open(&crate::backend::packs_dir(None)).unwrap();
-        let shown = |base: Option<Pack>, files: &[DocType]| {
-            let mut card = card(
-                "id: x\nname: X\nrequirements: [{id: p, label: P, doc_types: [p60], count: 1}]",
-                None,
-            );
-            card.pack = packs.with_files(base, files).unwrap();
+        let turn = |text: &str| {
             let reply = Reply {
-                text: String::new(),
-                card: Some(card),
+                text: text.to_string(),
+                card: Some(card(yaml, None)),
                 links: Vec::new(),
                 undo: None,
+                plan: None,
             };
-            history_turn("a pack", &reply).assistant
+            history_turn("Build my rental pack", &reply)
         };
-        let rent = packs.custom(&[DocType::RightToRent]).unwrap();
-        assert_eq!(
-            shown(Some(rent), &[DocType::Other]),
-            "(Plan card shown: a custom pack with doc_types right_to_rent and 1 of the user's \
-             exact files; search for them again to propose it again, proposed.)"
-        );
-        assert!(shown(None, &[DocType::Other]).contains("a custom pack and 1 of the user's"));
+        assert_eq!(turn("The pack is ready. ").user, "Build my rental pack");
+        assert_eq!(turn("The pack is ready. ").assistant, "The pack is ready.");
+        assert_eq!(turn("").assistant, "The plan is on your screen.");
     }
 }

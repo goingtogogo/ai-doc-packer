@@ -102,6 +102,7 @@ fn soak_a_long_session() {
             folders: vec![fs::canonicalize(&corpus).unwrap()],
             request,
             history: history.clone(),
+            plan: None,
             packs_dir: packs_dir.clone(),
             owner: OwnerProfile {
                 name: "Jordan Fixture".into(),

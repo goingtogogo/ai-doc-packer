@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
-use doc_packer_core::provider::Provider;
+use doc_packer_core::provider::{Provider, ProviderConfig};
 
 /// How often a thread waiting for the user's answer to the notice checks the stop button.
 const CONSENT_POLL: Duration = Duration::from_millis(100);
@@ -104,6 +104,22 @@ pub fn notice_gate(provider: &Provider, consent: Arc<Consent>, stop: Arc<AtomicB
         .clone()
         .with_before_send(Arc::new(move || consent.wait_for_answer(&stop)))
         .with_stop_check(Arc::new(move || stop_pressed.load(Ordering::Relaxed)))
+}
+
+/// `notice_gate`, except for a model on this Mac: nothing is sent, so there is nothing to
+/// ask. It does not count as a "yes" for a hosted model later.
+pub fn send_gate(
+    provider: &Provider,
+    config: &ProviderConfig,
+    consent: Arc<Consent>,
+    stop: Arc<AtomicBool>,
+) -> Provider {
+    if !config.runs_on_this_mac() {
+        return notice_gate(provider, consent, stop);
+    }
+    provider
+        .clone()
+        .with_stop_check(Arc::new(move || stop.load(Ordering::Relaxed)))
 }
 
 #[cfg(test)]
@@ -232,5 +248,20 @@ mod tests {
         assert!(matches!(result, Err(ProviderError::Cancelled { .. })));
         assert!(mock.requests().is_empty());
         assert!(!consent.is_waiting());
+    }
+
+    #[test]
+    fn a_model_on_this_mac_never_asks_and_never_answers_for_a_hosted_one() {
+        let mock = MockProvider::new(vec![reply("ok")]);
+        let consent = Arc::new(Consent::default());
+        let config = ProviderConfig {
+            base_url: "http://127.0.0.1:8089/v1".to_string(),
+            ..ProviderConfig::default()
+        };
+        let stop = Arc::new(AtomicBool::new(false));
+        let gate = send_gate(&Provider::mock(&mock), &config, consent.clone(), stop);
+        let answer = gate.chat(&image_request(), &mut |_| ControlFlow::Continue(()));
+        assert_eq!(answer.unwrap().content, "ok");
+        assert_eq!(consent.state(), ConsentState::NotAsked);
     }
 }

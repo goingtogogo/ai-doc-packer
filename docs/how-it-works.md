@@ -82,6 +82,7 @@ Its tools are plain functions in `core`:
 | `classify_document` | Label one document again, when its label looks wrong |
 | `check_pack` | Run the fixed rules for a pack and say what fits each slot |
 | `propose_pack` | Put a plan on the screen as a Plan card |
+| `change_pack` | Change the plan on the screen and keep the rest |
 | `undo_last_apply` | Offer to undo the last Apply or Export. It only asks; you confirm |
 
 There is **no tool that copies files**. Copying always needs your click on Apply.
@@ -121,9 +122,9 @@ time with the stop button.
 
 The model sees short ids like `d3`, never file names or paths, unless you type a name yourself.
 When it searches for words, the app looks for them in your file names too, and tells it only
-which of its own words matched and whether they are a file's whole name. It never sees the owner
-name from your settings either: only the names printed on your documents. The rules
-compare those names with your settings, in plain code.
+which of its own words matched and whether they are a file's whole name. It is told your name
+from your settings, so it knows whose documents "my" means. The rules compare the names on
+your documents with your settings, in plain code.
 
 **When the agent fails.** If a pack request fails (an error, or it runs out of turns), the
 app falls back to a **rules-only picker**: plain code that picks files with the same rules.

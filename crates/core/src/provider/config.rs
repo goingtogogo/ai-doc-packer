@@ -227,6 +227,19 @@ impl ProviderConfig {
         }
     }
 
+    /// True when the model runs on this computer: nothing leaves it, and no key is needed.
+    pub fn runs_on_this_mac(&self) -> bool {
+        let Ok(url) = url::Url::parse(&self.base_url) else {
+            return false;
+        };
+        match url.host() {
+            Some(url::Host::Domain(name)) => name == "localhost",
+            Some(url::Host::Ipv4(address)) => address.is_loopback(),
+            Some(url::Host::Ipv6(address)) => address.is_loopback(),
+            None => false,
+        }
+    }
+
     fn validate(&self) -> Result<(), ConfigError> {
         let url = self.base_url.as_str();
         if !(url.starts_with("https://") || url.starts_with("http://")) {
@@ -584,5 +597,30 @@ mod tests {
     fn role_names_match_the_toml_tables() {
         let names: Vec<&str> = ModelRole::ALL.iter().map(|r| r.as_str()).collect();
         assert_eq!(names, ["classify", "plan", "vision"]);
+    }
+
+    #[test]
+    fn only_a_model_on_this_computer_counts_as_local() {
+        let is_local = |base_url: &str| {
+            let config = ProviderConfig {
+                base_url: base_url.to_string(),
+                ..ProviderConfig::default()
+            };
+            config.runs_on_this_mac()
+        };
+        for local in [
+            "http://127.0.0.1:8089/v1",
+            "http://localhost:8089/v1",
+            "http://[::1]/v1",
+        ] {
+            assert!(is_local(local), "{local}");
+        }
+        for remote in [
+            "https://api.tokenfactory.nebius.com/v1",
+            "https://localhost.example.com/v1",
+            "https://127.0.0.1@example.com/v1",
+        ] {
+            assert!(!is_local(remote), "{remote}");
+        }
     }
 }

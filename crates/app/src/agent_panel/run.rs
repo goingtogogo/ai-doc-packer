@@ -76,6 +76,7 @@ impl AgentPanel {
             folders: settings.folders,
             request,
             history: self.history.clone(),
+            plan: self.plan.clone(),
             packs_dir: packs_dir(std::env::var(PACKS_DIR_ENV).ok().as_deref()),
             owner: settings.owner,
             as_of,
@@ -203,10 +204,12 @@ impl AgentPanel {
         self.progress = None;
         self.ending = Some(match result {
             Ok(RunEnd::Replied(reply)) => {
-                let reply = *reply;
                 let added = self.transcript.end_reply();
                 self.markdown.update(cx, |md, cx| md.push_str(&added, cx));
                 self.history.push(history_turn(&self.asked, &reply));
+                if reply.plan.is_some() {
+                    self.plan = reply.plan.clone();
+                }
                 Ending::Replied(reply)
             }
             Ok(RunEnd::Stopped) => {

@@ -34,6 +34,8 @@ CLI indexed from other folders are dropped on the app's next run.
   model call waits for the first-run notice (`notice_gate`, a `Provider::with_before_send`
   hook); accepting it is stored in
   `app.toml` (`provider_notice_acknowledged`), so it shows once.
+  A model on this Mac (`base_url` is localhost) gets no notice and no key: nothing is sent out.
+  The last plan shown goes with the next message, so the user can change it by chat.
 
 Environment variables:
 

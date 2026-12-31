@@ -19,7 +19,7 @@ expression: "stdout.replace(tmp.to_str().unwrap(), \"[TMP]\")"
       "source": "model",
       "fallback_level": 0,
       "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
-      "prompt_version": "classify-v2"
+      "prompt_version": "classify-v3"
     },
     {
       "path": "[TMP]/docs/passport.pdf",
@@ -36,7 +36,7 @@ expression: "stdout.replace(tmp.to_str().unwrap(), \"[TMP]\")"
       "source": "model",
       "fallback_level": 0,
       "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
-      "prompt_version": "classify-v2"
+      "prompt_version": "classify-v3"
     }
   ],
   "errors": [],

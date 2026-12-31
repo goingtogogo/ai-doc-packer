@@ -14,7 +14,7 @@ use doc_packer_core::pricing::Pricing;
 
 use crate::backend::Backend;
 use crate::classify_step::{ClassifySetup, classify_files, unclassified_files};
-use crate::consent::{Consent, notice_gate};
+use crate::consent::{Consent, send_gate};
 use crate::follow::LABEL_LIMIT;
 use crate::footer::FooterMessage;
 use crate::meter::metered;
@@ -260,7 +260,8 @@ pub fn run_classify(
         run.setup.meter.clone(),
         Arc::new(pricing.clone()),
     );
-    let gate = notice_gate(&metered, run.consent.clone(), job.stop.clone());
+    let config = &run.setup.config;
+    let gate = send_gate(&metered, config, run.consent.clone(), job.stop.clone());
     let progress = |done, total| {
         job.done.store(done, Ordering::Relaxed);
         job.total.store(total, Ordering::Relaxed);

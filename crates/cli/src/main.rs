@@ -127,6 +127,13 @@ enum Command {
     Ask {
         /// The question, e.g. "When does my passport expire?".
         question: String,
+        /// JSON file of the conversation so far, oldest first: `[{"user": "", "assistant": ""}]`.
+        #[arg(long)]
+        history: Option<PathBuf>,
+        /// The user's next message, sent after the answer. It can change the plan the answer
+        /// proposed. Repeat for a longer conversation.
+        #[arg(long)]
+        then: Vec<String>,
         /// The date the answer is judged against, `YYYY-MM-DD`. Default: today, or with
         /// `--replay` the date stored in the cassette folder.
         #[arg(long, value_parser = pack_cmd::parse_as_of)]
@@ -278,6 +285,8 @@ fn main() -> anyhow::Result<()> {
         }
         Command::Ask {
             question,
+            history,
+            then,
             as_of,
             owner,
             owner_aliases,
@@ -296,6 +305,8 @@ fn main() -> anyhow::Result<()> {
                 pack_cmd::run_defaults(as_of, owner, owner_aliases, replay.as_deref(), today)?;
             ask_cmd::run(AskArgs {
                 question,
+                history,
+                then,
                 as_of,
                 owner,
                 packs_dir,

@@ -114,6 +114,7 @@ fn setup() -> Setup {
         folders: vec![fs::canonicalize(docs.path()).unwrap()],
         request: Request::Pack(parse_pack(PACK_YAML).unwrap()),
         history: Vec::new(),
+        plan: None,
         packs_dir: packs_dir(None),
         owner: OwnerProfile {
             name: "Jordan Fixture".into(),
@@ -363,6 +364,45 @@ fn a_follow_up_sends_the_history_and_its_proposal_becomes_a_plan_card() {
     assert_eq!(card.items[1].files, vec!["b-p60.pdf"]);
     let sent = mock.bodies()[0]["messages"].to_string();
     assert!(sent.contains("Which ones?"), "{sent}");
+}
+
+#[test]
+fn the_next_message_can_change_the_plan_that_was_shown() {
+    let mut setup = classified_setup();
+    setup.input.request = Request::Question("A pack with my passport and P60".into());
+    let mock = MockProvider::new(vec![
+        turn(
+            "",
+            call("propose_pack", r#"{"doc_types": ["passport", "p60"]}"#),
+        ),
+        turn("The pack is ready.", Vec::new()),
+        turn("", call("change_pack", r#"{"take_out": ["p60"]}"#)),
+        turn("I took out the P60.", Vec::new()),
+    ]);
+    let provider = Provider::mock(&mock);
+    let first = reply(run(&setup.input, &provider).0);
+    setup.input.history = vec![crate::chat::history_turn(
+        "A pack with my passport and P60",
+        &first,
+    )];
+    setup.input.plan = first.plan;
+
+    setup.input.request = Request::Question("without the P60".into());
+    let second = reply(run(&setup.input, &provider).0);
+
+    let sent = mock.bodies()[2]["messages"].to_string();
+    assert!(
+        sent.contains("The plan on their screen is `custom`"),
+        "{sent}"
+    );
+    let files: Vec<String> = second
+        .card
+        .unwrap()
+        .items
+        .into_iter()
+        .flat_map(|item| item.files)
+        .collect();
+    assert!(!files.contains(&"b-p60.pdf".to_string()), "{files:?}");
 }
 
 /// The owner's case (#167): the filled form is of type `other`, like three more files.

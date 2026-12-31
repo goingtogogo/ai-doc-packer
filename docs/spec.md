@@ -265,6 +265,7 @@ change: documents are labelled up front, so search and answers are fast.
    - `classify_document(id)` → classifies again when a label looks wrong or unsure
    - `check_pack(pack_id | doc_types[], files[]?)` → deterministic rule results for each slot
    - `propose_pack(pack_id | doc_types[], files[]?, items[], target?)` → shows the Plan card
+   - `change_pack(put_in[]?, take_out[]?, files[]?)` → changes the plan on screen, keeps the rest
    - `undo_last_apply()` → only after the user confirms in chat
 
    There is no tool that copies files: Apply is a button, so copying always needs the
