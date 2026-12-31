@@ -30,8 +30,8 @@ Real recordings are run by the owner only.
 
 ## v1
 
-`v1/` is a real recording: 62 cassettes (50 `classify-v2`, 12 `transcribe-v1`) from
-`deepseek-ai/DeepSeek-V4.1-Flash-1017`, the default model, recorded on 2026-12-25 with
+`v1/` is a real recording: 62 cassettes (50 `classify-v3`, 12 `transcribe-v1`) from
+`deepseek-ai/DeepSeek-V4.1-Flash-1017`, the default model, recorded on 2026-12-31 with
 `docpack classify --provider live --record` over `fixtures/corpus/v1`.
 The old planner's `plan-v1` cassettes were removed when the chat agent replaced it (#115).
 `crates/cli/tests/replay_v1.rs` replays the classify cassettes over that corpus. The test fails on any miss,
