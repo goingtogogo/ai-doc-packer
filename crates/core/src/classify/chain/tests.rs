@@ -571,3 +571,19 @@ fn the_schema_lists_every_doc_type_and_requires_every_field() {
     required.sort();
     assert_eq!(required, fields);
 }
+
+#[test]
+fn a_long_document_is_cut_only_for_a_model_with_a_limit() {
+    let mut setup = Setup::new();
+    let sent = |setup: &Setup| {
+        let mock = MockProvider::new(vec![ok(GOOD)]);
+        setup.run(&mock).unwrap();
+        mock.bodies()[0]["messages"][1].to_string()
+    };
+    assert!(sent(&setup).contains("Example Ltd"));
+
+    setup.primary.max_text_chars = Some(30);
+    let cut = sent(&setup);
+    assert!(cut.contains("P60 End of Year"), "{cut}");
+    assert!(!cut.contains("Example Ltd"), "{cut}");
+}

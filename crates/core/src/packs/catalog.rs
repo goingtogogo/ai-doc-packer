@@ -201,9 +201,10 @@ impl Packs {
         })
     }
 
-    /// `pack` with one more slot.
-    pub fn with_slot(&self, pack: &Pack, slot: Requirement) -> Pack {
+    /// `pack` with one more slot, last. It gets another id if the pack already has this one.
+    pub fn with_slot(&self, pack: &Pack, mut slot: Requirement) -> Pack {
         let mut pack = pack.clone();
+        slot.id = free_id(&pack.requirements, &slot.id);
         pack.requirements.push(slot);
         if pack.id == CUSTOM_PACK_ID {
             pack.name = custom_name(&pack.requirements);

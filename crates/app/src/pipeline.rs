@@ -19,7 +19,7 @@ use doc_packer_core::packs::{Pack, Packs};
 use doc_packer_core::picker::{classified_files, pick, preferred_file_paths, rules_plan};
 use doc_packer_core::planner::{Plan, PlanDoc, PlanItem, load_documents};
 use doc_packer_core::pricing::Pricing;
-use doc_packer_core::provider::{ModelRole, Provider};
+use doc_packer_core::provider::{ModelRole, Provider, ProviderError};
 use doc_packer_core::rules::OwnerProfile;
 use doc_packer_core::telemetry::{Step, TraceContext};
 use doc_packer_core::verify::verify;
@@ -43,6 +43,8 @@ pub enum Event {
     Text(String),
     /// The agent called this tool: shown as a step (spec §6).
     Tool(String),
+    /// The answer so far had a wrong date: hide it, a corrected one follows.
+    TakeBack,
     /// Each document's file name by id, sent before the agent starts: the chat shows
     /// the name where the agent writes `[d3]`.
     FileNames(HashMap<String, String>),
@@ -165,8 +167,8 @@ pub fn run_message(
         input.classify.meter.clone(),
         Arc::new(pricing.clone()),
     );
-    let config = &input.classify.config;
-    let gate = send_gate(&metered, config, consent.clone(), stop.clone());
+    let on_this_mac = input.classify.local_model.is_some();
+    let gate = send_gate(&metered, on_this_mac, consent.clone(), stop.clone());
 
     let mut db = IndexDb::open(&input.db_path)
         .with_context(|| format!("cannot open index database {}", input.db_path.display()))?;
@@ -209,6 +211,7 @@ pub fn run_message(
             AgentEvent::Text("") => {}
             AgentEvent::Text(text) => send(Event::Text(text.to_string())),
             AgentEvent::ToolCall(name) => send(Event::Tool(name.to_string())),
+            AgentEvent::TakeBack => send(Event::TakeBack),
         }
         ControlFlow::Continue(())
     };
@@ -222,7 +225,10 @@ pub fn run_message(
                 return Ok(RunEnd::Stopped);
             }
             match pack_or_fallback(result)? {
-                PackOutcome::Stopped => return Ok(RunEnd::Stopped),
+                PackOutcome::Stopped => {
+                    input.classify.check_still_running(stop)?;
+                    return Ok(RunEnd::Stopped);
+                }
                 PackOutcome::Planned(run) => {
                     // The model proposes; verify re-runs every rule and sets the status.
                     let plan = verify(pack, &run.plan, &run.documents, input.as_of, &input.owner)
@@ -260,7 +266,13 @@ pub fn run_message(
             }
             let answer = match result {
                 Ok(answer) => answer,
-                Err(AgentError::Cancelled) => return Ok(RunEnd::Stopped),
+                Err(AgentError::Cancelled) => {
+                    input.classify.check_still_running(stop)?;
+                    return Ok(RunEnd::Stopped);
+                }
+                Err(error) if on_this_mac && is_refused(&error) => bail!(
+                    "This chat is too long for the AI on this Mac. Click New chat and ask again"
+                ),
                 // A question has no rules-only answer. Only the error's own message is
                 // shown; the provider's HTTP text may quote the request.
                 Err(error) => bail!("{error}"),
@@ -269,6 +281,17 @@ pub fn run_message(
         }
     };
     Ok(RunEnd::Replied(Box::new(reply)))
+}
+
+/// The one request `llama-server` refuses is one longer than it can read.
+fn is_refused(error: &AgentError) -> bool {
+    matches!(
+        error,
+        AgentError::Provider {
+            source: ProviderError::Http { status: 400, .. },
+            ..
+        }
+    )
 }
 
 /// How a pack request's agent run ended.

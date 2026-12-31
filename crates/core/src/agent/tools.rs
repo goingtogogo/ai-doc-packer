@@ -269,6 +269,10 @@ impl Session {
             && let Some(note) = none_of_these_types(&args.types(), &documents)
         {
             answer["note"] = json!(note);
+        } else if matches.is_empty()
+            && let Some(note) = in_other_names(args, &documents, names_of)
+        {
+            answer["note"] = json!(note);
         } else if matches.len() > 1 && matches.iter().all(|doc| is_unchecked(doc.fields.doc_type)) {
             answer["note"] = json!(
                 "Several documents fit. If the user wants one of them, do not choose: ask which \
@@ -694,7 +698,11 @@ impl Session {
             split_types(&self.meant(args.doc_types.as_deref().unwrap_or_default()));
         let no_types = types.is_empty();
         let types = Some(types);
-        let mut base = if no_types && (photo_id || args.pack_id.is_none()) {
+        // "My rental pack, they need ID too" is still the rental pack.
+        let named_pack = args.pack_id.as_ref().is_some_and(|id| {
+            self.user_named_pack(id) || self.pack.as_ref().is_some_and(|pack| &pack.id == id)
+        });
+        let mut base = if no_types && !named_pack && (photo_id || args.pack_id.is_none()) {
             None
         } else {
             Some(self.pack(&args.pack_id, &types)?)
@@ -762,7 +770,10 @@ impl Session {
                     return Err(question);
                 }
             }
-            found.push(doc.clone());
+            // A small model lists the same file twice; it still goes in once.
+            if !found.contains(doc) {
+                found.push(doc.clone());
+            }
         }
         Ok(found)
     }
@@ -918,10 +929,13 @@ impl Session {
             .collect()
     }
 
-    /// True when the user wrote a word of the pack's id, such as "visa" for `uk-visa`.
+    /// True when the user wrote a word of the pack's id, such as "visa" for `uk-visa`. "UK"
+    /// does not count: "my UK passport" asks for no visa pack.
     fn user_named_pack(&self, id: &str) -> bool {
         let said = plain_words(&self.asked);
-        plain_words(id).iter().any(|word| said.contains(word))
+        plain_words(id)
+            .iter()
+            .any(|word| word != "uk" && said.contains(word))
     }
 
     /// True when every word of `quote` is in what the user wrote.
@@ -1032,6 +1046,29 @@ fn none_of_these_types(types: &[DocType], documents: &[PlanDoc]) -> Option<Strin
         "No document is classified as {}. In a pack, give this slot an empty doc_ids list.",
         names.join(" or ")
     ))
+}
+
+/// Said when `person` is all that hid the documents: the bank prints "MR J FIXTURE" for
+/// Jordan Fixture, and the model told the user they had no statement.
+fn in_other_names<'a>(
+    args: &SearchArgs,
+    documents: &'a [PlanDoc],
+    names_of: impl Fn(&PlanDoc) -> &'a [String],
+) -> Option<String> {
+    let found: Vec<String> = documents
+        .iter()
+        .filter(|doc| args.is_for_a_similar_name(doc))
+        .filter(|doc| args.matches_apart_from_person(doc, names_of(doc)))
+        .take(MAX_SEARCH_RESULTS)
+        .filter_map(|doc| Some(format!("[{}] {}", doc.id, doc.fields.person_name.as_ref()?)))
+        .collect();
+    (!found.is_empty()).then(|| {
+        format!(
+            "None in that name, but these fit in another name: {}. It may be a short form of \
+             the same name: tell the user which name is on the document.",
+            found.join(", ")
+        )
+    })
 }
 
 fn find_document<'a>(documents: &'a [PlanDoc], id: &str) -> Result<&'a PlanDoc, Value> {

@@ -63,14 +63,14 @@ pub(super) struct ChangeArgs {
 }
 
 /// A document type, or "photo ID": people ask for "ID", which is no type of its own.
-#[derive(Debug, Clone, Copy, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(untagged)]
 pub(super) enum AskedType {
     PhotoId(PhotoId),
     Type(DocType),
 }
 
-#[derive(Debug, Clone, Copy, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum PhotoId {
     PhotoId,
@@ -159,16 +159,28 @@ impl SearchArgs {
     }
 
     pub(super) fn matches(&self, doc: &PlanDoc, names: &[String]) -> bool {
+        self.is_for_person(doc) && self.matches_apart_from_person(doc, names)
+    }
+
+    /// A document that names nobody, such as a receipt, may still be this person's.
+    fn is_for_person(&self, doc: &PlanDoc) -> bool {
+        match (non_empty(&self.person), &doc.fields.person_name) {
+            (Some(person), Some(name)) => is_person(name, person),
+            _ => true,
+        }
+    }
+
+    /// True when the document's name shares a word with `person`: "MR J FIXTURE".
+    pub(super) fn is_for_a_similar_name(&self, doc: &PlanDoc) -> bool {
+        let person = plain_words(self.person.as_deref().unwrap_or_default());
+        let name = plain_words(doc.fields.person_name.as_deref().unwrap_or_default());
+        person.iter().any(|word| name.contains(word))
+    }
+
+    pub(super) fn matches_apart_from_person(&self, doc: &PlanDoc, names: &[String]) -> bool {
         let fields = &doc.fields;
         let types = self.types();
         if !types.is_empty() && !types.contains(&fields.doc_type) {
-            return false;
-        }
-        // A document that names nobody, such as a receipt, may still be this person's.
-        if let Some(person) = non_empty(&self.person)
-            && let Some(name) = &fields.person_name
-            && !is_person(name, person)
-        {
             return false;
         }
         if let Some(text) = non_empty(&self.text) {

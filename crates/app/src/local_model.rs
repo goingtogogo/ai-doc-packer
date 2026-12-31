@@ -1,6 +1,7 @@
 //! Qwen on this Mac: the app starts llama.cpp's `llama-server` when a run first needs it, and
 //! stops it when the user goes back to Nebius or the app ends.
 
+use std::io::Write as _;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -28,10 +29,11 @@ const START_LIMIT: Duration = Duration::from_secs(120);
 const START_POLL: Duration = Duration::from_millis(200);
 
 /// Runs `"$@"` until this script's input closes. macOS closes it however the app ends, even in
-/// a crash, so Qwen never stays behind in memory.
+/// a crash, so Qwen never stays behind in memory. The input's first line is the key.
 const RUN_UNTIL_INPUT_CLOSES: &str = r#"
 exec 3<&0
-"$@" </dev/null 3<&- &
+read -r key <&3
+printf '%s\n' "$key" | "$@" 3<&- &
 server=$!
 (read -r _ <&3; kill -9 "$server") &
 watcher=$!
@@ -50,7 +52,7 @@ impl LocalModel {
     /// background thread. `stop` is the run's Stop button.
     pub fn provider(&self, stop: &AtomicBool) -> anyhow::Result<Provider> {
         let mut slot = self.server.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(server) = slot.as_mut()
+        if let Some(server) = slot.as_ref()
             && server.is_running()
         {
             return Ok(server.provider());
@@ -86,7 +88,7 @@ impl ModelFiles {
     fn find_in(programs: &[PathBuf], dir: &Path) -> anyhow::Result<ModelFiles> {
         let Some(program) = programs.iter().find(|path| path.is_file()) else {
             bail!(
-                "Qwen needs the program llama.cpp. To install it, run this in Terminal: brew install llama.cpp"
+                "The AI on this Mac needs the program llama.cpp. To install it, run this in Terminal: brew install llama.cpp"
             );
         };
         let files = ModelFiles {
@@ -96,7 +98,7 @@ impl ModelFiles {
         };
         if !files.model.is_file() || !files.vision.is_file() {
             bail!(
-                "Qwen's files are not on this Mac. Put {MODEL_FILE} and {VISION_FILE} in {}",
+                "The AI's files are not on this Mac yet. Put {MODEL_FILE} and {VISION_FILE} in {}",
                 dir.display()
             );
         }
@@ -120,7 +122,7 @@ fn model_dir() -> anyhow::Result<PathBuf> {
 }
 
 struct Server {
-    process: Child,
+    process: Arc<Mutex<Child>>,
     base_url: String,
     key: ApiKey,
 }
@@ -131,14 +133,14 @@ impl Server {
         // get the documents.
         let port = TcpListener::bind("127.0.0.1:0")
             .and_then(|listener| listener.local_addr())
-            .context("Qwen can't start: no free port")?
+            .context("The AI on this Mac can't start: no free port")?
             .port();
         // New each time, so no other program or web page on this Mac can use this server.
         let key = ApiKey::new(uuid::Uuid::new_v4().simple().to_string())?;
         let process = run_until_dropped(&files.program, &arguments(files, port), &key)
-            .context("Qwen can't start")?;
-        let mut server = Server {
-            process,
+            .context("The AI on this Mac can't start")?;
+        let server = Server {
+            process: Arc::new(Mutex::new(process)),
             base_url: format!("http://127.0.0.1:{port}/v1"),
             key,
         };
@@ -146,7 +148,7 @@ impl Server {
         Ok(server)
     }
 
-    fn wait_until_ready(&mut self, port: u16, stop: &AtomicBool) -> anyhow::Result<()> {
+    fn wait_until_ready(&self, port: u16, stop: &AtomicBool) -> anyhow::Result<()> {
         let health = format!("http://127.0.0.1:{port}/health");
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(2)))
@@ -156,10 +158,12 @@ impl Server {
         let started = Instant::now();
         while started.elapsed() < START_LIMIT {
             if stop.load(Ordering::Relaxed) {
-                bail!("Stopped while Qwen was starting");
+                bail!("Stopped while the AI was starting");
             }
             if !self.is_running() {
-                bail!("Qwen stopped while it was starting. Close some apps and try again");
+                bail!(
+                    "The AI on this Mac stopped while it was starting. Close some apps and try again"
+                );
             }
             // It answers with an error until the model is loaded.
             if agent.get(&health).call().is_ok() {
@@ -167,22 +171,30 @@ impl Server {
             }
             std::thread::sleep(START_POLL);
         }
-        bail!("Qwen took too long to start. Close some apps and try again")
+        bail!("The AI on this Mac took too long to start. Close some apps and try again")
     }
 
-    fn is_running(&mut self) -> bool {
-        matches!(self.process.try_wait(), Ok(None))
+    fn is_running(&self) -> bool {
+        is_running(&self.process)
     }
 
+    /// Its calls end as cancelled once Qwen is gone, so no file gets a guess for a label.
     fn provider(&self) -> Provider {
+        let process = self.process.clone();
         Provider::live(&self.base_url, &self.key)
+            .with_stop_check(Arc::new(move || !is_running(&process)))
     }
 }
 
 impl Drop for Server {
     fn drop(&mut self) {
-        end(&mut self.process);
+        end(&mut self.process.lock().unwrap_or_else(PoisonError::into_inner));
     }
+}
+
+fn is_running(process: &Mutex<Child>) -> bool {
+    let mut process = process.lock().unwrap_or_else(PoisonError::into_inner);
+    matches!(process.try_wait(), Ok(None))
 }
 
 /// Closes the script's input, which stops the program, and waits until it is gone.
@@ -194,16 +206,19 @@ fn end(process: &mut Child) {
 
 /// Its output is thrown away: it could hold document text.
 fn run_until_dropped(program: &Path, arguments: &[String], key: &ApiKey) -> std::io::Result<Child> {
-    Command::new("/bin/sh")
+    let mut process = Command::new("/bin/sh")
         .args(["-c", RUN_UNTIL_INPUT_CLOSES, "sh"])
         .arg(program)
         .args(arguments)
-        // Not an argument: every program on this Mac can read those.
-        .env("LLAMA_API_KEY", key.secret())
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .spawn()
+        .spawn()?;
+    // Not an argument or environment variable: other programs on this Mac can read those.
+    if let Some(input) = process.stdin.as_mut() {
+        writeln!(input, "{}", key.secret())?;
+    }
+    Ok(process)
 }
 
 /// The settings Qwen was tested with on an M1 with 8 GB.
@@ -223,6 +238,7 @@ fn arguments(files: &ModelFiles, port: u16) -> Vec<String> {
         ["--ctx-checkpoints", "8"],
         ["--checkpoint-min-step", "256"],
         ["--image-max-tokens", "1200"],
+        ["--api-key-file", "/dev/stdin"],
     ]
     .iter()
     .flatten()
@@ -234,7 +250,9 @@ fn arguments(files: &ModelFiles, port: u16) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use doc_packer_core::provider::{ChatRequest, Message, ProviderError};
     use std::fs;
+    use std::ops::ControlFlow;
     use tempfile::TempDir;
 
     fn files(program: &str) -> ModelFiles {
@@ -318,10 +336,61 @@ mod tests {
         assert!(find().is_ok());
     }
 
+    /// What another program of this user can read about a running one.
     #[test]
-    fn the_key_is_not_among_the_arguments_and_only_this_mac_can_connect() {
+    fn other_programs_cannot_read_the_key() {
+        let program = Path::new("/bin/sleep");
+        let mut script = run_until_dropped(program, &["1000".to_string()], &key()).unwrap();
+        let pids = format!("{},{}", script.id(), program_pid(&script));
+        let seen = Command::new("/bin/ps")
+            .args(["-Eww", "-o", "command=", "-p", &pids])
+            .output()
+            .unwrap();
+        end(&mut script);
+
+        let seen = String::from_utf8_lossy(&seen.stdout);
+        assert!(seen.contains("sleep 1000"), "{seen}");
+        assert!(!seen.contains(key().secret()), "{seen}");
+    }
+
+    #[test]
+    fn the_program_gets_the_key_on_its_input() {
+        let dir = TempDir::new().unwrap();
+        let copy = dir.path().join("copy");
+        let arguments = [copy.display().to_string()];
+        let mut script = run_until_dropped(Path::new("/usr/bin/tee"), &arguments, &key()).unwrap();
+        // Not `wait`: it closes the input first, which kills the program.
+        while script.try_wait().unwrap().is_none() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let got = fs::read_to_string(copy).unwrap();
+        assert_eq!(got.trim(), key().secret());
+    }
+
+    #[test]
+    fn calls_end_as_cancelled_once_the_program_is_gone() {
+        let process = run_until_dropped(Path::new("/usr/bin/false"), &[], &key()).unwrap();
+        let server = Server {
+            process: Arc::new(Mutex::new(process)),
+            base_url: "http://127.0.0.1:9/v1".to_string(),
+            key: key(),
+        };
+        while server.is_running() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let request = ChatRequest::new("m", vec![Message::user("hello")]);
+        let answer = server
+            .provider()
+            .chat(&request, &mut |_| ControlFlow::Continue(()));
+        assert!(
+            matches!(answer, Err(ProviderError::Cancelled { .. })),
+            "{answer:?}"
+        );
+    }
+
+    #[test]
+    fn only_this_mac_can_connect() {
         let arguments = arguments(&files("llama-server"), 1234);
-        assert!(!arguments.iter().any(|argument| argument.contains("key")));
         let host = arguments.iter().position(|a| a == "--host").unwrap();
         assert_eq!(arguments[host + 1], "127.0.0.1");
     }

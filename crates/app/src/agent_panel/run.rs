@@ -186,6 +186,7 @@ impl AgentPanel {
     fn drain_events(&mut self, cx: &mut Context<Self>) {
         let Some(events) = &self.events else { return };
         let mut text = String::new();
+        let mut taken_back = false;
         for event in events.try_iter() {
             if let Some(more) = self.transcript.apply(&event) {
                 text.push_str(&more);
@@ -199,10 +200,13 @@ impl AgentPanel {
                     self.status = Some("Classifying".to_string());
                     self.progress = Some((done, total));
                 }
+                Event::TakeBack => taken_back = true,
                 Event::Note(_) | Event::Text(_) | Event::Tool(_) | Event::FileNames(_) => {}
             }
         }
-        if !text.is_empty() {
+        if taken_back {
+            self.show_transcript(cx);
+        } else if !text.is_empty() {
             self.markdown.update(cx, |md, cx| md.push_str(&text, cx));
             self.scroll.scroll_to_bottom();
         }
@@ -219,8 +223,8 @@ impl AgentPanel {
         self.progress = None;
         self.ending = Some(match result {
             Ok(RunEnd::Replied(reply)) => {
-                let added = self.transcript.end_reply();
-                self.markdown.update(cx, |md, cx| md.push_str(&added, cx));
+                self.transcript.end_reply(&reply.text);
+                self.show_transcript(cx);
                 self.history.push(history_turn(&self.asked, &reply));
                 if reply.plan.is_some() {
                     self.plan = reply.plan.clone();
@@ -244,9 +248,14 @@ impl AgentPanel {
     /// Half a plan reads like a plan: with no reply, take the agent's text back.
     fn take_back_reply(&mut self, cx: &mut Context<Self>) {
         if self.transcript.end_without_reply() {
-            let text = self.transcript.text().to_string();
-            self.markdown.update(cx, |md, cx| md.set_text(&text, cx));
+            self.show_transcript(cx);
         }
+    }
+
+    /// Draws the whole conversation again, for a change to text already shown.
+    fn show_transcript(&mut self, cx: &mut Context<Self>) {
+        let text = self.transcript.text().to_string();
+        self.markdown.update(cx, |md, cx| md.set_text(&text, cx));
     }
 }
 

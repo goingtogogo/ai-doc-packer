@@ -130,9 +130,11 @@ fn soak_a_long_session() {
         for event in rx {
             transcript.apply(&event);
         }
-        transcript.end_reply();
         match result {
-            Ok(RunEnd::Replied(reply)) => history.push(history_turn("question", &reply)),
+            Ok(RunEnd::Replied(reply)) => {
+                transcript.end_reply(&reply.text);
+                history.push(history_turn("question", &reply));
+            }
             other => panic!("message {n} did not reply: {other:?}"),
         }
         if n % SAMPLE_EVERY == 0 || n == MESSAGES - 1 {

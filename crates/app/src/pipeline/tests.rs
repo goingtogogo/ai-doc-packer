@@ -328,7 +328,7 @@ fn a_question_is_answered_with_links_to_the_files_it_cites() {
     for event in &events {
         transcript.apply(event);
     }
-    transcript.end_reply();
+    transcript.end_reply(&reply.text);
     assert!(
         transcript
             .text()
@@ -338,6 +338,35 @@ fn a_question_is_answered_with_links_to_the_files_it_cites() {
     );
     // The model's own words keep the id, so a follow-up can still cite it.
     assert_eq!(reply.text, "Your passport [d1] expired on 2020-01-01.");
+}
+
+/// A question to the model on this Mac, answered by `mock`.
+fn asked_on_this_mac(mock: &MockProvider, provider: &Provider) -> String {
+    let mut setup = classified_setup();
+    setup.input.request = Request::Question("When does my passport expire?".into());
+    setup.input.classify.local_model = Some(crate::local_model::LocalModel::default());
+    let (result, _) = run(&setup.input, provider);
+    assert_eq!(mock.bodies().len(), 1);
+    result.unwrap_err().to_string()
+}
+
+#[test]
+fn a_chat_too_long_for_the_model_on_this_mac_says_what_to_do() {
+    let mock = MockProvider::new(vec![MockStep::Http {
+        status: 400,
+        message: "exceeds the available context size".into(),
+    }]);
+    let message = asked_on_this_mac(&mock, &Provider::mock(&mock));
+    assert!(message.contains("Click New chat"), "{message}");
+}
+
+#[test]
+fn a_model_on_this_mac_that_ends_by_itself_is_an_error_not_a_stop() {
+    let mock = MockProvider::new(vec![MockStep::Stall]);
+    let sent = mock.clone();
+    let gone = Provider::mock(&mock).with_stop_check(Arc::new(move || !sent.bodies().is_empty()));
+    let message = asked_on_this_mac(&mock, &gone);
+    assert!(message.contains("AI on this Mac stopped"), "{message}");
 }
 
 #[test]

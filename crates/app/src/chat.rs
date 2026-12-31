@@ -21,6 +21,11 @@ pub struct Transcript {
     text: String,
     /// Where the agent's reply to the newest message starts, once it has started.
     reply_start: Option<usize>,
+    /// The reply's step blocks, kept when its text is taken back.
+    steps: String,
+    /// The agent's words since its last step, as it wrote them, and where they start.
+    answer: String,
+    answer_start: usize,
     /// The agent's latest text that may be half an id or a date ("[d4", "2032-05"):
     /// shown once the next piece completes it, so `shown_text` sees it whole.
     held: String,
@@ -52,9 +57,12 @@ impl Transcript {
     pub fn apply(&mut self, event: &Event) -> Option<String> {
         if matches!(event, Event::Text(_) | Event::Tool(_)) && self.reply_start.is_none() {
             self.reply_start = Some(self.text.len());
+            self.steps.clear();
+            self.start_answer();
         }
         let added = match event {
             Event::Text(text) => {
+                self.answer.push_str(text);
                 self.held.push_str(text);
                 let rest = self.held.split_off(ready_len(&self.held));
                 let ready = std::mem::replace(&mut self.held, rest);
@@ -68,7 +76,16 @@ impl Transcript {
             // A step block of its own (see `tool_step`), drawn apart from the agent's words.
             Event::Tool(name) => {
                 let (kind, label) = tool_step(name);
-                self.release() + &format!("\n\n> [!{kind}]\n> {label}\n\n")
+                let step = format!("\n\n> [!{kind}]\n> {label}\n\n");
+                self.steps.push_str(&step);
+                let added = self.release() + &step;
+                self.text.push_str(&added);
+                self.start_answer();
+                return Some(added);
+            }
+            Event::TakeBack => {
+                self.take_back();
+                return None;
             }
             Event::Status(_) | Event::Progress { .. } => return None,
         };
@@ -76,12 +93,36 @@ impl Transcript {
         Some(added)
     }
 
-    /// Ends the reply with a gap before the next message. Returns the text added.
-    pub fn end_reply(&mut self) -> String {
-        let added = self.release() + "\n\n";
-        self.text.push_str(&added);
+    /// Ends the reply with a gap before the next message. `answer` is its checked text: it
+    /// replaces what the model streamed if they differ.
+    pub fn end_reply(&mut self, answer: &str) {
+        if self.reply_start.is_none() {
+            self.start_answer();
+        }
+        let released = self.release();
+        self.text.push_str(&released);
+        // Empty when the rules made the plan: then there is no other text to show.
+        if !answer.trim().is_empty() && answer.trim() != self.answer.trim() {
+            self.text.truncate(self.answer_start);
+            self.text.push_str(&shown_text(answer, &self.names));
+        }
+        self.text.push_str("\n\n");
         self.reply_start = None;
-        added
+    }
+
+    fn start_answer(&mut self) {
+        self.answer.clear();
+        self.answer_start = self.text.len();
+    }
+
+    /// Hides the reply's text so far and keeps its steps: a corrected answer follows.
+    fn take_back(&mut self) {
+        if let Some(at) = self.reply_start {
+            self.text.truncate(at);
+            self.text.push_str(&self.steps);
+            self.held.clear();
+            self.start_answer();
+        }
     }
 
     /// The held text, as shown: nothing more is coming to complete it.
@@ -162,7 +203,7 @@ mod tests {
         transcript.user("When does my passport expire?");
         transcript.apply(&Event::Tool(SEARCH_DOCUMENTS.to_string()));
         transcript.apply(&Event::Text("It expires on 2030-01-01.".to_string()));
-        transcript.end_reply();
+        transcript.end_reply("It expires on 2030-01-01.");
         assert_eq!(
             transcript.text(),
             "**You:** When does my passport expire?\n\n\n\n> [!search]\n> Searching your documents\n\n\
@@ -202,10 +243,10 @@ mod tests {
                 let text = piece.iter().collect();
                 shown.push_str(&transcript.apply(&Event::Text(text)).unwrap());
             }
-            shown.push_str(&transcript.end_reply());
-            assert_eq!(shown, transcript.text());
+            transcript.end_reply(answer);
+            assert!(transcript.text().starts_with(&shown));
             assert_eq!(
-                shown,
+                transcript.text(),
                 "Your passport (passport.pdf) expires on May 31, 2032. The old one is in \
                  old-passport.pdf, issued Jun 1, 2012.\n\n",
                 "pieces of {size}"
@@ -223,11 +264,30 @@ mod tests {
     }
 
     #[test]
+    fn a_corrected_answer_replaces_the_wrong_one_and_the_steps_stay() {
+        let mut transcript = Transcript::default();
+        transcript.user("When does my passport expire?");
+        transcript.apply(&Event::Tool(SEARCH_DOCUMENTS.to_string()));
+        transcript.apply(&Event::Text("It expires on 2026-01-01.".to_string()));
+        transcript.apply(&Event::TakeBack);
+        assert!(!transcript.text().contains("2026"), "{}", transcript.text());
+
+        // Wrong again: the checked text is shown, not the streamed one.
+        transcript.apply(&Event::Text("It expires on 2026-01-01.".to_string()));
+        transcript.end_reply("Your documents say: expires 1 January 2030.");
+        assert_eq!(
+            transcript.text(),
+            "**You:** When does my passport expire?\n\n\n\n> [!search]\n> Searching your documents\n\n\
+             Your documents say: expires 1 January 2030.\n\n"
+        );
+    }
+
+    #[test]
     fn a_failed_reply_is_taken_back_and_earlier_messages_stay() {
         let mut transcript = Transcript::default();
         transcript.user("first");
         transcript.apply(&Event::Text("An answer.".to_string()));
-        transcript.end_reply();
+        transcript.end_reply("An answer.");
         transcript.user("second");
         transcript.apply(&Event::Note(
             "Classified 1 of 1 new documents.\n\n".to_string(),

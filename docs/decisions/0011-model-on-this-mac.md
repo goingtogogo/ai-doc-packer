@@ -12,10 +12,12 @@ same jobs, slower. The user should be able to choose privacy over speed.
   chat, labelling and scans. Prompts, tools and rules are the same for both.
 - **The app runs Qwen itself,** with llama.cpp's `llama-server`: started when a run first needs it,
   stopped when the user goes back to Nebius or the app ends, also after a crash.
-- **Only the app can reach it:** localhost only, a free port, and a new password for each start.
-  Its output is thrown away, as it could hold document text.
+- **Only the app can reach it:** localhost only, never through a proxy, a free port, and a new
+  password for each start. The password goes through a pipe, so other programs can't read it in the
+  arguments or the environment. Qwen's output is thrown away, as it could hold document text.
 - **Never a silent switch.** If Qwen can't start, the run ends with a message. Nothing goes to
-  Nebius instead.
+  Nebius instead. If it stops while labelling, the files left get no label, not a guess.
+- **Long documents are cut for Qwen** after 20,000 characters, as it can't read more at once.
 - **A change starts a new chat,** so what was said to Qwen is never sent to Nebius. Labels stay,
   whichever model made them. No change is possible while the app is busy.
 - **No key and no first-run notice for Qwen,** as nothing leaves the Mac. Using it does not count

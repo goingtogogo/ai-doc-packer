@@ -250,24 +250,41 @@ impl Agent<'_> {
                  then answer my message above."
                     .to_string()
             };
+            if on_event(AgentEvent::TakeBack).is_break() {
+                return Err(AgentError::Cancelled);
+            }
             let mut history = history;
             history.push(Message::user(message));
-            history.push(Message::assistant(finished.text));
+            history.push(Message::assistant(finished.text.clone()));
             let request = Request {
                 message: correction,
                 history,
                 scope,
             };
-            let again = self.run(db, &session, request, trace, on_event)?;
-            let still_wrong = !wrong_dates(&session, chat.history, &again.text).is_empty();
-            finished = engine::Finished {
-                text: if still_wrong {
-                    date_facts(&session, &again.text, &session.documents())
+            match self.run(db, &session, request, trace, on_event) {
+                Ok(again) => {
+                    finished.text = again.text;
+                    finished.turns += again.turns;
+                }
+                Err(error @ (AgentError::Cancelled | AgentError::ReplayMiss(_))) => {
+                    return Err(error);
+                }
+                // The first answer stands, with its dates checked below: it may have a plan.
+                Err(_) => {}
+            }
+            let still_wrong = wrong_dates(&session, chat.history, &finished.text);
+            if !still_wrong.is_empty() {
+                let facts = date_facts(&session, &finished.text, &session.documents());
+                finished.text = if facts.is_empty() {
+                    format!(
+                        "{}\n\nPlease check {}: I did not find it in your documents.",
+                        finished.text,
+                        still_wrong.join(" and ")
+                    )
                 } else {
-                    again.text
-                },
-                turns: finished.turns + again.turns,
-            };
+                    facts
+                };
+            }
         }
         if let Some(allowed) = session.proposal().and_then(|proposal| proposal.cites) {
             finished.text = keep_citations(&finished.text, &allowed);
@@ -448,7 +465,7 @@ fn wrong_dates(session: &Session, history: &[ChatTurn], reply: &str) -> Vec<Stri
 }
 
 /// The dates of the documents `reply` cites, written by code. A document no tool showed is
-/// left out: the model only made its id up.
+/// left out: the model only made its id up. Empty if that leaves none.
 fn date_facts(session: &Session, reply: &str, documents: &[PlanDoc]) -> String {
     let facts: Vec<String> = cited_ids(reply)
         .iter()
@@ -470,8 +487,7 @@ fn date_facts(session: &Session, reply: &str, documents: &[PlanDoc]) -> String {
         })
         .collect();
     if facts.is_empty() {
-        return "I could not check a date in my answer. Please open the document to see it."
-            .to_string();
+        return String::new();
     }
     format!("Your documents say: {}.", facts.join("; "))
 }

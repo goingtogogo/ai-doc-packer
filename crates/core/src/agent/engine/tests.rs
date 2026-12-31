@@ -228,6 +228,7 @@ fn each_tool_call_is_told_by_name_between_the_text() {
             match event {
                 AgentEvent::Text(text) => seen.push_str(text),
                 AgentEvent::ToolCall(name) => seen.push_str(&format!("[{name}]")),
+                AgentEvent::TakeBack => seen.clear(),
             }
             ControlFlow::Continue(())
         })

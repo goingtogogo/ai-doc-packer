@@ -271,8 +271,8 @@ pub fn run_classify(
         run.setup.meter.clone(),
         Arc::new(pricing.clone()),
     );
-    let config = &run.setup.config;
-    let gate = send_gate(&metered, config, run.consent.clone(), job.stop.clone());
+    let on_this_mac = run.setup.local_model.is_some();
+    let gate = send_gate(&metered, on_this_mac, run.consent.clone(), job.stop.clone());
     let progress = |done, total| {
         job.done.store(done, Ordering::Relaxed);
         job.total.store(total, Ordering::Relaxed);
@@ -623,6 +623,38 @@ mod tests {
         job.request_stop();
         let stopped = run_classify(&db_path, &run, &job, None).unwrap();
         assert!(matches!(stopped, ClassifyOutcome::Stopped { left: 2, .. }));
+    }
+
+    #[test]
+    fn a_model_on_this_mac_that_ends_while_labelling_leaves_no_guess() {
+        let docs = corpus_docs();
+        let data = TempDir::new().unwrap();
+        let db_path = data.path().join("index.sqlite");
+        run_index(&db_path, &roots(&docs), &IndexJob::default(), None).unwrap();
+        let mock = MockProvider::new(vec![classified("passport"), MockStep::Stall]);
+        let mut run = classify_run(Backend::Mock(mock.clone()), Consent::default(), data.path());
+        run.setup.local_model = Some(LocalModel::default());
+        let sent = mock.clone();
+        let gone = doc_packer_core::provider::Provider::mock(&mock)
+            .with_stop_check(Arc::new(move || sent.bodies().len() > 1));
+        let mut db = open_db(&db_path).unwrap();
+        let files = run.files.pick(&db).unwrap();
+
+        let stop = AtomicBool::new(false);
+        let pricing = Pricing::bundled().unwrap();
+        let result = classify_files(
+            &run.setup,
+            &gone,
+            &pricing,
+            &mut db,
+            &files,
+            &stop,
+            &|_, _| {},
+        );
+
+        let message = result.err().unwrap().to_string();
+        assert!(message.contains("AI on this Mac stopped"), "{message}");
+        assert_eq!(run.files.pick(&db).unwrap().len(), files.len() - 1);
     }
 
     #[test]

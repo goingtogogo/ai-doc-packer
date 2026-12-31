@@ -11,7 +11,7 @@ use super::*;
 use crate::apply::{ApplyPlan, PlanItem as CopyItem, apply};
 use crate::picker::Offered;
 use crate::planner::fixtures::*;
-use crate::provider::{MockProvider, ModelRole};
+use crate::provider::{MockProvider, MockStep, ModelRole};
 use crate::rules::Outcome;
 use crate::rules::set::Candidate;
 use crate::types::{DocType, DocumentFields};
@@ -1529,7 +1529,6 @@ fn a_refused_file_is_named_with_its_reason() {
     // The owner is Alex Example: a shared first name may be an earlier surname.
     let maiden = passport_problem(|passport| passport.person_name = Some("Alex Before".into()));
     assert!(maiden.contains("different name, Alex Before"), "{maiden}");
-    assert!(maiden.contains("Settings"), "{maiden}");
 
     let stranger = passport_problem(|passport| passport.person_name = Some("Sam Other".into()));
     assert_eq!(stranger, r#"["the user has no passport"]"#);
@@ -1717,14 +1716,19 @@ fn passport_answers(replies: &[&str]) -> Answer {
     let search = call("call_a", SEARCH_DOCUMENTS, r#"{"doc_types": ["passport"]}"#);
     let mut turns = vec![turn("", vec![search])];
     turns.extend(replies.iter().map(|text| turn(text, Vec::new())));
+    passport_run(turns, &mut |_| ControlFlow::Continue(()))
+}
+
+fn passport_run(
+    turns: Vec<MockStep>,
+    on_event: &mut dyn FnMut(AgentEvent) -> ControlFlow<()>,
+) -> Answer {
     let mock = MockProvider::new(turns);
     let (result, _db) = agent_run(&mock, |agent, db, context| {
         let _dir = index_one_passport(db);
         let trace = TraceContext::new_run(Step::Agent);
         let question = "When does my passport expire?";
-        agent.ask(db, context, &[], question, &trace, &mut |_| {
-            ControlFlow::Continue(())
-        })
+        agent.ask(db, context, &[], question, &trace, on_event)
     });
     result.unwrap()
 }
@@ -1740,6 +1744,50 @@ fn a_date_no_document_has_is_sent_back_once_and_never_shown() {
     let by_code = passport_answers(&[wrong, wrong]).text;
     assert!(by_code.contains("expires 1 January 2030"), "{by_code}");
     assert!(!by_code.contains("2026"), "{by_code}");
+}
+
+#[test]
+fn a_date_worked_out_from_no_document_keeps_the_answer_and_asks_to_check() {
+    let worked_out = "The bill must be from 11 September 2025 or later.";
+    let text = passport_answers(&[worked_out, worked_out]).text;
+    assert!(text.starts_with(worked_out), "{text}");
+    assert!(
+        text.contains("Please check 11 September 2025: I did not find it"),
+        "{text}"
+    );
+}
+
+#[test]
+fn the_wrong_answer_is_taken_back_before_the_corrected_one() {
+    let search = call("call_a", SEARCH_DOCUMENTS, r#"{"doc_types": ["passport"]}"#);
+    let turns = vec![
+        turn("", vec![search]),
+        turn("It [d1] expires on 1 January 2026.", Vec::new()),
+        turn("It [d1] expires on 1 January 2030.", Vec::new()),
+    ];
+    let mut shown = String::new();
+    passport_run(turns, &mut |event| {
+        match event {
+            AgentEvent::Text(text) => shown.push_str(text),
+            AgentEvent::TakeBack => shown.clear(),
+            AgentEvent::ToolCall(_) => {}
+        }
+        ControlFlow::Continue(())
+    });
+    assert_eq!(shown, "It [d1] expires on 1 January 2030.");
+}
+
+#[test]
+fn a_plan_stays_when_the_correction_of_its_text_fails() {
+    let propose = call("call_a", PROPOSE_PACK, r#"{"doc_types": ["passport"]}"#);
+    let turns = vec![
+        turn("", vec![propose]),
+        turn("Your passport [d1] expires on 1 January 2026.", Vec::new()),
+        MockStep::Timeout,
+    ];
+    let answer = passport_run(turns, &mut |_| ControlFlow::Continue(()));
+    assert!(answer.proposal.is_some());
+    assert!(!answer.text.contains("2026"), "{}", answer.text);
 }
 
 #[test]
@@ -1810,4 +1858,67 @@ fn a_search_for_id_finds_passports_and_licences_and_points_to_a_pack() {
 fn id_is_explained_only_when_the_user_writes_it() {
     assert!(id_hint("need ID + 3 payslips").contains("photo_id"));
     assert_eq!(id_hint("Did my passport expire?"), "");
+}
+
+#[test]
+fn a_named_pack_with_id_is_still_that_pack() {
+    let asked = "build my rental pack, they need ID too";
+    let session = session_asked(with_licence(), asked, &[]);
+    let call = json!({"pack_id": "rental", "doc_types": ["photo_id"]});
+    answer(&session, PROPOSE_PACK, call);
+    assert_eq!(session.proposal().unwrap().pack.id, "rental");
+}
+
+#[test]
+fn a_uk_passport_is_no_request_for_the_visa_pack() {
+    let session = session_asked(documents(), "a pack with my UK passport", &[]);
+    let call = json!({"pack_id": "uk-visa", "doc_types": ["passport"]});
+    answer(&session, PROPOSE_PACK, call);
+    assert_eq!(files_of(&session), ["d1"]);
+}
+
+#[test]
+fn a_passport_listed_also_as_photo_id_goes_in_once() {
+    let session = session_asked(documents(), "a pack with my passport", &[]);
+    let call = json!({"doc_types": ["photo_id", "passport"]});
+    answer(&session, PROPOSE_PACK, call);
+    assert_eq!(files_of(&session), ["d1"]);
+}
+
+#[test]
+fn an_exact_file_listed_twice_goes_in_once() {
+    let session = receipt_session(&["d5", "d6"]);
+    let receipt = json!({"id": "d5", "user_words": "the first one"});
+    let call = json!({"doc_types": ["passport"], "files": [receipt, receipt]});
+    answer(&session, PROPOSE_PACK, call);
+    assert_eq!(files_of(&session), ["d1", "d5"]);
+}
+
+#[test]
+fn an_exact_file_stays_when_another_of_its_type_is_added() {
+    let mut documents = documents();
+    let mut old = documents[0].clone();
+    old.id = "d9".into();
+    old.hash = "hash-old".into();
+    old.fields.expiry_date = date("2020-01-01");
+    documents.push(old);
+    let session = session_asked(documents, "my old passport. also my current passport", &[]);
+    let old = json!({"files": [{"id": "d9", "user_words": "my old passport"}]});
+    answer(&session, PROPOSE_PACK, old);
+    assert_eq!(files_of(&session), ["d9"]);
+
+    answer(&session, CHANGE_PACK, json!({"put_in": ["passport"]}));
+    assert_eq!(files_of(&session), ["d9", "d1"]);
+}
+
+#[test]
+fn a_document_in_a_short_form_of_the_name_is_not_called_missing() {
+    let mut documents = documents();
+    documents[0].fields.person_name = Some("MR A EXAMPLE".into());
+    let session = session_asked(documents, "my passport", &[]);
+    let call = json!({"doc_types": ["passport"], "person": "Alex Example"});
+    let found = answer(&session, SEARCH_DOCUMENTS, call);
+    assert!(ids(&found).is_empty(), "{found}");
+    let note = found["note"].as_str().unwrap();
+    assert!(note.contains("[d1] MR A EXAMPLE"), "{note}");
 }

@@ -67,6 +67,8 @@ pub enum AgentEvent<'a> {
     Text(&'a str),
     /// The model called this tool (spec §6: each tool call is shown as a step).
     ToolCall(&'a str),
+    /// The text so far had a wrong date: hide it, a corrected answer follows.
+    TakeBack,
 }
 
 /// What one run needs from the caller.
@@ -303,8 +305,9 @@ impl Engine<'_> {
                 if turn.ttft_ms.is_none() {
                     turn.ttft_ms = Some(elapsed_ms(turn.started));
                 }
-                let (AgentEvent::Text(piece) | AgentEvent::ToolCall(piece)) = event;
-                turn.written_chars += piece.chars().count() + argument_chars;
+                if let AgentEvent::Text(piece) | AgentEvent::ToolCall(piece) = event {
+                    turn.written_chars += piece.chars().count() + argument_chars;
+                }
             }
             if on_event(event).is_break() {
                 // Dropping the stream (when this returns) closes the connection.

@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use anyhow::Context as _;
+use anyhow::{Context as _, bail};
 use doc_packer_core::classify::{Classifier, ClassifyError, DEFAULT_RETRY_BACKOFF};
 use doc_packer_core::db::{DbError, IndexDb, ReindexStep};
 use doc_packer_core::extract::{
@@ -50,6 +50,15 @@ impl ClassifySetup {
             Some(local) => local.provider(stop),
             None => backend.provider(&self.config, keychain_service),
         }
+    }
+
+    /// For a run that ended as cancelled: an error if nobody pressed Stop and the model on
+    /// this Mac ended by itself.
+    pub fn check_still_running(&self, stop: &AtomicBool) -> anyhow::Result<()> {
+        if self.local_model.is_some() && !stop.load(Ordering::Relaxed) {
+            bail!("The AI on this Mac stopped. Close some apps to free memory and try again");
+        }
+        Ok(())
     }
 }
 
@@ -261,6 +270,7 @@ pub fn classify_files(
                     report.stopped = true;
                     return Ok(report);
                 }
+                setup.check_still_running(stop)?;
                 // Only the notice gate cancels without Stop: the user said no to sending.
                 report.images_skipped += 1;
                 continue;
@@ -303,6 +313,7 @@ pub fn classify_files(
                 }
             }
             Err(ClassifyError::Cancelled) => {
+                setup.check_still_running(stop)?;
                 report.stopped = true;
                 return Ok(report);
             }

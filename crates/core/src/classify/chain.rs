@@ -108,10 +108,14 @@ impl Classifier<'_> {
         trace: &TraceContext,
         on_token: &mut dyn FnMut(&str) -> ControlFlow<()>,
     ) -> Result<Classification, ClassifyError> {
-        let dates = dates_in(text);
+        let sent = match self.primary.max_text_chars {
+            Some(limit) => first_chars(text, limit),
+            None => text,
+        };
+        let dates = dates_in(sent);
         let messages = vec![
             Message::system(CLASSIFY_PROMPT),
-            Message::user(message_with_dates(text, &dates)),
+            Message::user(message_with_dates(sent, &dates)),
         ];
 
         // Level 0: the primary model.
@@ -227,6 +231,13 @@ impl Classifier<'_> {
         // Stored before returning, so a cancelled or missed call is traced too.
         db.insert_trace(&record)?;
         hop
+    }
+}
+
+fn first_chars(text: &str, limit: usize) -> &str {
+    match text.char_indices().nth(limit) {
+        Some((end, _)) => &text[..end],
+        None => text,
     }
 }
 

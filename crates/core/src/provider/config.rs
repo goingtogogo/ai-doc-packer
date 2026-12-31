@@ -29,6 +29,10 @@ const LOCAL_SECONDARY_MODEL: &str = "local-qwen3.5-4b-secondary";
 /// A laptop can need minutes for a long scan.
 const LOCAL_TIMEOUT_SECS: u64 = 600;
 
+/// The model on this Mac reads 16,384 tokens at once, its answer included. A page of figures
+/// can take a token for every two characters. The first pages say what a document is.
+const LOCAL_MAX_TEXT_CHARS: usize = 20_000;
+
 /// Primary-model timeout from the fallback chain (spec §7).
 pub const DEFAULT_TIMEOUT_SECS: u64 = 20;
 
@@ -76,6 +80,8 @@ pub struct RoleConfig {
     /// Extra request fields sent as-is, for example
     /// `chat_template_kwargs = { enable_thinking = false }`.
     pub extra: Map<String, Value>,
+    /// The longest document text to send, in characters. `None`: all of it.
+    pub max_text_chars: Option<usize>,
 }
 
 impl RoleConfig {
@@ -87,6 +93,7 @@ impl RoleConfig {
             max_tokens: SCHEMA_MAX_TOKENS,
             timeout_secs: DEFAULT_TIMEOUT_SECS,
             extra: Map::new(),
+            max_text_chars: None,
         };
         if role == ModelRole::Vision {
             // With thinking on, 7 of 12 test images hit the 20 s timeout.
@@ -106,6 +113,7 @@ impl RoleConfig {
             max_tokens: SCHEMA_MAX_TOKENS,
             timeout_secs: DEFAULT_TIMEOUT_SECS,
             extra: Map::new(),
+            max_text_chars: None,
         }
     }
 
@@ -124,6 +132,7 @@ impl RoleConfig {
             max_tokens: SCHEMA_MAX_TOKENS,
             timeout_secs: LOCAL_TIMEOUT_SECS,
             extra,
+            max_text_chars: Some(LOCAL_MAX_TEXT_CHARS),
         }
     }
 
@@ -270,19 +279,6 @@ impl ProviderConfig {
         }
     }
 
-    /// True when the model runs on this computer: nothing leaves it, and no key is needed.
-    pub fn runs_on_this_mac(&self) -> bool {
-        let Ok(url) = url::Url::parse(&self.base_url) else {
-            return false;
-        };
-        match url.host() {
-            Some(url::Host::Domain(name)) => name == "localhost",
-            Some(url::Host::Ipv4(address)) => address.is_loopback(),
-            Some(url::Host::Ipv6(address)) => address.is_loopback(),
-            None => false,
-        }
-    }
-
     fn validate(&self) -> Result<(), ConfigError> {
         let url = self.base_url.as_str();
         if !(url.starts_with("https://") || url.starts_with("http://")) {
@@ -310,6 +306,19 @@ impl ProviderConfig {
 
 /// A file's value replaces the default, for `extra` the whole map. The default `extra` is
 /// for the default model only: another model may refuse or misread those fields.
+/// True when `base_url` is on this computer, so nothing sent there leaves it.
+pub(super) fn is_on_this_mac(base_url: &str) -> bool {
+    let Ok(url) = url::Url::parse(base_url) else {
+        return false;
+    };
+    match url.host() {
+        Some(url::Host::Domain(name)) => name == "localhost",
+        Some(url::Host::Ipv4(address)) => address.is_loopback(),
+        Some(url::Host::Ipv6(address)) => address.is_loopback(),
+        None => false,
+    }
+}
+
 fn merge_role(file: Option<RoleFile>, defaults: RoleConfig) -> RoleConfig {
     let Some(file) = file else {
         return defaults;
@@ -325,6 +334,7 @@ fn merge_role(file: Option<RoleFile>, defaults: RoleConfig) -> RoleConfig {
         max_tokens: file.max_tokens.unwrap_or(defaults.max_tokens),
         timeout_secs: file.timeout_secs.unwrap_or(defaults.timeout_secs),
         extra: file.extra.unwrap_or(default_extra),
+        max_text_chars: defaults.max_text_chars,
     }
 }
 
@@ -406,7 +416,7 @@ mod tests {
     #[test]
     fn the_local_config_never_leaves_this_mac_and_costs_nothing() {
         let config = ProviderConfig::local();
-        assert!(config.runs_on_this_mac());
+        assert!(is_on_this_mac(&config.base_url));
         assert!(config.validate().is_ok());
         let prices = crate::pricing::Pricing::bundled().unwrap();
         for settings in [
@@ -665,26 +675,19 @@ mod tests {
 
     #[test]
     fn only_a_model_on_this_computer_counts_as_local() {
-        let is_local = |base_url: &str| {
-            let config = ProviderConfig {
-                base_url: base_url.to_string(),
-                ..ProviderConfig::default()
-            };
-            config.runs_on_this_mac()
-        };
         for local in [
             "http://127.0.0.1:8089/v1",
             "http://localhost:8089/v1",
             "http://[::1]/v1",
         ] {
-            assert!(is_local(local), "{local}");
+            assert!(is_on_this_mac(local), "{local}");
         }
         for remote in [
             "https://api.tokenfactory.nebius.com/v1",
             "https://localhost.example.com/v1",
             "https://127.0.0.1@example.com/v1",
         ] {
-            assert!(!is_local(remote), "{remote}");
+            assert!(!is_on_this_mac(remote), "{remote}");
         }
     }
 }

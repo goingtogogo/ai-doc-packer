@@ -25,13 +25,18 @@ impl Session {
             (false, true) => Some(DocType::DrivingLicence),
             _ => None,
         };
-        asked
-            .iter()
-            .map(|asked| match (asked, named) {
+        let mut meant = Vec::new();
+        for asked in asked {
+            let asked = match (asked, named) {
                 (AskedType::PhotoId(_), Some(named)) => AskedType::Type(named),
                 _ => *asked,
-            })
-            .collect()
+            };
+            // "ID" and "passport" are now the same, and a pack takes each type once.
+            if !meant.contains(&asked) {
+                meant.push(asked);
+            }
+        }
+        meant
     }
 
     pub(super) fn change_pack(&self, args: &ChangeArgs) -> Value {
@@ -109,17 +114,24 @@ impl Session {
                 "why": why_empty(&slot, &picked, documents, &self.owner),
             }));
         }
-        let item = plan_item(&slot, &chosen, "The type you asked for.");
-        match plan
-            .items
-            .iter_mut()
-            .find(|known| known.requirement_id == slot.id)
-        {
-            Some(known) => *known = item,
-            None => {
-                plan.pack = packs.with_slot(&plan.pack, slot);
-                plan.items.push(item);
-            }
+        // An exact file the user asked for keeps its own slot, whatever its id.
+        let is_known = |id: &str| {
+            let mut slots = plan.pack.requirements.iter();
+            slots.any(|req| req.id == id && !req.by_file)
+        };
+        let known = is_known(&slot.id);
+        if !known {
+            plan.pack = packs.with_slot(&plan.pack, slot.clone());
+        }
+        let slot = match plan.pack.requirements.last() {
+            Some(added) if !known => added,
+            _ => &slot,
+        };
+        let item = plan_item(slot, &chosen, "The type you asked for.");
+        let mut items = plan.items.iter_mut();
+        match items.find(|item| item.requirement_id == slot.id) {
+            Some(before) => *before = item,
+            None => plan.items.push(item),
         }
         Ok(())
     }

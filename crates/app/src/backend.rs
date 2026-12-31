@@ -8,8 +8,8 @@ use chrono::NaiveDate;
 use doc_packer_core::packs::{Pack, Packs};
 use doc_packer_core::provider::key::NEBIUS_KEYCHAIN_SERVICE;
 use doc_packer_core::provider::{
-    ApiKey, KeyError, KeySource, KeychainKeySource, MockProvider, Provider, ProviderConfig,
-    ReplayDefaults, ReplayProvider,
+    KeyError, KeySource, KeychainKeySource, MockProvider, Provider, ProviderConfig, ReplayDefaults,
+    ReplayProvider,
 };
 
 /// Set to a cassette folder (for example `evals/cassettes/v1`) to replay recorded model
@@ -81,11 +81,6 @@ impl Backend {
         match self {
             Backend::Replay(dir) => Ok(Provider::replay(&ReplayProvider::new(dir.clone()))),
             Backend::Mock(mock) => Ok(Provider::mock(mock)),
-            // The real key is not read here, so it can't reach a program on this Mac.
-            Backend::Live if config.runs_on_this_mac() => Ok(Provider::live(
-                &config.base_url,
-                &ApiKey::new("no-key-needed")?,
-            )),
             Backend::Live => {
                 let key = key_source(keychain_service)
                     .api_key()
@@ -244,19 +239,6 @@ mod tests {
             key_problem_text(&err),
             Some("No API key; add it in Settings"),
             "{err:#}"
-        );
-    }
-
-    #[test]
-    fn a_model_on_this_mac_needs_no_key() {
-        let config = ProviderConfig {
-            base_url: "http://127.0.0.1:8089/v1".to_string(),
-            ..ProviderConfig::default()
-        };
-        assert!(
-            Backend::Live
-                .provider(&config, Some(NO_KEY_SERVICE))
-                .is_ok()
         );
     }
 
