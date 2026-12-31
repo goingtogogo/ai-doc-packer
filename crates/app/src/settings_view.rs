@@ -8,7 +8,7 @@ use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::radio::{Radio, RadioGroup};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
-use gpui_kit::component::{Disableable as _, Icon, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, h_flex, v_flex};
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EventEmitter, FontWeight, IntoElement,
     ParentElement as _, Render, Styled as _, Subscription, Task, Window, div, img, px,
@@ -23,12 +23,22 @@ use crate::local_model::what_is_missing;
 use crate::rows::short_folder;
 use crate::settings::ModelChoice;
 use crate::theme::{Appearance, color, to_percent, tokens};
-use crate::ui::hint;
+use crate::ui::{hint, wrapping_line};
 
-/// In the order Settings shows them.
-const MODELS: [(ModelChoice, &str); 2] = [
-    (ModelChoice::Hosted, "DeepSeek, at Nebius (faster)"),
-    (ModelChoice::ThisMac, "Qwen, on this Mac (private)"),
+/// In the order Settings shows them: the choice, its element id, its name and what it means.
+const MODELS: [(ModelChoice, &str, &str, &str); 2] = [
+    (
+        ModelChoice::ThisMac,
+        "model-this-mac",
+        "On this Mac",
+        "Private: your documents never leave your Mac. Takes longer to answer.",
+    ),
+    (
+        ModelChoice::Hosted,
+        "model-hosted",
+        "Cloud",
+        "Faster: your documents are sent to Nebius to be read. Needs an API key.",
+    ),
 ];
 
 pub enum SettingsEvent {
@@ -300,34 +310,24 @@ impl SettingsView {
     /// says why.
     fn render_model(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let chosen = self.model(cx);
-        let about = match chosen {
-            ModelChoice::Hosted => {
-                "The text and pictures of your documents are sent to Nebius.".to_string()
-            }
-            ModelChoice::ThisMac => what_is_missing().unwrap_or_else(|| {
-                "Your documents never leave this Mac. Answers are slower, and the first one \
-                 takes about half a minute."
-                    .to_string()
-            }),
-        };
-        let group = RadioGroup::vertical("model")
-            .selected_index(MODELS.iter().position(|(model, _)| *model == chosen))
-            .children(MODELS.map(|(model, label)| {
-                Radio::new(match model {
-                    ModelChoice::Hosted => "model-hosted",
-                    ModelChoice::ThisMac => "model-this-mac",
-                })
-                .label(label)
-            }))
-            .on_change(cx.listener(|_, index: &usize, _, cx| {
-                if let Some((model, _)) = MODELS.get(*index) {
-                    cx.emit(SettingsEvent::ModelChosen(*model));
-                }
-            }));
-        section(AssetIcon::Sparkles, "AI model")
+        let group =
+            RadioGroup::vertical("model")
+                .selected_index(MODELS.iter().position(|(model, ..)| *model == chosen))
+                .children(MODELS.map(|(_, id, name, meaning)| {
+                    Radio::new(id).label(name).child(hint(meaning, cx))
+                }))
+                .on_change(cx.listener(|_, index: &usize, _, cx| {
+                    if let Some((model, ..)) = MODELS.get(*index) {
+                        cx.emit(SettingsEvent::ModelChosen(*model));
+                    }
+                }));
+        let missing = (chosen == ModelChoice::ThisMac)
+            .then(what_is_missing)
+            .flatten();
+        section(AssetIcon::Sparkles, "AI")
             .child(group)
-            .child(hint(about, cx))
-            .child(hint("Changing it starts a new chat.", cx))
+            .children(missing.map(|text| wrapping_line(text, cx.theme().danger).text_sm()))
+            .child(hint("Switching starts a new chat.", cx))
     }
 
     /// The API key row: a masked field, Save and Remove, and whether a key is stored.

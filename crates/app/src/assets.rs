@@ -30,7 +30,8 @@ gpui_kit::assets::icon_assets!(
         FolderSearch,
         FolderPlus,
         KeyRound,
-        LayoutPanelLeft
+        LayoutPanelLeft,
+        Sparkles
     ]
 );
 
@@ -96,6 +97,7 @@ mod tests {
             IconName::User,
             IconName::Palette,
             IconName::KeyRound,
+            IconName::Sparkles,
         ] {
             assert!(AppAssets.load(&name.path()).unwrap().is_some(), "{name:?}");
         }

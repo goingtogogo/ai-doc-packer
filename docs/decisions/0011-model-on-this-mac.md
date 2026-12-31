@@ -8,7 +8,7 @@ Personal documents are sent to Nebius today. A small model that fits on a laptop
 same jobs, slower. The user should be able to choose privacy over speed.
 
 ## Decision
-- **One choice in Settings:** DeepSeek at Nebius, or Qwen3.5-4B on this Mac. It counts for the
+- **One choice in Settings:** "On this Mac" (Qwen3.5-4B) or "Cloud" (DeepSeek at Nebius). It counts for the
   chat, labelling and scans. Prompts, tools and rules are the same for both.
 - **The app runs Qwen itself,** with llama.cpp's `llama-server`: started when a run first needs it,
   stopped when the user goes back to Nebius or the app ends, also after a crash.

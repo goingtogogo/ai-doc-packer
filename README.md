@@ -57,8 +57,9 @@ recorded replies, so they never spend money. The eval code has its own tests (`n
 - The AI can search and suggest, but only you change files. Apply copies a pack into a new
   folder and Undo takes those copies back. Moving or renaming in the app's file list is
   always your own action.
-- You choose the AI in Settings. With **DeepSeek** (faster), document text and pictures go to
-  [Nebius](https://nebius.com), only after you agree. With **Qwen** (slower), they never leave your Mac.
+- You choose the AI in Settings. **On this Mac** (Qwen) is private: your documents never leave it.
+  **Cloud** (DeepSeek) is faster: document text and pictures go to [Nebius](https://nebius.com), only
+  after you agree.
 - The model sees short ids, not file names or paths. The chat is told your name, to know which
   documents are yours.
 - Your index and the API key (in macOS Keychain) stay on your Mac. Traces hold no
@@ -74,15 +75,15 @@ cargo run -p doc-packer --release
 
 Then choose the AI in Settings (⌘,):
 
-- **DeepSeek, at Nebius:** paste an API key.
-- **Qwen, on this Mac:** run `brew install llama.cpp`, and put `Qwen3.5-4B-Q4_K_M.gguf` and
+- **Cloud** (DeepSeek at Nebius): paste an API key.
+- **On this Mac** (Qwen): run `brew install llama.cpp`, and put `Qwen3.5-4B-Q4_K_M.gguf` and
   `mmproj-Qwen3.5-4B-BF16.gguf` (3.4 GB together) in `~/models/Qwen3.5-4B-GGUF`.
 
 ## Please note
 
 - **Not legal or immigration advice.** doc packer helps you find and gather documents, and
   it can be wrong. Always check the official requirements for your application.
-- **Your documents and the AI provider.** With DeepSeek, when you agree, the text and images of your
+- **Your documents and the AI provider.** With Cloud, when you agree, the text and images of your
   documents are sent to the AI provider to be read, and the provider's terms and privacy
   policy apply. Only send documents you have the right to share.
 - **Test data is fake.** Every document in [`fixtures/`](fixtures) is fictional and marked

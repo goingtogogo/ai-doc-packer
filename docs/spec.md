@@ -182,7 +182,7 @@ Principles: minimal chrome, keyboard-first, instant. No branding work in MVP bey
 - **Right-click menu:** on a line or the selection: Add to Chat (paths inside their added
   folder go into the agent input), Open in Quick Look `⌘Y`, Reveal in Finder `⌥⌘R`, Copy/Cut/Paste,
   Copy Path `⌥⌘C`, Rename. ⌘C also puts the files on the macOS pasteboard.
-- **Settings:** owner name, AI model (DeepSeek at Nebius, or Qwen on this Mac, ADR 0011), API key
+- **Settings:** owner name, AI ("On this Mac" is Qwen, "Cloud" is DeepSeek at Nebius, ADR 0011), API key
   (stored in macOS Keychain; not shown for Qwen), telemetry upload on/off (off by default), and a note that zero
   data retention must be on for the user's own key (§11).
 
