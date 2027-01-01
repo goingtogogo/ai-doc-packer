@@ -315,12 +315,14 @@ fn load_rows(db: &IndexDb, home: Option<&Path>) -> anyhow::Result<Vec<Row>> {
 }
 
 /// Makes each chosen folder absolute and canonical, as core requires. A folder that cannot
-/// be resolved is an error naming it, before the index is touched.
+/// be resolved or read is an error naming it, before the index is touched.
 pub fn canonical_folders(chosen: &[PathBuf]) -> anyhow::Result<Vec<PathBuf>> {
     chosen
         .iter()
         .map(|dir| {
-            std::fs::canonicalize(dir).with_context(|| format!("cannot use {}", dir.display()))
+            std::fs::canonicalize(dir)
+                .and_then(|folder| std::fs::read_dir(&folder).map(|_| folder))
+                .with_context(|| format!("cannot use {}", dir.display()))
         })
         .collect()
 }

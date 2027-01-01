@@ -494,7 +494,13 @@ impl Library {
                 return self.show(folder_not_added(&err), cx);
             }
         };
-        let plan = plan_add(&self.settings.folders, &new);
+        // Back from the name step: the user chooses again, so this takes the first choice's place.
+        let current: &[PathBuf] = if self.settings.onboarding {
+            &[]
+        } else {
+            &self.settings.folders
+        };
+        let plan = plan_add(current, &new);
         if plan.added.is_empty() {
             // Nothing new to index: re-running would change nothing the user can see.
             if let Some(message) = FooterMessage::join(skipped_messages(&plan.skipped)) {
@@ -643,6 +649,10 @@ impl Library {
                 if let Some(message) = FooterMessage::join(messages) {
                     self.footer.add(message);
                 }
+                // The first folder: the name is asked next, unless it is known.
+                if self.settings.folders.is_empty() && !folders.is_empty() {
+                    self.settings.onboarding = self.settings.owner_name.trim().is_empty();
+                }
                 // Before `set_rows`: the file list builds its tree from these folders.
                 self.settings.folders = folders;
                 // ⌘Z must never reach into a folder that was just taken off the list.
@@ -730,6 +740,14 @@ impl Library {
     pub fn save_model(&mut self, model: ModelChoice, cx: &mut Context<Self>) {
         self.footer.end(Cause::Labelling);
         self.settings.model = model;
+        self.save_settings();
+        cx.notify();
+    }
+
+    /// The name step is done. Without a name the chat asks for it later.
+    pub fn finish_onboarding(&mut self, name: String, cx: &mut Context<Self>) {
+        self.settings.owner_name = name;
+        self.settings.onboarding = false;
         self.save_settings();
         cx.notify();
     }
@@ -906,7 +924,7 @@ fn no_folder_window(err: &str) -> FooterMessage {
 }
 
 fn folder_not_added(err: &anyhow::Error) -> FooterMessage {
-    let next = "check in Finder that it is still there";
+    let next = "check in Finder that it opens";
     failure(Cause::FolderList, "Folder not added", next, err)
 }
 
