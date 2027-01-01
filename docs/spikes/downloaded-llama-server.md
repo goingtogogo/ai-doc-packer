@@ -47,7 +47,7 @@ Opened with `open`, which uses the same macOS launch service as Finder. Its pare
 - **No sign of a warning.** The macOS process that shows these warnings logged nothing about one in either start.
   Nobody watched the screen.
 - **The second start has no new check in the log,** so macOS seems to reuse the first result.
-- **The 20 seconds came after that.** macOS had allowed everything within 0.6 s. For the rest,
+- **The 20 seconds came after the first check.** macOS had allowed everything within 0.6 s. For the rest,
   `llama-server` was connected to macOS's graphics compiler, until it exited.
 
 ### What Apple documents
