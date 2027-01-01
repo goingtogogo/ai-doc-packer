@@ -1,6 +1,6 @@
 # 0011 — The user may choose a model that runs on their Mac
 
-Status: **Proposed** (asked for by the owner, 2026-12-31, part of #3). Adds a choice to
+Status: **Accepted** (owner, 2027-01-01; asked for on 2026-12-31, part of #3). Adds a choice to
 [0003](0003-hosted-models.md): the hosted model stays the default.
 
 ## Context

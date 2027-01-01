@@ -4,8 +4,9 @@ use super::form_tests::{NAME, QUESTION};
 use super::*;
 
 impl TestWindow {
-    /// The chat has an answer that cites this file.
+    /// The open chat has an answer that cites this file.
     fn answer_cites(&mut self, name: &str) {
+        self.open_chat();
         let file = self.path_of(name);
         let panel = self
             .cx

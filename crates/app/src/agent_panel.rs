@@ -57,6 +57,8 @@ pub enum PanelEvent {
     OwnerNamed(String),
     /// "Open" next to a file in an answer: show it in the preview column.
     OpenFile(PathBuf),
+    /// The panel has a question, a problem or a result the user must see: the root opens the chat.
+    NeedsUser,
 }
 
 /// What the root hands over to start a run.
@@ -248,6 +250,16 @@ impl AgentPanel {
         });
     }
 
+    #[cfg(test)]
+    pub fn said(&self) -> &str {
+        self.transcript.text()
+    }
+
+    #[cfg(test)]
+    pub fn pretend_setup_error(&mut self) {
+        self.setup_error = Some("The packs could not be read".to_string());
+    }
+
     /// The next message would send something of this conversation.
     #[cfg(test)]
     pub fn remembers_something(&self) -> bool {
@@ -257,6 +269,11 @@ impl AgentPanel {
     /// A model call waits for the user's answer to the first-run notice.
     pub fn notice_waiting(&self) -> bool {
         self.consent.is_waiting()
+    }
+
+    /// The packs or the backend could not be set up, which only the chat says.
+    pub fn has_setup_error(&self) -> bool {
+        self.setup_error.is_some()
     }
 
     /// This session's last apply or export that ⌘Z can still undo.
@@ -316,6 +333,7 @@ impl AgentPanel {
     /// send once the name is saved.
     pub fn ask_owner(&mut self, message: Message, cx: &mut Context<Self>) {
         self.pending_owner = Some(message);
+        cx.emit(PanelEvent::NeedsUser);
         cx.notify();
     }
 
@@ -378,6 +396,7 @@ impl AgentPanel {
         } else {
             self.ending = Some(ending);
         }
+        cx.emit(PanelEvent::NeedsUser);
         cx.notify();
     }
 

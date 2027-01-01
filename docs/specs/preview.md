@@ -6,7 +6,7 @@ Numbers marked "spike" were measured; budgets are targets.
 ## 1. What we build
 
 A new column between the file list and the chat. It shows the selected file: an image, or a
-PDF you can scroll. Moving with `↑/↓` changes the file. The chat stays where it is.
+PDF you can scroll. Moving with `↑/↓` changes the file. The chat stays where it is, or closed.
 
 ```
 ┌ file list ───────┬ preview ──────────────────┬ chat ──────────┐
@@ -141,24 +141,26 @@ Speed is measured by hand, outside the code. The app has no timing code for the 
 ## 4. Layout
 
 - **Widths:** preview opens at 360 px and can be dragged, 300 px at least. The list keeps at
-  least 240 px. The chat stays at 350 px. gpui-kit has a resize handle for this.
+  least 240 px. The chat, when open, stays at 350 px; closed, the list and the preview take its
+  space. gpui-kit has a resize handle for this.
 - **The list gives up columns as it narrows,** so names stay readable: size goes below 588 px,
   date below 484 px, type below 348 px. All columns
-  fit in a window from about 1335 px wide.
-- **The window grows with it.** The app starts at 1040 px. Opening the preview widens a narrower
-  window to 1340 px, so the list keeps all its columns. With too little room on the right it
+  fit in a window from about 985 px wide, or 1335 px with the chat open.
+- **The window grows for three columns.** The app starts at 1040 px, enough for the list and the
+  preview. When the preview and the chat (or Settings) are both open, a narrower window widens
+  to 1340 px, so the list keeps all its columns. With too little room on the right it
   moves left; it never grows past the screen's edge, and doesn't change in full screen (a
-  preview closed there gives the width back afterwards). Closing the preview puts the old width
+  column closed there gives the width back afterwards). Closing either puts the old width
   back, unless the user resized the window in between.
-- **Small window:** three columns need 926 px. Below that, the preview takes the list's place,
-  and `Esc` or × brings the list back.
+- **Small window:** three columns need 926 px, the list and the preview alone 576 px. Below that, the
+  preview takes the list's place, and `Esc` or × brings the list back.
 - **Expanded (⤢):** the document fills the window; the list and the chat are both hidden, and so
-  are the footer, folder path, search and pack buttons. The file name, strip, buttons and page
+  are the footer, folder path, search and chat button. The file name, strip, buttons and page
   count stay. Click ⤢ again or press `Esc` to go back.
 - `⌘K` and Settings need the chat's place, so they leave expanded mode first. So do `⌘N`, `⌘Z`,
-  `⌘↩` and `⌘O`, as their results show in the chat or the footer, and the first-run notice. With
-  the column at its normal size, Settings opens in the chat's place, as now, and the preview
-  stays.
+  `⌘↩` and `⌘O`, as their results show in the chat or the footer, and whatever opens the chat by
+  itself (spec §6). With the column at its normal size, Settings opens in the chat's place, and
+  the preview stays.
 - The top bar's left part (folder path and search) spans the list and the preview together, as
   the list alone would be too narrow for it. The footer does the same.
 - The column starts closed. Its width, and whether it is open, last until you quit.
@@ -319,7 +321,8 @@ keyboard list.
 ## 12. The owner's answers
 
 1. **Space and double-click** open this column. Quick Look moves to `⌘Y` and the menu.
-2. **Window:** starts at 1040 px and grows to 1340 px when the preview opens.
+2. **Window:** starts at 1040 px and grows to 1340 px when the preview opens (since #182, only
+   while the chat or Settings is open too).
 3. **Expanded:** the document fills the window and hides the list and the chat.
 4. **Start:** the column is closed when the app starts.
 5. **Strip:** file name and type only. No dates, no "Valid / Expired" badge.

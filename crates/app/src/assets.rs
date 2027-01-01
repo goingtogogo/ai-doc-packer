@@ -31,6 +31,7 @@ gpui_kit::assets::icon_assets!(
         FolderPlus,
         KeyRound,
         LayoutPanelLeft,
+        MessageCircle,
         Sparkles
     ]
 );

@@ -1,5 +1,5 @@
-//! The desktop app (spec §6): the indexed file tree on the left, the agent chat on the
-//! right, and a status bar with model, fallback use, cost and latency.
+//! The desktop app (spec §6): the indexed file tree, the agent chat to its right when it is
+//! open, and a status bar with model, fallback use, cost and latency.
 
 // GPUI's derive macros write `gpui::…` paths; the Kit asks apps to alias it so they resolve.
 extern crate gpui_kit as gpui;
