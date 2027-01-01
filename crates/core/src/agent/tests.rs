@@ -1615,7 +1615,7 @@ fn a_plan_is_changed_only_where_the_user_asked() {
     answer(&session, PROPOSE_PACK, json!({"pack_id": "rental"}));
     assert_eq!(files_of(&session), ["d5", "d2", "d3", "d4"]);
 
-    let call = json!({"put_in": ["passport"], "take_out": ["driving licence"]});
+    let call = json!({"put_in": [by_type("passport", "swap")], "take_out": ["driving licence"]});
     let changed = answer(&session, CHANGE_PACK, call);
     assert_eq!(files_of(&session), ["d1", "d2", "d3", "d4"]);
     assert_eq!(
@@ -1631,7 +1631,7 @@ fn a_plan_is_changed_only_where_the_user_asked() {
     let changed = answer(
         &session,
         CHANGE_PACK,
-        json!({"put_in": ["driving_licence"]}),
+        json!({"put_in": [by_type("driving_licence", "swap")]}),
     );
     assert_eq!(
         files_of(&session),
@@ -1656,9 +1656,267 @@ fn a_change_that_cannot_be_made_leaves_the_plan_alone() {
     let before = session.proposal();
     let unknown = answer(&session, CHANGE_PACK, json!({"take_out": ["p60"]}));
     assert!(unknown["error"].to_string().contains("not in the plan"));
-    let none = answer(&session, CHANGE_PACK, json!({"put_in": ["p45"]}));
+    let none = answer(
+        &session,
+        CHANGE_PACK,
+        json!({"put_in": [by_type("p45", "add")]}),
+    );
     assert_eq!(none["why"], json!(["the user has no p45"]), "{none}");
     assert_eq!(session.proposal(), before);
+}
+
+/// The fixtures, an electricity bill (d5), a council tax bill (d6) and a driving licence (d7).
+fn with_bills() -> Vec<PlanDoc> {
+    let mut documents = documents();
+    for (id, doc_type, issued) in [
+        ("d5", DocType::UtilityBill, "2026-03-01"),
+        ("d6", DocType::CouncilTaxBill, "2026-03-09"),
+        ("d7", DocType::DrivingLicence, "2026-01-01"),
+    ] {
+        let mut fields = fields(doc_type);
+        fields.issue_date = date(issued);
+        fields.period_end = date("2026-03-31");
+        documents.push(PlanDoc {
+            id: id.into(),
+            hash: format!("hash-{id}"),
+            fields,
+            text: format!("The text of {id}"),
+            transcribed: false,
+        });
+    }
+    documents[0].fields.issue_date = date("2020-01-01");
+    documents
+}
+
+/// A rental plan that shows the driving licence and, of the bills, only the electricity one.
+fn electricity_session(documents: Vec<PlanDoc>) -> Session {
+    let session = session_asked(documents, "my council tax bill, the scan", &[]);
+    answer(&session, PROPOSE_PACK, json!({"pack_id": "rental"}));
+    if files_of(&session).contains(&"d6".to_string()) {
+        answer(&session, CHANGE_PACK, json!({"take_out": ["d6"]}));
+    }
+    assert_eq!(slot_files(&session, "proof_of_address"), ["d5"]);
+    session
+}
+
+fn slot_files(session: &Session, slot: &str) -> Vec<String> {
+    let items = session.proposal().unwrap().items;
+    let item = items.into_iter().find(|item| item.requirement_id == slot);
+    item.unwrap().doc_ids
+}
+
+fn by_type(doc_type: &str, how: &str) -> Value {
+    json!({"doc_type": doc_type, "how": how})
+}
+
+fn by_file(id: &str, user_words: &str, how: &str) -> Value {
+    json!({"id": id, "user_words": user_words, "how": how})
+}
+
+#[test]
+fn a_bill_added_too_goes_next_to_the_first_one() {
+    for call in [
+        json!({"put_in": [by_type("council_tax_bill", "add")]}),
+        json!({"files": [by_file("d6", "my council tax bill", "add")]}),
+    ] {
+        let session = electricity_session(with_bills());
+        let changed = answer(&session, CHANGE_PACK, call);
+        assert_eq!(slot_files(&session, "proof_of_address"), ["d5", "d6"]);
+        assert_eq!(
+            changed["changed"],
+            json!(["put in the council tax bill [d6]"])
+        );
+        assert_eq!(changed["files"]["Proof of address"], json!(["d5", "d6"]));
+        let problems = changed["problems"].to_string();
+        assert!(!problems.contains("Proof of address"), "{problems}");
+    }
+}
+
+#[test]
+fn a_bill_used_instead_takes_the_place_of_the_first_one() {
+    let council = by_type("council_tax_bill", "swap");
+    for call in [
+        json!({"put_in": [council]}),
+        json!({"put_in": [council], "take_out": ["utility_bill"]}),
+        json!({"files": [by_file("d6", "my council tax bill", "swap")]}),
+    ] {
+        let session = electricity_session(with_bills());
+        let changed = answer(&session, CHANGE_PACK, call);
+        assert_eq!(slot_files(&session, "proof_of_address"), ["d6"]);
+        assert_eq!(
+            changed["changed"],
+            json!([
+                "took out the utility bill [d5]",
+                "put in the council tax bill [d6]"
+            ])
+        );
+    }
+}
+
+#[test]
+fn a_bill_used_instead_replaces_every_bill_in_the_plan() {
+    let mut documents = with_bills();
+    let mut older = documents[5].clone();
+    older.id = "d8".into();
+    older.hash = "hash-d8".into();
+    older.fields.period_end = date("2026-02-28");
+    documents.push(older);
+    for (call, left) in [
+        (
+            json!({"files": [by_file("d6", "my council tax bill", "swap")]}),
+            "d6",
+        ),
+        (
+            json!({"files": [by_file("d8", "my council tax bill", "swap")]}),
+            "d8",
+        ),
+        (json!({"put_in": [by_type("utility_bill", "swap")]}), "d5"),
+    ] {
+        let session = session_asked(documents.clone(), "only my council tax bill", &[]);
+        answer(&session, PROPOSE_PACK, json!({"pack_id": "rental"}));
+        answer(&session, CHANGE_PACK, json!({"take_out": ["d8"]}));
+        assert_eq!(slot_files(&session, "proof_of_address"), ["d5", "d6"]);
+
+        answer(&session, CHANGE_PACK, call);
+        assert_eq!(slot_files(&session, "proof_of_address"), [left]);
+        let mut files = files_of(&session);
+        files.retain(|id| ["d5", "d6", "d8"].contains(&id.as_str()));
+        assert_eq!(files, [left], "no bill is left in a slot of its own");
+    }
+}
+
+/// "Add my council tax bill too, and use my passport instead of my driving licence".
+#[test]
+fn one_call_adds_one_paper_and_swaps_another() {
+    let council = by_type("council_tax_bill", "add");
+    let passport = by_type("passport", "swap");
+    for put_in in [json!([council, passport]), json!([passport, council])] {
+        let session = electricity_session(with_bills());
+        assert_eq!(slot_files(&session, "photo_id"), ["d7"]);
+        answer(&session, CHANGE_PACK, json!({"put_in": put_in}));
+        assert_eq!(slot_files(&session, "proof_of_address"), ["d5", "d6"]);
+        assert_eq!(slot_files(&session, "photo_id"), ["d1"]);
+    }
+}
+
+/// "Use my council tax bill for proof of address, and add my P45".
+#[test]
+fn an_added_p45_does_not_keep_the_swapped_bill() {
+    let mut documents = with_bills();
+    let mut p45 = documents[0].clone();
+    p45.id = "d8".into();
+    p45.hash = "hash-p45".into();
+    p45.fields.doc_type = DocType::P45;
+    documents.push(p45);
+    let session = electricity_session(documents);
+    let put_in = [by_type("council_tax_bill", "swap"), by_type("p45", "add")];
+    answer(&session, CHANGE_PACK, json!({"put_in": put_in}));
+    assert_eq!(slot_files(&session, "proof_of_address"), ["d6"]);
+    assert_eq!(slot_files(&session, "p45"), ["d8"]);
+}
+
+#[test]
+fn two_bills_put_in_by_one_call_both_stay() {
+    for (first, second) in [("add", "add"), ("swap", "swap"), ("add", "swap")] {
+        let session = electricity_session(with_bills());
+        let put_in = [
+            by_type("utility_bill", first),
+            by_type("council_tax_bill", second),
+        ];
+        answer(&session, CHANGE_PACK, json!({"put_in": put_in}));
+        assert_eq!(slot_files(&session, "proof_of_address"), ["d5", "d6"]);
+
+        let session = electricity_session(with_bills());
+        let call = json!({
+            "put_in": [by_type("utility_bill", first)],
+            "files": [by_file("d6", "my council tax bill", second)],
+        });
+        answer(&session, CHANGE_PACK, call);
+        assert_eq!(slot_files(&session, "proof_of_address"), ["d5", "d6"]);
+    }
+}
+
+/// Two copies are compared by their dates, and a bill may have none.
+#[test]
+fn a_bill_without_a_period_already_in_the_plan_goes_in_once() {
+    let mut documents = with_bills();
+    documents[4].fields.period_end = None;
+    let session = electricity_session(documents);
+    let put_in = [
+        by_type("utility_bill", "add"),
+        by_type("council_tax_bill", "add"),
+    ];
+    answer(&session, CHANGE_PACK, json!({"put_in": put_in}));
+    assert_eq!(slot_files(&session, "proof_of_address"), ["d5", "d6"]);
+}
+
+/// "Use my old passport instead": it goes in with its warning, as the exact file asked for.
+#[test]
+fn an_expired_file_used_instead_still_takes_the_place_of_the_first_one() {
+    let mut documents = with_bills();
+    documents[0].fields.expiry_date = date("2024-01-01");
+    let session = electricity_session(documents);
+    assert_eq!(slot_files(&session, "photo_id"), ["d7"]);
+
+    let call = json!({"files": [by_file("d1", "my", "swap")]});
+    let changed = answer(&session, CHANGE_PACK, call);
+    let files = files_of(&session);
+    assert!(files.contains(&"d1".to_string()), "{files:?}");
+    assert!(!files.contains(&"d7".to_string()), "{files:?}");
+    let problems = changed["problems"].to_string();
+    assert!(problems.contains("1 January 2024"), "{problems}");
+    assert!(!problems.contains("Photo ID"), "{problems}");
+}
+
+#[test]
+fn a_paper_put_in_without_how_is_sent_back() {
+    let session = electricity_session(with_bills());
+    let before = session.proposal();
+    let call = json!({"put_in": [{"doc_type": "council_tax_bill"}]});
+    let refused = answer(&session, CHANGE_PACK, call);
+    let error = refused["error"].as_str().unwrap();
+    assert!(error.contains("missing field `how`"), "{error}");
+    assert_eq!(session.proposal(), before);
+}
+
+#[test]
+fn a_bill_added_too_gets_the_same_checks() {
+    let refused_bill = |change: fn(&mut DocumentFields)| {
+        let mut documents = with_bills();
+        change(&mut documents[5].fields);
+        let session = electricity_session(documents);
+        let before = session.proposal();
+        let call = json!({"put_in": [by_type("council_tax_bill", "add")]});
+        let refused = answer(&session, CHANGE_PACK, call);
+        assert_eq!(refused["done"], false, "{refused}");
+        assert_eq!(session.proposal(), before);
+        refused["why"].to_string()
+    };
+    let old = refused_bill(|bill| bill.issue_date = date("2025-04-01"));
+    assert!(old.contains("1 April 2025"), "{old}");
+    let other_person = refused_bill(|bill| bill.person_name = Some("Sam Sample".into()));
+    assert!(
+        other_person.contains("the user has no council tax bill"),
+        "{other_person}"
+    );
+}
+
+#[test]
+fn a_scan_of_the_bill_in_the_plan_is_not_kept_next_to_it() {
+    let mut documents = with_bills();
+    let mut scan = documents[5].clone();
+    scan.id = "d8".into();
+    scan.hash = "hash-d8".into();
+    scan.transcribed = true;
+    documents.push(scan);
+    let session = electricity_session(documents);
+    let scan = json!({"files": [by_file("d8", "the scan", "add")]});
+    answer(&session, CHANGE_PACK, scan);
+    assert_eq!(slot_files(&session, "proof_of_address"), ["d5", "d8"]);
+
+    let pdf = json!({"put_in": [by_type("council_tax_bill", "add")]});
+    answer(&session, CHANGE_PACK, pdf);
+    assert_eq!(slot_files(&session, "proof_of_address"), ["d5", "d6"]);
 }
 
 /// A chat session for what the user wrote.
@@ -1907,7 +2165,11 @@ fn an_exact_file_stays_when_another_of_its_type_is_added() {
     answer(&session, PROPOSE_PACK, old);
     assert_eq!(files_of(&session), ["d9"]);
 
-    answer(&session, CHANGE_PACK, json!({"put_in": ["passport"]}));
+    answer(
+        &session,
+        CHANGE_PACK,
+        json!({"put_in": [by_type("passport", "add")]}),
+    );
     assert_eq!(files_of(&session), ["d9", "d1"]);
 }
 

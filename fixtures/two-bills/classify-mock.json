@@ -1,0 +1,20 @@
+[
+ {
+  "kind": "reply",
+  "content": "{\"doc_type\": \"council_tax_bill\", \"confidence\": 0.95, \"person_name\": \"Jordan Fixture\", \"issue_date\": \"2026-11-02\", \"expiry_date\": null, \"period_start\": \"2026-04-01\", \"period_end\": \"2027-03-31\", \"issuer\": \"Demotown Council\", \"evidence\": \"synthetic\"}",
+  "finish_reason": "stop",
+  "usage": {
+   "input_tokens": 500,
+   "output_tokens": 60
+  }
+ },
+ {
+  "kind": "reply",
+  "content": "{\"doc_type\": \"utility_bill\", \"confidence\": 0.95, \"person_name\": \"Jordan Fixture\", \"issue_date\": \"2026-11-16\", \"expiry_date\": null, \"period_start\": \"2026-10-01\", \"period_end\": \"2026-10-31\", \"issuer\": \"Sample Energy Demo\", \"evidence\": \"synthetic\"}",
+  "finish_reason": "stop",
+  "usage": {
+   "input_tokens": 500,
+   "output_tokens": 60
+  }
+ }
+]

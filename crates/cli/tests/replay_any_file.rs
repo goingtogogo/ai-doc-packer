@@ -1,10 +1,11 @@
 //! Replays the live answers for #167 (`evals/cassettes/any-file`): files the user asks for go
-//! in as exactly those files, and a request that fits two files gets a question.
+//! in as exactly those files, and a request that fits two files gets a question. Then #180
+//! (`evals/cassettes/two-bills`): a bill added "too" goes next to the first one.
 
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 
-use doc_packer_core::agent::{Agent, Answer, Context};
+use doc_packer_core::agent::{Agent, Answer, Chat, ChatTurn, Context};
 use doc_packer_core::db::IndexDb;
 use doc_packer_core::packs::Packs;
 use doc_packer_core::pricing::Pricing;
@@ -43,18 +44,24 @@ fn replayed(question: &str) -> Answer {
 /// The answer to `question` over `fixtures/any-file`. In path order its documents are gym,
 /// parking, old passport, right to rent, the filled form (d5) and the blank one (d6).
 fn asked(question: &str, provider: &Provider) -> Answer {
+    let mut answers = conversation("fixtures/any-file", &[question], provider);
+    answers.remove(0)
+}
+
+/// The answer to each message, sent one after the other as in one chat over `folder`.
+fn conversation(folder: &str, messages: &[&str], provider: &Provider) -> Vec<Answer> {
     let tmp = tempfile::tempdir().unwrap();
     let db_path = tmp.path().join("index.sqlite");
     docpack()
         .arg("index")
-        .arg(repo_path("fixtures/any-file"))
+        .arg(repo_path(folder))
         .arg("--db")
         .arg(&db_path)
         .assert()
         .success();
     docpack()
         .args(["classify", "--provider", "mock", "--mock-script"])
-        .arg(repo_path("fixtures/any-file/classify-mock.json"))
+        .arg(repo_path(folder).join("classify-mock.json"))
         .arg("--config")
         .arg(tmp.path().join("provider.toml"))
         .arg("--db")
@@ -78,12 +85,28 @@ fn asked(question: &str, provider: &Provider) -> Answer {
         as_of: AS_OF.parse().unwrap(),
         owner: &owner(),
     };
-    let trace = TraceContext::new_run(Step::Agent);
-    agent
-        .ask(&db, &context, &[], question, &trace, &mut |_| {
-            ControlFlow::Continue(())
-        })
-        .unwrap()
+    let mut history = Vec::new();
+    let mut plan = None;
+    let mut answers = Vec::new();
+    for message in messages {
+        let trace = TraceContext::new_run(Step::Agent);
+        let chat = Chat {
+            history: &history,
+            plan: plan.as_ref(),
+        };
+        let answer = agent
+            .ask_about_plan(&db, &context, &chat, message, &trace, &mut |_| {
+                ControlFlow::Continue(())
+            })
+            .unwrap();
+        history.push(ChatTurn {
+            user: message.to_string(),
+            assistant: answer.text.clone(),
+        });
+        plan = answer.proposal.clone().or(plan);
+        answers.push(answer);
+    }
+    answers
 }
 
 /// What `search_documents` answers for `text` over the same files.
@@ -195,4 +218,27 @@ fn a_request_that_fits_two_files_gets_a_question_that_names_both() {
         "{}",
         answer.text
     );
+}
+
+/// In path order the documents are the council tax bill (d1) and the electricity bill (d2).
+#[test]
+fn a_bill_added_too_goes_next_to_the_first_one() {
+    let replay = ReplayProvider::new(repo_path("evals/cassettes/two-bills"));
+    let answers = conversation(
+        "fixtures/two-bills",
+        &[
+            "make my rental pack",
+            "leave out the council tax bill",
+            "add my council tax bill too",
+        ],
+        &Provider::replay(&replay),
+    );
+    let bills = |answer: &Answer| {
+        let proposed = answer.proposal.as_ref().expect("the plan did not change");
+        let mut items = proposed.plan.items.iter();
+        let slot = items.find(|item| item.requirement_id == "proof_of_address");
+        slot.unwrap().doc_ids.clone()
+    };
+    assert_eq!(bills(&answers[1]), ["d2"]);
+    assert_eq!(bills(&answers[2]), ["d2", "d1"]);
 }

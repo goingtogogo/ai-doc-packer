@@ -3,7 +3,7 @@
 
 use serde_json::{Value, json};
 
-use super::args::{AskedType, ChangeArgs};
+use super::args::{AskedFile, AskedType, ChangeArgs, How};
 use super::reasons::{type_words, why_empty};
 use super::{LEFT_OUT, Proposal, Session, error, plan_item};
 use crate::packs::{Pack, PackError, Packs, Requirement};
@@ -54,17 +54,45 @@ impl Session {
         if args.put_in.is_empty() && args.files.is_empty() && args.take_out.is_empty() {
             return Err(error("say what to put in or take out"));
         }
-        let asked = self.asked_files(&args.files, &documents)?;
+        let mut types = Vec::new();
+        for paper in &args.put_in {
+            let meant = self.meant(&[paper.doc_type]);
+            types.extend(meant.into_iter().map(|doc_type| (doc_type, paper.how)));
+        }
+        let mut files = Vec::new();
+        for file in &args.files {
+            let asked = AskedFile::Quoted {
+                id: file.id.clone(),
+                user_words: file.user_words.clone(),
+            };
+            let found = self.asked_files(&[asked], &documents)?;
+            files.extend(found.into_iter().map(|doc| (doc, file.how)));
+        }
 
         let mut after = before.clone();
         for name in &args.take_out {
             take_out(&mut after, name, &documents)?;
         }
-        for asked in &self.meant(&args.put_in) {
+        // All swaps make room first, so papers of one call never push each other out.
+        for (asked, how) in &types {
+            if *how == How::Swap {
+                empty_slot(&mut after, |req| takes_type(req, *asked));
+            }
+        }
+        for (doc, how) in &files {
+            if *how == How::Swap {
+                // Also for a file that fails a check: it gets its own slot, and the old one goes.
+                let doc_type = AskedType::Type(doc.fields.doc_type);
+                empty_slot(&mut after, |req| {
+                    req.count == 1 && takes_type(req, doc_type)
+                });
+            }
+        }
+        for (asked, _) in &types {
             self.put_in_type(&mut after, *asked, packs, &documents)?;
         }
-        for doc in &asked {
-            self.put_in_file(&mut after, doc, packs)?;
+        for (doc, _) in &files {
+            self.put_in_file(&mut after, doc, packs, &documents)?;
         }
         let changed = differences(&before.items, &after.items, &documents);
         if changed.is_empty() {
@@ -75,7 +103,8 @@ impl Session {
         self.accept(after.pack, after.items, after.target, &documents, &changed)
     }
 
-    /// Puts the rules' choice of this type in the slot that takes it, or in a new slot.
+    /// Puts the rules' choice of this type in the slot that takes it, next to what it holds,
+    /// or in a new slot.
     fn put_in_type(
         &self,
         plan: &mut Proposal,
@@ -90,7 +119,7 @@ impl Session {
                     .pack
                     .requirements
                     .iter()
-                    .find(|req| !req.by_file && req.doc_types.contains(&doc_type));
+                    .find(|req| takes_type(req, asked));
                 match known {
                     // Only this type, though the slot may take others: "my passport" in Photo ID.
                     Some(req) => Requirement {
@@ -127,16 +156,46 @@ impl Session {
             Some(added) if !known => added,
             _ => &slot,
         };
-        let item = plan_item(slot, &chosen, "The type you asked for.");
         let mut items = plan.items.iter_mut();
         match items.find(|item| item.requirement_id == slot.id) {
-            Some(before) => *before = item,
-            None => plan.items.push(item),
+            Some(before) => {
+                let docs = self.joined(before, &chosen, documents);
+                *before = plan_item(slot, &docs, "The type you asked for.");
+            }
+            None => plan
+                .items
+                .push(plan_item(slot, &chosen, "The type you asked for.")),
         }
         Ok(())
     }
 
-    fn put_in_file(&self, plan: &mut Proposal, doc: &PlanDoc, packs: &Packs) -> Result<(), Value> {
+    /// What a slot holds, then `new`. A scan and its PDF are one document: the new one stays.
+    fn joined<'a>(
+        &self,
+        before: &PlanItem,
+        new: &[&'a PlanDoc],
+        documents: &'a [PlanDoc],
+    ) -> Vec<&'a PlanDoc> {
+        let mut docs: Vec<&PlanDoc> = before
+            .hashes
+            .iter()
+            .filter_map(|hash| documents.iter().find(|doc| &doc.hash == hash))
+            .filter(|old| {
+                !new.iter()
+                    .any(|new| old.hash == new.hash || self.same_document(old, new))
+            })
+            .collect();
+        docs.extend(new);
+        docs
+    }
+
+    fn put_in_file(
+        &self,
+        plan: &mut Proposal,
+        doc: &PlanDoc,
+        packs: &Packs,
+        documents: &[PlanDoc],
+    ) -> Result<(), Value> {
         if plan
             .items
             .iter()
@@ -144,20 +203,18 @@ impl Session {
         {
             return Ok(());
         }
-        let slot = plan.pack.requirements.iter().find(|req| {
-            !req.by_file
-                && req.count == 1
-                && req.doc_types.contains(&doc.fields.doc_type)
-                && self.fits(req, doc)
-        });
+        let mut slots = plan.pack.requirements.iter();
+        let doc_type = AskedType::Type(doc.fields.doc_type);
+        let slot =
+            slots.find(|req| req.count == 1 && takes_type(req, doc_type) && self.fits(req, doc));
         if let Some(slot) = slot
             && let Some(item) = plan
                 .items
                 .iter_mut()
                 .find(|item| item.requirement_id == slot.id)
-            && item.hashes.len() <= 1
         {
-            *item = plan_item(slot, &[doc], "The file you asked for.");
+            let docs = self.joined(item, &[doc], documents);
+            *item = plan_item(slot, &docs, "The file you asked for.");
             return Ok(());
         }
         let pack = packs
@@ -169,6 +226,30 @@ impl Session {
         }
         plan.pack = pack;
         Ok(())
+    }
+}
+
+/// True when a paper of this type goes in this slot. A slot made for one exact file takes no
+/// other.
+fn takes_type(req: &Requirement, asked: AskedType) -> bool {
+    !req.by_file
+        && match asked {
+            AskedType::PhotoId(_) => req.id == "photo_id",
+            AskedType::Type(doc_type) => req.doc_types.contains(&doc_type),
+        }
+}
+
+/// Empties the slot a swapped paper goes in.
+fn empty_slot(plan: &mut Proposal, takes: impl Fn(&Requirement) -> bool) {
+    let Some(slot) = plan.pack.requirements.iter().find(|req| takes(req)) else {
+        return;
+    };
+    for item in &mut plan.items {
+        if item.requirement_id == slot.id {
+            item.doc_ids.clear();
+            item.hashes.clear();
+            item.rationale = LEFT_OUT.to_string();
+        }
     }
 }
 

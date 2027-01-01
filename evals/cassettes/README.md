@@ -18,8 +18,8 @@ is a hash, so no name ever appears in a cassette file.
 
 Classify and vision keys have no scope. A key with no scope hashes exactly as it did before
 scopes existed, so `v1/` keeps its file names and still replays.
-The only agent cassettes are in [any-file](#any-file): replaying any other pack or question
-misses.
+The only agent cassettes are in [any-file](#any-file) and [two-bills](#two-bills): replaying any
+other pack or question misses.
 
 Recording never replaces an existing cassette: it skips it and counts it. To record a key
 again, delete its file first.
@@ -95,3 +95,26 @@ The block stops at the first command that fails. The config file does not exist 
 your own `provider.toml` is not used. Recording never replaces a cassette, so an earlier try is
 deleted first. The last command checks the recording with no live call. If it fails, delete
 `evals/cassettes/any-file`: those answers are not what we want to keep.
+
+## two-bills
+
+One chat of three messages on `fixtures/two-bills` for #180: a bill added "too" goes next to the
+first one. Recorded and checked like `any-file`, with a mock script for the labels (owner only, live):
+
+```sh
+(
+set -e
+cargo build -p doc-packer-cli
+DOCPACK="${CARGO_TARGET_DIR:-target}/debug/docpack"
+rm -f /tmp/two-bills.sqlite
+"$DOCPACK" index fixtures/two-bills --db /tmp/two-bills.sqlite
+"$DOCPACK" classify --db /tmp/two-bills.sqlite --config /tmp/no-such-provider.toml \
+  --provider mock --mock-script fixtures/two-bills/classify-mock.json
+rm -rf evals/cassettes/two-bills
+"$DOCPACK" ask "make my rental pack" --then "leave out the council tax bill" \
+  --then "add my council tax bill too" --owner "Jordan Fixture" --as-of 2026-12-10 \
+  --packs-dir packs --db /tmp/two-bills.sqlite --config /tmp/no-such-provider.toml --json \
+  --provider live --record evals/cassettes/two-bills
+cargo test -p doc-packer-cli --test replay_any_file
+)
+```
