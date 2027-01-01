@@ -2,7 +2,7 @@
 
 Issue #197 · [ADR 0012](../decisions/0012-download-qwen-in-the-app.md), part 2
 
-**Status: test A passed. Test B was not done, by the owner's choice. Go or no-go: waiting for the owner.**
+**Status: test A passed. Test B was not done, by the owner's choice. Verdict: GO (owner, 2027-01-01).**
 
 **Still unknown:** whether macOS stops `llama-server` when the app itself came through a browser.
 
@@ -85,7 +85,9 @@ These are two questions: does macOS stop **the app**, and does it stop **`llama-
 second is about part 2 of the ADR. A signed app may also get a different answer than this unsigned one.
 
 ## Go or no-go
-**Waiting for the owner.**
+**Go** (owner, 2027-01-01): the app downloads `llama-server` itself. This is based on test A only.
+The browser case is checked in #195, before anyone gets a signed download. If macOS blocks
+`llama-server` there, part 2 of ADR 0012 is decided again.
 
 ## Limits
 - One Mac and one macOS version.
