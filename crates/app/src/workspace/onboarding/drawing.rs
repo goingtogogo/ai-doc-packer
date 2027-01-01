@@ -142,21 +142,20 @@ fn paper(pose: Pose) -> Div {
         .child(layer(PAPER_LINES, color(&colors.tag_border)))
 }
 
-/// In the place of the paper's first line.
+/// In the place of the paper's first line, or the first two.
 fn name_on_paper(name: SharedString) -> impl IntoElement {
     let colors = &tokens().colors;
     div()
         .debug_selector(|| "name-on-paper".into())
         .absolute()
         .left(px(MARGIN + 9.0))
-        .top(px(MARGIN + 8.0))
+        .top(px(MARGIN + 7.0))
         .w(px(59.0))
-        .h(px(12.0))
-        .overflow_hidden()
-        .whitespace_nowrap()
+        .line_clamp(2)
+        .text_ellipsis()
         .bg(color(&colors.background))
         .text_size(px(9.0))
-        .line_height(px(12.0))
+        .line_height(px(11.0))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(color(&colors.accent))
         .child(name)
