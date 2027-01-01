@@ -65,8 +65,6 @@ pub struct FileList {
     place_at_drop: Option<Place>,
     /// Dropped files that are in the list, but not selected yet as another drag goes on.
     arrived: Vec<PathBuf>,
-    /// Files were dropped while the very first folder was being read.
-    dropped_too_early: bool,
     /// Typing in the search box cleared the selection, and no line was clicked since.
     search_typed: bool,
     _subscriptions: Vec<Subscription>,
@@ -132,7 +130,6 @@ impl FileList {
             drag_inside: false,
             place_at_drop: None,
             arrived: Vec::new(),
-            dropped_too_early: false,
             search_typed: false,
             _subscriptions: subscriptions,
         }

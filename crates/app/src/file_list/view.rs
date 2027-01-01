@@ -1,6 +1,5 @@
 //! Drawing the file list: the column header and one [`FileLine`] per line.
 
-use std::path::Path;
 use std::rc::Rc;
 
 use doc_packer_core::types::DocType;
@@ -57,22 +56,9 @@ impl Render for FileList {
         if self.drag_inside {
             self.drag_inside_to(window.mouse_position());
         }
-        if !self.library.read(cx).is_indexing() {
-            self.dropped_too_early = false;
-        }
         let empty = self.rows.is_empty() && !self.library.read(cx).shows_progress();
         let body = if empty {
-            let folders = self.library.read(cx).settings().folders.len();
-            if folders == 0 {
-                first_run(self.fitting, cx).into_any_element()
-            } else {
-                empty_card(&NOTHING_FOUND, cx).into_any_element()
-            }
-        } else if self.dropped_too_early {
-            let text = "Your folder is still being read. Drop the files again when it is done.";
-            let middle = v_flex().flex_1().items_center().justify_center().p_8();
-            let note = hint(text, cx).debug_selector(|| "dropped-too-early".into());
-            middle.child(note).into_any_element()
+            nothing_found(cx).into_any_element()
         } else {
             self.render_list(cx).into_any_element()
         };
@@ -301,40 +287,16 @@ fn dot_color(confidence: Confidence, cx: &App) -> Option<Hsla> {
     }
 }
 
-/// What the empty file card says, in its middle, over an Add folder button.
-struct EmptyText {
-    title: &'static str,
-    text: &'static str,
-}
-
-/// No folder yet: what the app does, and one button to start.
-const FIRST_RUN: EmptyText = EmptyText {
-    title: "Start with a folder",
-    text: "Choose the folder where you keep your documents. We'll recognise and tag each \
-           file, so you can ask about them or put together the pack you need.",
-};
-
 /// Folders are added but hold nothing the app reads.
-const NOTHING_FOUND: EmptyText = EmptyText {
-    title: "No documents found",
-    text: "Your folders have no PDFs or photos yet. Add another folder, or put your \
-           documents into one you've added.",
-};
-
-fn empty_card(words: &EmptyText, cx: &App) -> impl IntoElement {
+fn nothing_found(cx: &App) -> impl IntoElement {
+    let text = "Your folders have no PDFs or photos yet. Add another folder, or put your \
+                documents into one you've added.";
     v_flex()
         .flex_1()
         .items_center()
         .justify_center()
-        .p_8()
-        .child(empty_message(words, cx))
-}
-
-/// The icon, the words and the Add folder button, stacked and centred.
-fn empty_message(words: &EmptyText, cx: &App) -> Div {
-    v_flex()
-        .items_center()
         .gap_3()
+        .p_8()
         .child(
             Icon::new(AssetIcon::FolderSearch)
                 .size_10()
@@ -350,14 +312,14 @@ fn empty_message(words: &EmptyText, cx: &App) -> Div {
                     div()
                         .text_lg()
                         .font_weight(FontWeight(tokens().font.heading_weight))
-                        .child(words.title),
+                        .child("No documents found"),
                 )
                 .child(
                     div()
                         .max_w_96()
                         .text_center()
                         .text_color(cx.theme().muted_foreground)
-                        .child(words.text),
+                        .child(text),
                 ),
         )
         // The button and its shortcut together: they are the same action.
@@ -374,182 +336,6 @@ fn empty_message(words: &EmptyText, cx: &App) -> Div {
                 )
                 .child(hint("or press ⌘O", cx)),
         )
-}
-
-/// No folder yet: a faded preview of what the list will look like, with a white card on
-/// top that says what the app does and holds the Add folder button.
-fn first_run(fitting: Fitting, cx: &App) -> impl IntoElement {
-    let layout = &tokens().layout;
-    let mut ghost = v_flex()
-        .absolute()
-        .inset_0()
-        .overflow_hidden()
-        .px(px(layout.card_padding_x))
-        .py(px(layout.card_padding_y))
-        .opacity(0.45)
-        .child(div().px_3().child(ghost_folder()));
-    let last = GHOST_FILES.len() - 1;
-    for (ix, file) in GHOST_FILES.iter().enumerate() {
-        ghost = ghost.child(
-            div()
-                .px_3()
-                .child(ghost_file(file, ix == last, fitting, cx)),
-        );
-    }
-    let card = empty_message(&FIRST_RUN, cx)
-        .max_w(px(480.0))
-        .p_12()
-        .bg(color(&tokens().colors.background))
-        .border_1()
-        .border_color(cx.theme().border)
-        .rounded(px(16.0))
-        .shadow_lg();
-    div().flex_1().relative().child(ghost).child(
-        v_flex()
-            .absolute()
-            .inset_0()
-            .items_center()
-            .justify_center()
-            .p_8()
-            .child(card),
-    )
-}
-
-/// A made-up file for the first-run preview: name, type, group, date, size.
-type GhostFile = (
-    &'static str,
-    &'static str,
-    TagGroup,
-    &'static str,
-    &'static str,
-);
-
-const GHOST_FILES: [GhostFile; 12] = [
-    (
-        "passport.pdf",
-        "passport",
-        TagGroup::Identity,
-        "Mar 4, 2026",
-        "1.2 MB",
-    ),
-    (
-        "driving-licence.jpg",
-        "driving licence",
-        TagGroup::Identity,
-        "Jan 18, 2026",
-        "840 KB",
-    ),
-    (
-        "payslip-2026-09.pdf",
-        "payslip",
-        TagGroup::Money,
-        "Sep 30, 2026",
-        "96 KB",
-    ),
-    (
-        "payslip-2026-10.pdf",
-        "payslip",
-        TagGroup::Money,
-        "Oct 31, 2026",
-        "97 KB",
-    ),
-    (
-        "payslip-2026-11.pdf",
-        "payslip",
-        TagGroup::Money,
-        "Nov 30, 2026",
-        "95 KB",
-    ),
-    (
-        "bank-statement-nov.pdf",
-        "bank statement",
-        TagGroup::Money,
-        "Dec 2, 2026",
-        "310 KB",
-    ),
-    (
-        "p60-2025-26.pdf",
-        "p60",
-        TagGroup::Money,
-        "May 20, 2026",
-        "64 KB",
-    ),
-    (
-        "employment-letter.pdf",
-        "employment letter",
-        TagGroup::Money,
-        "Aug 12, 2026",
-        "120 KB",
-    ),
-    (
-        "tenancy-agreement.pdf",
-        "tenancy agreement",
-        TagGroup::Home,
-        "Jun 1, 2026",
-        "2.4 MB",
-    ),
-    (
-        "council-tax-2026.pdf",
-        "council tax bill",
-        TagGroup::Home,
-        "Apr 3, 2026",
-        "180 KB",
-    ),
-    (
-        "utility-bill-photo.jpg",
-        "utility bill",
-        TagGroup::Home,
-        "Nov 14, 2026",
-        "1.9 MB",
-    ),
-    (
-        "receipt-laptop.jpg",
-        "receipt",
-        TagGroup::Receipt,
-        "Feb 9, 2026",
-        "650 KB",
-    ),
-];
-
-fn ghost_folder() -> Div {
-    row_line().child(
-        name_cell(px(0.0))
-            .child(
-                Icon::new(IconName::FolderOpen)
-                    .size_4()
-                    .flex_shrink_0()
-                    .text_color(color(&tokens().colors.icon)),
-            )
-            .child(div().ml_2().child("Documents")),
-    )
-}
-
-fn ghost_file(file: &GhostFile, last: bool, fitting: Fitting, cx: &App) -> Div {
-    let (name, doc_type, group, modified, size) = *file;
-    let layout = &tokens().layout;
-    let guides = Guides {
-        through: Vec::new(),
-        last,
-    };
-    row_line()
-        .child(
-            name_cell(px(layout.indent))
-                .children(guide_lines(&guides, 1))
-                .child(
-                    Icon::new(FileKind::of(Path::new(name)).icon())
-                        .size_4()
-                        .flex_shrink_0()
-                        .text_color(color(&tokens().colors.icon)),
-                )
-                .child(div().ml_2().min_w_0().truncate().child(name)),
-        )
-        .children(details(
-            fitting,
-            type_tag(doc_type.into(), group, None, None, cx),
-            modified.into(),
-            size.into(),
-            cx,
-        ))
 }
 
 /// Which columns there is room for beside the names.
@@ -933,12 +719,5 @@ mod tests {
         assert_eq!(shown(483.0), (true, false, false));
         assert_eq!(shown(348.0), (true, false, false));
         assert_eq!(shown(347.0), (false, false, false));
-    }
-
-    #[test]
-    fn every_preview_file_gets_a_real_file_icon() {
-        for (name, ..) in GHOST_FILES {
-            assert_ne!(FileKind::of(Path::new(name)), FileKind::Other, "{name}");
-        }
     }
 }

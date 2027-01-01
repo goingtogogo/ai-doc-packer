@@ -218,15 +218,7 @@ impl FileList {
     pub(super) fn drop_from_finder(&mut self, files: &[PathBuf], cx: &mut Context<Self>) {
         self.place_at_drop = Some(self.place(cx));
         let Some(target) = self.drop_target.take() else {
-            // The first folder is added only once it has been read.
-            if self.library.read(cx).is_indexing() {
-                self.dropped_too_early = true;
-                return cx.notify();
-            }
-            return self.library.update(cx, |library, cx| {
-                let text = "Add a folder first (⌘O)";
-                library.show(FooterMessage::problem(Cause::FolderList, text, text), cx)
-            });
+            return;
         };
         cx.emit(FileListEvent::Act(FileAction::CopyDropped {
             files: files.to_vec(),

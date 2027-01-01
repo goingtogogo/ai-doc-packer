@@ -2,7 +2,7 @@
 //! window-wide key actions.
 
 use gpui_kit::component::breadcrumb::Breadcrumb;
-use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::resizable::resize_handle;
 use gpui_kit::component::tooltip::Tooltip;
@@ -12,7 +12,7 @@ use gpui_kit::component::{
 use gpui_kit::{
     App, AppContext as _, Axis, Context, Div, DragMoveEvent, Empty, Entity, FontWeight,
     InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _, Render, RenderOnce,
-    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window, div, img, px,
+    Stateful, StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window, div, img, px,
 };
 
 use gpui_kit::assets::IconName as AssetIcon;
@@ -34,7 +34,7 @@ use crate::library::Library;
 use crate::meter::{cost_text, details_text};
 use crate::preview::{Scroll, Zoom};
 use crate::theme::{Appearance, color, tokens};
-use crate::ui::turning;
+use crate::ui::{bar_button_look, turning};
 use crate::workspace::columns::dragged_preview;
 use crate::workspace::{FileOp, Workspace};
 
@@ -47,6 +47,9 @@ impl Render for Workspace {
             });
         }
 
+        if let Some(step) = self.onboarding_step(cx) {
+            return self.render_onboarding(step, window, cx);
+        }
         if self.chat_shows(cx) {
             self.answer_unseen = false;
         }
@@ -365,9 +368,7 @@ impl Workspace {
         let shows = self.chat_shows(cx);
         let colors = &tokens().colors;
         let white = color(&colors.background);
-        let mut look = ButtonCustomVariant::new(cx)
-            .hover(white.opacity(0.55))
-            .active(color(&colors.tree_line));
+        let mut look = bar_button_look(cx);
         if shows {
             look = look
                 .color(color(&colors.border))
@@ -405,7 +406,7 @@ impl Workspace {
 const GRAIN_TILE: f32 = 128.0;
 
 /// The pastel image, the canvas over it (less colour, more canvas) and the grain tiles.
-fn background(window: &Window, cx: &App) -> Vec<gpui_kit::AnyElement> {
+pub(super) fn background(window: &Window, cx: &App) -> Vec<gpui_kit::AnyElement> {
     let appearance = *cx.global::<Appearance>();
     let mut layers = vec![
         img(BACKGROUND)
@@ -506,14 +507,7 @@ impl StatusLine {
             let waiting = self.panel.read(cx).notice_waiting();
             let text = with_busy_answer(job_text(job, waiting), is_busy);
             // The run stops before its next file, which can take a moment on a large one.
-            let cancel = (!job.stop_requested()).then(|| {
-                let library = self.library.clone();
-                Button::new("cancel-index")
-                    .label("Cancel")
-                    .on_click(move |_, _, cx| {
-                        library.update(cx, |library, cx| library.cancel_index(cx))
-                    })
-            });
+            let cancel = (!job.stop_requested()).then(|| cancel_button(self.library.clone()));
             return row.child(working_label(text)).children(cancel);
         }
         if let Some(text) = library.copying() {
@@ -527,7 +521,7 @@ impl StatusLine {
     }
 }
 
-fn job_text(job: &IndexJob, notice_waiting: bool) -> String {
+pub(super) fn job_text(job: &IndexJob, notice_waiting: bool) -> String {
     let (walking, done, total) = job.progress();
     if job.stop_requested() {
         "Cancelling".to_string()
@@ -536,6 +530,12 @@ fn job_text(job: &IndexJob, notice_waiting: bool) -> String {
     } else {
         progress_text(walking, done, total)
     }
+}
+
+pub(super) fn cancel_button(library: Entity<Library>) -> Button {
+    Button::new("cancel-index")
+        .label("Cancel")
+        .on_click(move |_, _, cx| library.update(cx, |library, cx| library.cancel_index(cx)))
 }
 
 /// Progress has the whole line, so it also answers a click that can't work yet.
@@ -615,7 +615,7 @@ fn selection_text(count: usize) -> Option<String> {
 }
 
 /// A small turning hourglass, then the text: what the app is busy with.
-fn working_label(text: String) -> impl IntoElement {
+pub(super) fn working_label(text: String) -> Div {
     h_flex()
         .flex_1()
         .min_w_0()
@@ -627,7 +627,7 @@ fn working_label(text: String) -> impl IntoElement {
 }
 
 /// The one message that matters now. All there is to tell shows on hover.
-fn footer_text(footer: &Footer) -> impl IntoElement {
+pub(super) fn footer_text(footer: &Footer) -> Stateful<Div> {
     let full = footer.hover();
     let mut line = div()
         .id("status")

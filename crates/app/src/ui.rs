@@ -31,6 +31,14 @@ pub fn dark_button(id: impl Into<ElementId>, cx: &App) -> Button {
     Button::new(id).custom(dark).bg(text)
 }
 
+/// A quiet button that sits on the background, as in the top bar.
+pub fn bar_button_look(cx: &App) -> ButtonCustomVariant {
+    let colors = &tokens().colors;
+    ButtonCustomVariant::new(cx)
+        .hover(color(&colors.background).opacity(0.55))
+        .active(color(&colors.tree_line))
+}
+
 /// `icon`, turning over, resting a moment and turning again. For a busy app only: it redraws
 /// its view all the time. Stays still when macOS is set to reduce motion.
 pub fn turning(icon: Icon) -> AnimationElement<Icon> {

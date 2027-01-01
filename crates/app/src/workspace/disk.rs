@@ -135,6 +135,10 @@ impl Workspace {
             }
         };
         self.follower.check_ended();
+        // After a quit half-way the follower no longer knows that the user added these.
+        if self.onboarding_step(cx).is_some() {
+            self.follower.agree(check.unlabelled.clone());
+        }
         // A download from iCloud changes nothing in the index, so the preview looks again.
         self.preview
             .update(cx, |preview, cx| preview.look_again(cx));

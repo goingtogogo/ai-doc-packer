@@ -25,6 +25,7 @@ mod finder_tests;
 mod footer_tests;
 mod form_tests;
 mod model_tests;
+mod onboarding_tests;
 mod print_tests;
 mod text;
 
@@ -91,6 +92,20 @@ impl TestWindow {
         };
         settings.save(&settings_path(&app_dir)).unwrap();
 
+        let mut window = TestWindow::start(cx, width, [docs, data]);
+        window.press("space");
+        for _ in 0..5 {
+            if window.preview_file().as_deref() == Some("a.pdf") {
+                return window;
+            }
+            window.press("down");
+        }
+        panic!("a.pdf is not in the list");
+    }
+
+    /// The app as it starts with these folders: the documents, then the app's own data.
+    fn start(cx: &mut TestAppContext, width: f32, dirs: [TempDir; 2]) -> TestWindow {
+        let app_dir = dirs[1].path().to_path_buf();
         // The preview's drawing threads and the folder watcher are real threads.
         cx.executor().allow_parking();
         cx.update(|cx| {
@@ -111,17 +126,10 @@ impl TestWindow {
         let mut window = TestWindow {
             workspace: workspace.unwrap(),
             cx: VisualTestContext::from_window(handle.into(), cx),
-            _dirs: [docs, data],
+            _dirs: dirs,
         };
         window.resize(width);
-        window.press("space");
-        for _ in 0..5 {
-            if window.preview_file().as_deref() == Some("a.pdf") {
-                return window;
-            }
-            window.press("down");
-        }
-        panic!("a.pdf is not in the list");
+        window
     }
 
     /// The same as `open`, with the chat open and the keyboard still in the list.

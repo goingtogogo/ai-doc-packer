@@ -26,11 +26,13 @@ use crate::watch;
 
 mod columns;
 mod disk;
+mod onboarding;
 mod unsaved_form;
 mod view;
 mod window_size;
 
 use columns::{Columns, Mode};
+use onboarding::Onboarding;
 use unsaved_form::{Leave, Unsaved};
 use window_size::Widened;
 
@@ -59,6 +61,7 @@ pub struct Workspace {
     answer_unseen: bool,
     settings: Entity<SettingsView>,
     settings_open: bool,
+    onboarding: Onboarding,
     /// When `main` started; taken once to report the time to the first frame.
     started: Option<Instant>,
     follower: Follower,
@@ -123,6 +126,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Self {
         let saved = library.read(cx).settings();
+        let first_step = saved.onboarding_step();
         let appearance = cx
             .global::<Appearance>()
             .with_saved(saved.background_colour, saved.background_grain);
@@ -142,6 +146,8 @@ impl Workspace {
                 workspace
                     .panel
                     .update(cx, |panel, cx| panel.redraw_notice(cx));
+                workspace.follow_onboarding(window, cx);
+                workspace.label_after_onboarding(cx);
                 workspace.uncover_notice(window, cx);
                 workspace.check_waiting_drops(window, cx);
                 workspace.end_busy(cx);
@@ -161,9 +167,7 @@ impl Workspace {
             // What had the keyboard is gone, such as the bar's button when a photo comes next.
             // With nothing focused no key would work.
             cx.on_focus_lost(window, |workspace, window, cx| {
-                workspace
-                    .file_list
-                    .update(cx, |list, cx| list.focus(window, cx))
+                workspace.focus_main(window, cx)
             }),
             cx.observe_window_activation(window, |workspace, window, cx| {
                 if window.is_window_active() {
@@ -171,8 +175,7 @@ impl Workspace {
                 }
             }),
         ];
-        // With nothing focused the menu bar finds no handler and greys every item out.
-        file_list.update(cx, |list, cx| list.focus(window, cx));
+        let onboarding = Onboarding::new(first_step, window, cx);
         let (changed, on_change) = watch::signal();
         // Closed at start, unless it has to say why no message can run.
         let chat_open = panel.read(cx).has_setup_error();
@@ -187,6 +190,7 @@ impl Workspace {
             answer_unseen: false,
             settings,
             settings_open: false,
+            onboarding,
             started: Some(started),
             follower: Follower::default(),
             waiting_drops: WaitingDrops::default(),
@@ -199,6 +203,8 @@ impl Workspace {
             _window_settles: Task::ready(()),
             _subscriptions: subscriptions,
         };
+        // With nothing focused the menu bar finds no handler and greys every item out.
+        workspace.focus_main(window, cx);
         workspace.watch_folders(cx);
         Self::guard_unsaved_form(window, cx);
         workspace
@@ -285,6 +291,7 @@ impl Workspace {
         match event {
             LibraryEvent::Indexed { agreed } => {
                 self.follower.agree(agreed.clone());
+                self.onboarding.folder_added();
                 self.classify_within_limit(library, cx);
                 self.watch_folders(cx);
             }
@@ -321,6 +328,10 @@ impl Workspace {
         files: FilesToLabel,
         cx: &mut Context<Self>,
     ) {
+        // It would ask before sending, in the chat, which does not show yet.
+        if self.onboarding_step(cx).is_some() {
+            return;
+        }
         let Some((app_dir, model, acknowledged)) = library.read(cx).classify_settings() else {
             return;
         };
@@ -390,9 +401,12 @@ impl Workspace {
         self.chat_open || self.settings_open
     }
 
-    /// The chat is on screen, not behind Settings or an expanded preview.
+    /// The chat is on screen, not behind Settings, an expanded preview or the onboarding.
     fn chat_shows(&self, cx: &Context<Self>) -> bool {
-        self.chat_open && !self.settings_open && !self.preview.read(cx).is_expanded()
+        self.chat_open
+            && !self.settings_open
+            && !self.preview.read(cx).is_expanded()
+            && self.onboarding_step(cx).is_none()
     }
 
     fn has_unseen_answer(&self, cx: &Context<Self>) -> bool {
@@ -413,9 +427,10 @@ impl Workspace {
     }
 
     /// The chat opens by itself. Not while the user types in Settings, which would go with the
-    /// text box: the chat then shows when Settings closes.
+    /// text box: the chat then shows when Settings closes. Nor during the onboarding.
     fn chat_needs_user(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.settings_open && self.settings.read(cx).is_typing(window, cx) {
+        let types_in_settings = self.settings_open && self.settings.read(cx).is_typing(window, cx);
+        if types_in_settings || self.onboarding_step(cx).is_some() {
             self.chat_open = true;
         } else {
             self.open_chat(window, cx);
