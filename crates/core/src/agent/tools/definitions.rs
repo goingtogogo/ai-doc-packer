@@ -57,6 +57,14 @@ pub fn definitions() -> Vec<(&'static str, String, Value)> {
             }
         }
     });
+    let how = json!({
+        "type": "string",
+        "enum": ["add", "swap"],
+        "description": "`add`: next to what is there. `swap`: in place of what is there"
+    });
+    let mut put_in_files = asked_files.clone();
+    put_in_files["items"]["required"] = json!(["user_words", "id", "how"]);
+    put_in_files["items"]["properties"]["how"] = how.clone();
     vec![
         (
             SEARCH_DOCUMENTS,
@@ -131,8 +139,10 @@ pub fn definitions() -> Vec<(&'static str, String, Value)> {
         (
             CHANGE_PACK,
             "Change the plan that is on the user's screen. Give only what they want different: \
-             everything else stays. For \"my council tax bill instead of the energy bill, and no \
-             P60\": put_in [\"council_tax_bill\"], take_out [\"utility_bill\", \"p60\"]. \
+             everything else stays. For \"add my council tax bill too\": put_in \
+             [{\"doc_type\": \"council_tax_bill\", \"how\": \"add\"}], no take_out. For \"my council \
+             tax bill instead of the energy bill, and no P60\": put_in [{\"doc_type\": \
+             \"council_tax_bill\", \"how\": \"swap\"}], take_out [\"utility_bill\", \"p60\"]. \
              Call it once with every change: it finishes the job."
                 .to_string(),
             json!({
@@ -142,14 +152,22 @@ pub fn definitions() -> Vec<(&'static str, String, Value)> {
                     "put_in": {
                         "type": "array",
                         "description": "Kinds of document to put in. The rules choose the file",
-                        "items": { "type": "string", "enum": types_or_id }
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["doc_type", "how"],
+                            "properties": {
+                                "doc_type": { "type": "string", "enum": types_or_id },
+                                "how": how
+                            }
+                        }
                     },
                     "take_out": {
                         "type": "array",
                         "description": "What to take out: a document type, a slot or an id from the plan",
                         "items": { "type": "string" }
                     },
-                    "files": asked_files
+                    "files": put_in_files
                 }
             }),
         ),

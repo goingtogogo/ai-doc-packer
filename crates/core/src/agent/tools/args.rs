@@ -54,12 +54,36 @@ pub(super) struct ProposeArgs {
 #[serde(deny_unknown_fields)]
 pub(super) struct ChangeArgs {
     #[serde(default)]
-    pub(super) put_in: Vec<AskedType>,
+    pub(super) put_in: Vec<PutInType>,
     #[serde(default)]
-    pub(super) files: Vec<AskedFile>,
+    pub(super) files: Vec<PutInFile>,
     /// Slots, document types or ids: models use all three.
     #[serde(default)]
     pub(super) take_out: Vec<String>,
+}
+
+/// Whether a paper goes next to what its slot holds or takes its place. The model says it:
+/// guessed from the user's words, "add" and "instead" were read for the wrong paper.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum How {
+    Add,
+    Swap,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct PutInType {
+    pub(super) doc_type: AskedType,
+    pub(super) how: How,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct PutInFile {
+    pub(super) id: String,
+    pub(super) user_words: String,
+    pub(super) how: How,
 }
 
 /// A document type, or "photo ID": people ask for "ID", which is no type of its own.

@@ -205,7 +205,6 @@ impl Agent<'_> {
         let asked = Asked {
             pack: None,
             said: format!("{} {question}", said.join(" ")),
-            message: question.to_string(),
             current,
             offered_before: chat
                 .history
@@ -334,7 +333,6 @@ impl Agent<'_> {
             as_of: context.as_of,
             owner: context.owner.clone(),
             asked: asked.said,
-            message: asked.message,
             current: asked.current,
             offered_before: asked.offered_before,
             db: tools_db,
@@ -382,8 +380,6 @@ struct Asked {
     pack: Option<Pack>,
     /// Everything the user wrote in this conversation.
     said: String,
-    /// Only the message being answered now.
-    message: String,
     current: Option<Proposal>,
     /// The ids the last reply named.
     offered_before: Vec<String>,

@@ -40,5 +40,7 @@ after editing a template, regenerate, run `test:determinism`, and commit PDFs an
 - `any-file/`: not generated; the case of #167, "a pack that includes my filled form and right
   to rent". A form, its filled copy (the same printed text), two more files of type `other`, and
   copies of Jordan's right to rent and expired passport. `classify-mock.json` labels them, in path order
+- `two-bills/`: not generated; the case of #180, "add my council tax bill too". A council tax bill
+  and an electricity bill, both recent on 2026-12-10, labelled by `classify-mock.json` in path order
 - `corpus/v1/`: generated files and `manifest.json` (sha256, doc type, dates written in each
   file, plus `variantOf`, `distractor`, `look` and `seed` where they apply)

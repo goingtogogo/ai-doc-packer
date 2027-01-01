@@ -113,8 +113,6 @@ pub(crate) struct Session {
     owner: OwnerProfile,
     /// What the user wrote, to check that an exact file was really asked for.
     asked: String,
-    /// Only the message being answered: an "instead" from earlier says nothing about now.
-    message: String,
     /// The plan on the user's screen when they wrote, for `change_pack`.
     current: Option<Proposal>,
     /// The ids the last reply named: the user has already been asked to choose from these.
@@ -145,7 +143,6 @@ pub(crate) struct SessionInput {
     pub as_of: NaiveDate,
     pub owner: OwnerProfile,
     pub asked: String,
-    pub message: String,
     pub current: Option<Proposal>,
     pub offered_before: Vec<String>,
     pub db: Option<IndexDb>,
@@ -171,7 +168,6 @@ impl Session {
             as_of: input.as_of,
             owner: input.owner,
             asked: input.asked,
-            message: input.message,
             current: input.current,
             offered_before: input.offered_before,
             seen_dates: Mutex::new(HashSet::new()),
