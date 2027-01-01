@@ -192,14 +192,16 @@ fn a_server_that_sends_the_whole_file_again_starts_from_zero() {
 }
 
 #[test]
-fn a_whole_reply_of_another_size_does_not_cost_the_half_file() {
-    let setup = Setup::with_part(b"0123");
-    let (url, _requests) = serve(vec![reply("200 OK\r\ncontent-length: 5", b"login")]);
+fn an_error_page_does_not_cost_the_half_file() {
+    for head in ["200 OK\r\ncontent-length: 5", "200 OK"] {
+        let setup = Setup::with_part(b"0123");
+        let (url, _requests) = serve(vec![reply(head, b"later")]);
 
-    let err = setup.download(&url).unwrap_err();
+        let err = setup.download(&url).unwrap_err();
 
-    assert!(matches!(err, ModelFileError::Refused { status: 200 }));
-    assert_eq!(fs::read(setup.part()).unwrap(), b"0123");
+        assert!(matches!(err, ModelFileError::Refused { status: 200 }));
+        assert_eq!(fs::read(setup.part()).unwrap(), b"0123", "{head}");
+    }
 }
 
 #[test]
@@ -232,9 +234,10 @@ fn a_server_that_refuses_keeps_the_half_file() {
 
 #[test]
 fn more_bytes_than_expected_are_damaged() {
-    let setup = Setup::new();
+    let setup = Setup::with_part(b"0123");
     // No length in the reply, so only counting shows it.
-    let (url, _requests) = serve(vec![reply("200 OK", b"0123456789 and more")]);
+    let head = "206 Partial Content\r\ncontent-range: bytes 4-9/10";
+    let (url, _requests) = serve(vec![reply(head, b"456789 and more")]);
 
     let err = setup.download(&url).unwrap_err();
 
@@ -256,9 +259,10 @@ fn a_wrong_file_of_the_right_size_is_deleted() {
 #[test]
 fn a_lost_connection_keeps_what_came() {
     // With and without a length: the second only looks like a normal end.
-    for head in ["200 OK\r\ncontent-length: 10", "200 OK"] {
-        let setup = Setup::new();
-        let (url, _requests) = serve(vec![reply(head, b"0123")]);
+    for length in ["\r\ncontent-length: 8", ""] {
+        let setup = Setup::with_part(b"01");
+        let head = format!("206 Partial Content\r\ncontent-range: bytes 2-9/10{length}");
+        let (url, _requests) = serve(vec![reply(&head, b"23")]);
 
         let err = setup.download(&url).unwrap_err();
 
@@ -266,6 +270,33 @@ fn a_lost_connection_keeps_what_came() {
         assert_eq!(fs::read(setup.part()).unwrap(), b"0123");
         assert_eq!(setup.find(), Place::Missing { bytes_left: 6 });
     }
+}
+
+#[test]
+fn silence_in_the_middle_of_a_file_is_a_lost_connection() {
+    let setup = Setup::new();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/model.gguf", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        read_request(&mut socket);
+        let half = reply("200 OK\r\ncontent-length: 10", b"0123");
+        socket.write_all(&half).unwrap();
+        // Keeps the connection open until the client gives up.
+        let _ = socket.read(&mut [0]);
+    });
+
+    let err = download_within(
+        Duration::from_millis(300),
+        &model_file(&url),
+        &setup.folders,
+        &GO_ON,
+        &mut |_| {},
+    )
+    .unwrap_err();
+
+    assert!(matches!(err, ModelFileError::NoConnection));
+    assert_eq!(fs::read(setup.part()).unwrap(), b"0123");
 }
 
 #[test]
@@ -516,10 +547,56 @@ fn a_download_folder_that_is_a_link_is_refused() {
     let downloaded = setup.download(NO_SERVER);
     let removed = remove(&[model_file(NO_SERVER)], &setup.folders);
 
-    assert!(matches!(downloaded, Err(ModelFileError::FolderIsLink)));
-    assert!(matches!(removed, Err(ModelFileError::FolderIsLink)));
+    assert!(matches!(downloaded, Err(ModelFileError::NotOwnFolder)));
+    assert!(matches!(removed, Err(ModelFileError::NotOwnFolder)));
     assert_eq!(fs::read(setup.users()).unwrap(), CONTENT);
     assert_eq!(setup.find(), Place::Here(setup.users()));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_users_folder_that_links_to_the_downloads_is_left_alone() {
+    use std::os::unix::fs::symlink;
+    for (content, is_good) in [(CONTENT, true), (OTHER, false), (b"short", false)] {
+        let setup = Setup::new();
+        fs::remove_dir(&setup.folders.user).unwrap();
+        symlink(&setup.folders.downloads, &setup.folders.user).unwrap();
+        fs::write(setup.users(), content).unwrap();
+
+        let downloaded = setup.download(NO_SERVER);
+        let removed = remove(&[model_file(NO_SERVER)], &setup.folders);
+
+        assert!(matches!(downloaded, Err(ModelFileError::NotOwnFolder)));
+        assert!(matches!(removed, Err(ModelFileError::NotOwnFolder)));
+        assert_eq!(fs::read(setup.users()).unwrap(), content);
+        // The right size is not enough here.
+        let here = Place::Here(setup.users());
+        assert_eq!(setup.find() == here, is_good);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn an_app_folder_that_links_into_the_users_folder_is_refused() {
+    use std::os::unix::fs::symlink;
+    let setup = Setup::new();
+    let app_dir = setup.folders.downloads.parent().unwrap();
+    fs::remove_dir_all(app_dir).unwrap();
+    symlink(&setup.folders.user, app_dir).unwrap();
+
+    let first = setup.download(NO_SERVER);
+    assert!(matches!(first, Err(ModelFileError::NotOwnFolder)));
+    assert!(!setup.folders.downloads.exists());
+
+    fs::create_dir(&setup.folders.downloads).unwrap();
+    fs::write(setup.downloaded(), OTHER).unwrap();
+    let downloaded = setup.download(NO_SERVER);
+    let removed = remove(&[model_file(NO_SERVER)], &setup.folders);
+
+    assert!(matches!(downloaded, Err(ModelFileError::NotOwnFolder)));
+    assert!(matches!(removed, Err(ModelFileError::NotOwnFolder)));
+    assert_eq!(fs::read(setup.downloaded()).unwrap(), OTHER);
+    assert_eq!(setup.find(), Place::Missing { bytes_left: 10 });
 }
 
 #[test]

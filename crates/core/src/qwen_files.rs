@@ -10,7 +10,8 @@ use std::time::Duration;
 use rig_reqwest::reqwest::{self, header};
 use sha2::{Digest as _, Sha256};
 
-use crate::provider::{run_to_end, unless};
+use crate::provider::config::is_on_this_mac;
+use crate::provider::{run_to_end, run_unless_stopped};
 
 mod disk;
 #[cfg(test)]
@@ -84,10 +85,24 @@ impl ModelFolders {
         self.downloads.join(format!("{}.part", file.name))
     }
 
-    /// If the folder were a link to `~/models`, the app would write to and delete the user's files.
+    /// A link, in either direction, can make the app's folder and the user's the same one. The
+    /// app would then write to and delete the user's files.
     fn check_downloads(&self) -> Result<(), ModelFileError> {
         if self.downloads.is_symlink() {
-            return Err(ModelFileError::FolderIsLink);
+            return Err(ModelFileError::NotOwnFolder);
+        }
+        let users = match self.user.canonicalize() {
+            Ok(users) => users,
+            Err(err) if is_missing(&err) => return Ok(()),
+            Err(err) => return Err(err.into()),
+        };
+        // Before the first download only a folder above it is there, and that one tells as much.
+        let real = self
+            .downloads
+            .ancestors()
+            .find_map(|dir| dir.canonicalize().ok());
+        if real.is_some_and(|real| real.starts_with(users)) {
+            return Err(ModelFileError::NotOwnFolder);
         }
         Ok(())
     }
@@ -115,8 +130,8 @@ pub enum ModelFileError {
     DiskFull,
     #[error("this file is already being downloaded")]
     AlreadyRunning,
-    #[error("the app's folder for Qwen is a link to another folder")]
-    FolderIsLink,
+    #[error("a link joins the app's folder for Qwen with another folder")]
+    NotOwnFolder,
     #[error("I/O error: {0}")]
     Io(io::Error),
 }
@@ -193,6 +208,8 @@ fn download_within(
 ) -> Result<PathBuf, ModelFileError> {
     folders.check_downloads()?;
     fs::create_dir_all(&folders.downloads)?;
+    // Again, as a link of the user's may only now lead to a folder that exists.
+    folders.check_downloads()?;
     let downloaded = folders.downloaded(file);
     if plain_size(&downloaded) == Some(file.size) {
         return Ok(downloaded);
@@ -206,15 +223,14 @@ fn download_within(
         TryLockError::Error(err) => err.into(),
     })?;
 
-    let complete = complete_part(silence_limit, file, &mut part, stop, on_progress)
-        .and_then(|()| is_tested_file(file, &part_path, stop));
-    match complete {
-        Ok(true) => {}
-        Ok(false) | Err(ModelFileError::Damaged) => {
-            fs::remove_file(&part_path)?;
-            return Err(ModelFileError::Damaged);
-        }
+    let is_good = match complete_part(silence_limit, file, &mut part, stop, on_progress) {
+        Ok(()) => is_tested_file(file, &part_path, stop)?,
+        Err(ModelFileError::Damaged) => false,
         Err(err) => return Err(err),
+    };
+    if !is_good {
+        fs::remove_file(&part_path)?;
+        return Err(ModelFileError::Damaged);
     }
     // The real name means "checked", so the bytes must be on the disk before it.
     part.sync_all()?;
@@ -226,7 +242,8 @@ fn download_within(
 pub fn remove(files: &[ModelFile], folders: &ModelFolders) -> Result<(), ModelFileError> {
     folders.check_downloads()?;
     for file in files {
-        for path in [folders.downloaded(file), folders.part(file)] {
+        // The half file first: if it gets its real name right now, that one is still found.
+        for path in [folders.part(file), folders.downloaded(file)] {
             // A link or a folder with this name is not from the app, so it stays.
             if plain_size(&path).is_some() {
                 fs::remove_file(path)?;
@@ -268,6 +285,13 @@ fn sha256_of(path: &Path, stop: &AtomicBool) -> Result<String, ModelFileError> {
     Ok(digest.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
+fn is_missing(err: &io::Error) -> bool {
+    matches!(
+        err.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+    )
+}
+
 /// The size of a plain file, or `None` for a link, a folder or nothing.
 fn plain_size(path: &Path) -> Option<u64> {
     let metadata = fs::symlink_metadata(path).ok()?;
@@ -303,9 +327,16 @@ fn complete_part(
         part.set_len(0)?;
     }
     // Not the provider's client: that one follows no redirects, and Hugging Face needs one.
-    let client = reqwest::Client::builder()
+    let mut client = reqwest::Client::builder()
         .connect_timeout(silence_limit)
         .read_timeout(silence_limit)
+        // Also for a redirect: plain http could be read on the way.
+        .https_only(file.url.starts_with("https://"));
+    // Only tests: the Mac's proxy settings would send their requests out of this computer.
+    if is_on_this_mac(&file.url) {
+        client = client.no_proxy();
+    }
+    let client = client
         .build()
         .map_err(|_| io::Error::other("cannot start the HTTP client"))?;
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -330,8 +361,8 @@ async fn fetch_rest(
     match reply.status().as_u16() {
         // The whole file, also when we asked for the rest.
         200 => {
-            // Checked before the half file is emptied: this reply can't be our file.
-            if reply.content_length().is_some_and(|size| size != file.size) {
+            // Before the half file is emptied: an error page has another length, or none.
+            if reply.content_length() != Some(file.size) {
                 return Err(ModelFileError::Refused { status: 200 });
             }
             part.set_len(0)?;
@@ -371,7 +402,7 @@ async fn wait_for<T>(
     work: impl Future<Output = reqwest::Result<T>>,
     stop: &AtomicBool,
 ) -> Result<T, ModelFileError> {
-    match unless(|| stop.load(Ordering::Relaxed), work).await {
+    match run_unless_stopped(|| stop.load(Ordering::Relaxed), work).await {
         None => Err(ModelFileError::Stopped),
         Some(Ok(value)) => Ok(value),
         // Its own text is dropped: it can hold the address.

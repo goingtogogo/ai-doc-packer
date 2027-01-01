@@ -213,7 +213,7 @@ impl Provider {
 
     /// `work`'s result, or `None` as soon as Stop is pressed.
     pub(crate) async fn unless_stopped<F: Future>(&self, work: F) -> Option<F::Output> {
-        unless(|| self.is_stopped(), work).await
+        run_unless_stopped(|| self.is_stopped(), work).await
     }
 
     /// Sleeps for `pause`, or until Stop is pressed.
@@ -311,7 +311,10 @@ impl Provider {
 
 /// `work`'s result, or `None` as soon as `is_stopped` says so. Waits in short steps, so a
 /// stop is noticed while the server sends nothing.
-pub(crate) async fn unless<F: Future>(is_stopped: impl Fn() -> bool, work: F) -> Option<F::Output> {
+pub(crate) async fn run_unless_stopped<F: Future>(
+    is_stopped: impl Fn() -> bool,
+    work: F,
+) -> Option<F::Output> {
     let mut work = pin!(work);
     while !is_stopped() {
         if let Ok(done) = tokio::time::timeout(STOP_POLL, &mut work).await {
