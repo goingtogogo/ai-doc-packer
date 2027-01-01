@@ -15,7 +15,7 @@ valid? recent enough? in your name?) and shows a plan you can change before anyt
 
 Under the hood: all logic is in a Rust [`core`](crates/core/src), and the app is a thin
 [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui) layer on top. The chat is
-one AI agent on [rig](https://github.com/0xPlaygrounds/rig) working through six
+one AI agent on [rig](https://github.com/0xPlaygrounds/rig) working through seven
 [tools](crates/core/src/agent/tools.rs). Labels come back as structured output checked against
 a [schema, with fallbacks](crates/core/src/classify/chain.rs), and the checks are plain
 [rules](crates/core/src/rules.rs) the model can't overrule. Tests never call a live model: they
@@ -25,7 +25,7 @@ command line, and each run is saved and sent to Braintrust: average pass rate 0.
 [11 Dec](evals/results/golden/2026-12-11T16-56-21Z.json) and 0.91 on
 [13 Dec](evals/results/golden/2026-12-13T19-52-51Z.json), with newer prompts, 3 runs per case.
 Every model call is [traced](crates/core/src/telemetry.rs) with tokens, latency and cost. More:
-[how it works](docs/how-it-works.md), [spec](docs/spec.md).
+[how it works](docs/how-it-works.md), [architecture](docs/architecture.md), [spec](docs/spec.md).
 
 **Tests:** `cargo test` runs over 800 Rust tests (core, CLI and app) against a mock model and
 recorded replies, so they never spend money. The eval code has its own tests (`npm test` in `evals/`).
@@ -77,7 +77,9 @@ Then choose the AI in Settings (⌘,):
 
 - **Cloud** (DeepSeek at Nebius): paste an API key.
 - **On this Mac** (Qwen): run `brew install llama.cpp`, and put `Qwen3.5-4B-Q4_K_M.gguf` and
-  `mmproj-Qwen3.5-4B-BF16.gguf` (3.4 GB together) in `~/models/Qwen3.5-4B-GGUF`.
+  `mmproj-Qwen3.5-4B-BF16.gguf` (3.4 GB together) in `~/models/Qwen3.5-4B-GGUF`. Take them from
+  [this page](https://huggingface.co/lmstudio-community/Qwen3.5-4B-GGUF/tree/f9f88ac3e234be915e23811a6d28ea287bdb927e):
+  the app uses no other version.
 
 ## Please note
 

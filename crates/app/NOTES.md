@@ -50,7 +50,7 @@ Environment variables:
   folder's `defaults.toml` is used, else today. Live runs always use today.
 - `AIDM_PACKS_DIR=<dir>`: where pack YAML files are read; default the repo's `packs/`.
 - `AIDM_KEYCHAIN_SERVICE=<name>`: the Keychain item the live key is read from.
-- `AIDM_LOCAL_MODEL_DIR=<dir>`: the folder with Qwen's two files; default `~/models/Qwen3.5-4B-GGUF`.
+- `AIDM_LOCAL_MODEL_DIR=<dir>`: the folder with Qwen's two files; default `~/models/Qwen3.5-4B-GGUF`. Only the tested files are used.
 - `AIDM_THEME=<name>`: a built-in theme to use instead of `macOS Classic Light`, e.g.
   `Hybrid Light`.
 

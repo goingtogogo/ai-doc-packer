@@ -9,6 +9,10 @@ repository.workspace = true
 blake3 = "1.8.9"
 # Qwen's files come with SHA-256 checksums (ADR 0012). The version already in Cargo.lock.
 sha2 = "0.11"
+# Unpack llama.cpp's archive (ADR 0012), on Ubuntu CI as on a Mac. From 0.4.46 on, as older
+# ones have known security holes.
+tar = { version = "0.4.46", default-features = false }
+flate2 = "1"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 # Schema migrations counted in `user_version`, as before.
 rusqlite_migration = "2.9"

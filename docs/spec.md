@@ -85,7 +85,9 @@ Packs are data (YAML in `packs/`), not code. Why:
   by type, as any such file would fit. A type with nothing to check shows as **not checked**
   on the plan, with no green tick; a type with checks keeps them. If one fails (an expired
   passport), the exact file still goes in, with the warning and its reason; a file picked by
-  type stays out. The card shows every failed check of an exact file. A newer document that is
+  type stays out. The exception is `propose_pack`'s old `items` argument, where the model fills the
+  slots. It is no longer offered to the model but still works, and there an expired file goes in,
+  marked as a problem. The card shows every failed check of an exact file. A newer document that is
   in the pack only as an exact file is still a warning on a slot picked by type. If it isn't
   clear which file the user means, the agent asks.
 
@@ -281,14 +283,16 @@ change: documents are labelled up front, so search and answers are fast.
    - `read_document(id)` → fields + text excerpt
    - `classify_document(id)` → classifies again when a label looks wrong or unsure
    - `check_pack(pack_id | doc_types[], files[]?)` → deterministic rule results for each slot
-   - `propose_pack(pack_id | doc_types[], files[]?, items[], target?)` → shows the Plan card
+   - `propose_pack(pack_id | doc_types[], files[]?, leave_out[]?, target?)` → the rules pick the
+     files and the Plan card is shown. The old `items[]` still works (§5)
    - `change_pack(put_in[]?, take_out[]?, files[]?)` → changes the plan on screen, keeps the rest.
      For each paper put in, the model says `add` (next to what its slot holds) or `swap` (in its place)
    - `undo_last_apply()` → only after the user confirms in chat
 
    There is no tool that copies files: Apply is a button, so copying always needs the
-   user's click. **Limits [DEFAULT]:** at most 10 model turns per user message; a run that
-   hits it stops with a clear message. Every model call is traced (§9, `step` = `agent`).
+   user's click. **Limits [DEFAULT]:** at most 10 model turns per run; a run that hits it
+   stops with a clear message. An answer with a date the documents don't have gets one
+   second run, with its own 10 turns. Every model call is traced (§9, `step` = `agent`).
    A model turn may contain several tool calls; each gets its own answer.
 
    **CLI and evals:** `docpack pack` runs the agent with a task message for the pack (or
@@ -330,9 +334,10 @@ change: documents are labelled up front, so search and answers are fast.
 The chain applies to classify calls only. An image call has 60 s and no retry or fallback: if it
 fails, that file is reported as an error. An agent turn (§7.4) is not retried and
 has no secondary model. A failed, cut-off or turn-limited agent run ends with a clear error.
-For a pack request the caller then falls back to the rules-only picker (as in `docpack pack`)
-with a warning that the plan was not made by the model. A cancel or a replay miss ends the run with its own
-error and no fallback, not even the rules-only picker.
+Only for a ready pack (`Request::Pack` in the app, and `docpack pack`) the caller then falls back to
+the rules-only picker, with a warning that the plan was not made by the model. A typed message
+has no fallback, even if it asks for a pack: it ends with the error and no plan.
+A cancel or a replay miss ends the run with its own error and no fallback, not even the rules-only picker.
 
 Per call: primary model (`deepseek-ai/DeepSeek-V4.1-Flash-1017`, timeout 20 s) → 1 retry with
 backoff → secondary model (`nvidia/Nemotron-3.5-Super-VL`) → **heuristic classifier** (filename +
@@ -393,8 +398,10 @@ docs/       # spec, decisions (ADRs), shaping notes
 - **Local storage:** SQLite (via `rusqlite` or `sqlx`) in the app data dir: `files`,
   `extractions`, `classifications`, `user_types` (a type set by hand, read over the model's),
   `plans`, `plan_items`, `operations`, `file_actions`, `traces`.
-- **Qwen's files** (ADR 0012): `core::qwen_files` finds, downloads, checks and removes them. Downloads go
-  to `qwen/` in the app data dir; `~/models/Qwen3.5-4B-GGUF` is only read. The app does not use this yet.
+- **Qwen's files** (ADR 0012): `core::qwen_files` finds, downloads, checks, unpacks and removes them. Downloads go
+  to `qwen/` in the app data dir; `~/models/Qwen3.5-4B-GGUF` is only read. The app starts Qwen from what it
+  finds, Homebrew's `llama-server` first. No button downloads anything yet (#186).
+  `qwen/checked.json` remembers the checksums of the user's files, with their path, size and date.
 - **Decision records:** `docs/decisions/NNNN-title.md` for: GPUI over Tauri, TS eval harness
   over Rust, hosted models over local, copy-not-move, agent-first on rig, golden set on
   Braintrust with no server, the user's moves in the list.
@@ -484,6 +491,7 @@ direct image classify; small vs large model for classify).
 - With the model on this Mac (ADR 0011) document content never leaves the computer.
 - Otherwise document content goes to the configured model provider; the app says so on first run and
   shows the provider in the status bar. Text is preferred over images where a text layer exists.
+  `docpack` shows no notice and does not ask: `--provider live` sends at once.
 - **Retention:** Nebius keeps inputs and outputs by default (for speculative decoding);
   zero data retention (ZDR) is an opt-in account setting. The owner turns ZDR on before any
   real document is sent. Settings tells users who bring their own key to turn it on too.
