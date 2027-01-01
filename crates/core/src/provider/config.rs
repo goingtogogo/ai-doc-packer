@@ -307,7 +307,7 @@ impl ProviderConfig {
 /// A file's value replaces the default, for `extra` the whole map. The default `extra` is
 /// for the default model only: another model may refuse or misread those fields.
 /// True when `base_url` is on this computer, so nothing sent there leaves it.
-pub(super) fn is_on_this_mac(base_url: &str) -> bool {
+pub(crate) fn is_on_this_mac(base_url: &str) -> bool {
     let Ok(url) = url::Url::parse(base_url) else {
         return false;
     };
