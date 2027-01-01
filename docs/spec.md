@@ -393,6 +393,8 @@ docs/       # spec, decisions (ADRs), shaping notes
 - **Local storage:** SQLite (via `rusqlite` or `sqlx`) in the app data dir: `files`,
   `extractions`, `classifications`, `user_types` (a type set by hand, read over the model's),
   `plans`, `plan_items`, `operations`, `file_actions`, `traces`.
+- **Qwen's files** (ADR 0012): `core::qwen_files` finds, downloads, checks and removes them. Downloads go
+  to `qwen/` in the app data dir; `~/models/Qwen3.5-4B-GGUF` is only read. The app does not use this yet.
 - **Decision records:** `docs/decisions/NNNN-title.md` for: GPUI over Tauri, TS eval harness
   over Rust, hosted models over local, copy-not-move, agent-first on rig, golden set on
   Braintrust with no server, the user's moves in the list.
@@ -519,7 +521,7 @@ direct image classify; small vs large model for classify).
 
 1. **Reorganise suggestions** — group documents (by type / person / year) and propose a structure;
    eval with pairwise F1 against ground-truth groups.
-2. Download the model for this Mac from the app (ADR 0011).
+2. Download the model for this Mac from the app (ADR 0012).
 3. Embeddings for semantic search / near-duplicate detection.
 4. Signed + notarised macOS build.
 

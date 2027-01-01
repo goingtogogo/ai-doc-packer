@@ -211,16 +211,9 @@ impl Provider {
         self.stop_check.as_ref().is_some_and(|check| check())
     }
 
-    /// `work`'s result, or `None` as soon as Stop is pressed. Waits in short steps, so Stop
-    /// is noticed while the server sends nothing.
+    /// `work`'s result, or `None` as soon as Stop is pressed.
     pub(crate) async fn unless_stopped<F: Future>(&self, work: F) -> Option<F::Output> {
-        let mut work = pin!(work);
-        while !self.is_stopped() {
-            if let Ok(done) = tokio::time::timeout(STOP_POLL, &mut work).await {
-                return Some(done);
-            }
-        }
-        None
+        run_unless_stopped(|| self.is_stopped(), work).await
     }
 
     /// Sleeps for `pause`, or until Stop is pressed.
@@ -316,9 +309,24 @@ impl Provider {
     }
 }
 
+/// `work`'s result, or `None` as soon as `is_stopped` says so. Waits in short steps, so a
+/// stop is noticed while the server sends nothing.
+pub(crate) async fn run_unless_stopped<F: Future>(
+    is_stopped: impl Fn() -> bool,
+    work: F,
+) -> Option<F::Output> {
+    let mut work = pin!(work);
+    while !is_stopped() {
+        if let Ok(done) = tokio::time::timeout(STOP_POLL, &mut work).await {
+            return Some(done);
+        }
+    }
+    None
+}
+
 /// Runs one call and returns as soon as it ends. Dropping the runtime instead would wait for
 /// a name lookup that is still going, which can take seconds on a bad network.
-fn run_to_end<F: Future>(runtime: tokio::runtime::Runtime, call: F) -> F::Output {
+pub(crate) fn run_to_end<F: Future>(runtime: tokio::runtime::Runtime, call: F) -> F::Output {
     let result = runtime.block_on(call);
     runtime.shutdown_background();
     result
