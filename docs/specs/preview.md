@@ -6,7 +6,8 @@ Numbers marked "spike" were measured; budgets are targets.
 ## 1. What we build
 
 A new column between the file list and the chat. It shows the selected file: an image, or a
-PDF you can scroll. Moving with `↑/↓` changes the file. The chat stays where it is, or closed.
+PDF you can scroll. Moving with `↑/↓` changes the file. Opening it doesn't open or
+close the chat.
 
 ```
 ┌ file list ───────┬ preview ──────────────────┬ chat ──────────┐

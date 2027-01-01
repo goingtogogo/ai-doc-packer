@@ -117,15 +117,19 @@ fn the_button_opens_and_closes_the_chat_which_is_closed_at_start(cx: &mut TestAp
 #[gpui_kit::test]
 fn the_button_stays_in_place_level_with_the_search_box(cx: &mut TestAppContext) {
     let mut window = TestWindow::open(cx, WIDE);
-    for _ in 0..2 {
-        let button = window.button().bounds();
-        let search = window.bounds("top-search");
-        assert_eq!(button.right(), px(WIDE - 12.0));
-        assert_eq!(
-            (button.top(), button.bottom()),
-            (search.top(), search.bottom())
-        );
-        window.click("toggle-chat");
+    // In the smallest one the folder's name has no room.
+    for width in [WIDE, SMALL, 620.0] {
+        window.resize(width);
+        for _ in 0..2 {
+            let button = window.button().bounds();
+            let search = window.bounds("top-search");
+            assert_eq!(button.right(), px(width - 12.0), "{width}");
+            assert_eq!(
+                (button.top(), button.bottom()),
+                (search.top(), search.bottom())
+            );
+            window.click("toggle-chat");
+        }
     }
 }
 

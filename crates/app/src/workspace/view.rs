@@ -299,58 +299,60 @@ impl Workspace {
 
         // Two parts with the same widths as the columns below, so search ends where the
         // list does while the chat is open.
-        bar.child(
-            h_flex()
-                .size_full()
-                .gap(px(tokens().layout.panel_gap))
-                .child(
-                    h_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .gap_3()
-                        .child(
-                            h_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .gap_2()
-                                .text_lg()
-                                .font_weight(FontWeight(tokens().font.heading_weight))
-                                .child(Icon::new(IconName::Folder).size_5().text_color(muted))
-                                .child(place),
-                        )
-                        .child(
-                            div()
-                                .debug_selector(|| "top-search".into())
-                                .w(px(tokens().layout.search_width))
-                                .flex_shrink_0()
-                                .child(
-                                    Input::new(&filter)
-                                        .cleanable(true)
-                                        .rounded(cx.theme().radius)
-                                        .bg(color(&tokens().colors.background))
-                                        .gap_1()
-                                        .prefix(
-                                            Icon::new(IconName::Search).small().text_color(muted),
-                                        ),
-                                ),
-                        ),
-                )
-                .child(
-                    h_flex()
-                        .when(self.side_open(), |part| {
-                            part.w(px(tokens().layout.chat_width))
-                        })
-                        .flex_shrink_0()
-                        .h_full()
-                        .justify_end()
-                        .gap_1()
-                        // Ends where the file card does with the chat closed, and stays there.
-                        .pr(px(tokens().layout.panel_gap))
-                        .children(new_chat)
-                        .child(self.render_chat_button(cx)),
-                ),
-        )
+        let row = h_flex()
+            // The title bar grows with its content, past the window's edge, unless the
+            // content is absolute. Now the folder's name is cut and search shrinks instead.
+            .absolute()
+            .size_full()
+            .gap(px(tokens().layout.panel_gap))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .gap_3()
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .gap_2()
+                            .text_lg()
+                            .font_weight(FontWeight(tokens().font.heading_weight))
+                            .child(Icon::new(IconName::Folder).size_5().text_color(muted))
+                            .child(place),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(|| "top-search".into())
+                            .w(px(tokens().layout.search_width))
+                            .min_w_0()
+                            .child(
+                                Input::new(&filter)
+                                    .cleanable(true)
+                                    .rounded(cx.theme().radius)
+                                    .bg(color(&tokens().colors.background))
+                                    .gap_1()
+                                    .prefix(Icon::new(IconName::Search).small().text_color(muted)),
+                            ),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .when(self.side_open(), |part| {
+                        part.w(px(tokens().layout.chat_width))
+                    })
+                    .flex_shrink_0()
+                    .h_full()
+                    .justify_end()
+                    .gap_1()
+                    // Ends where the file card does with the chat closed, and stays there.
+                    .pr(px(tokens().layout.panel_gap))
+                    .children(new_chat)
+                    .child(self.render_chat_button(cx)),
+            );
+        bar.child(div().relative().size_full().child(row))
     }
 
     /// White with a border, like the search box, while the chat is on screen.
