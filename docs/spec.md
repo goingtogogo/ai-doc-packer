@@ -384,8 +384,10 @@ docs/       # spec, decisions (ADRs), shaping notes
 - **Local storage:** SQLite (via `rusqlite` or `sqlx`) in the app data dir: `files`,
   `extractions`, `classifications`, `user_types` (a type set by hand, read over the model's),
   `plans`, `plan_items`, `operations`, `file_actions`, `traces`.
-- **Qwen's files** (ADR 0012): `core::qwen_files` finds, downloads, checks and removes them. Downloads go
-  to `qwen/` in the app data dir; `~/models/Qwen3.5-4B-GGUF` is only read. The app does not use this yet.
+- **Qwen's files** (ADR 0012): `core::qwen_files` finds, downloads, checks, unpacks and removes them. Downloads go
+  to `qwen/` in the app data dir; `~/models/Qwen3.5-4B-GGUF` is only read. The app starts Qwen from what it
+  finds, Homebrew's `llama-server` first. No button downloads anything yet (#186).
+  `qwen/checked.json` remembers the checksums of the user's files, with their path, size and date.
 - **Decision records:** `docs/decisions/NNNN-title.md` for: GPUI over Tauri, TS eval harness
   over Rust, hosted models over local, copy-not-move, agent-first on rig, golden set on
   Braintrust with no server, the user's moves in the list.

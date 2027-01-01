@@ -6,6 +6,9 @@ use tempfile::TempDir;
 
 use super::*;
 
+mod checked_tests;
+mod program_tests;
+
 const CONTENT: &[u8] = b"0123456789";
 const CONTENT_SHA256: &str = "84d89877f0d4041efb6bf91a16f0248f2fd573e6af05c19f96bedb9f882f7882";
 /// Of `a`, one time more than the read buffer holds.
@@ -76,6 +79,12 @@ fn model_file(url: &str) -> ModelFile {
         size: CONTENT.len() as u64,
         sha256: CONTENT_SHA256.to_string(),
     }
+}
+
+#[cfg(unix)]
+fn forbid_reading(path: &Path) {
+    use std::os::unix::fs::PermissionsExt as _;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o000)).unwrap();
 }
 
 fn reply(head: &str, body: &[u8]) -> Vec<u8> {

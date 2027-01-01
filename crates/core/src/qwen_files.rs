@@ -1,5 +1,6 @@
-//! Qwen's files for "On this Mac" (ADR 0012): which are here, downloading one, and removing
-//! what was downloaded. Everything blocks, so call it on a background thread.
+//! Qwen's files for "On this Mac" (ADR 0012): which are here, downloading one, unpacking the
+//! program, and removing what was downloaded. Everything but [`find_known`] and [`has_program`]
+//! blocks, so call it on a background thread.
 
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Read as _, Write as _};
@@ -13,11 +14,14 @@ use sha2::{Digest as _, Sha256};
 use crate::provider::config::is_on_this_mac;
 use crate::provider::{run_to_end, run_unless_stopped};
 
+mod checked;
 mod disk;
+mod program;
 #[cfg(test)]
 mod tests;
 
 pub use disk::{SPARE_BYTES, check_space};
+pub use program::{find_program, has_program, llama_server};
 
 /// Always this commit: another copy with the same name can be a different file.
 const QWEN_URL: &str = "https://huggingface.co/lmstudio-community/Qwen3.5-4B-GGUF/resolve/f9f88ac3e234be915e23811a6d28ea287bdb927e";
@@ -38,14 +42,14 @@ pub struct ModelFile {
 }
 
 /// The two files Qwen needs: the model, and the part that reads pictures.
-pub fn qwen_files() -> Vec<ModelFile> {
+pub fn qwen_files() -> [ModelFile; 2] {
     let file = |name: &str, size, sha256: &str| ModelFile {
         name: name.to_string(),
         url: format!("{QWEN_URL}/{name}"),
         size,
         sha256: sha256.to_string(),
     };
-    vec![
+    [
         file(
             "Qwen3.5-4B-Q4_K_M.gguf",
             2_707_513_696,
@@ -106,6 +110,13 @@ impl ModelFolders {
         }
         Ok(())
     }
+
+    fn create_downloads(&self) -> Result<(), ModelFileError> {
+        self.check_downloads()?;
+        fs::create_dir_all(&self.downloads)?;
+        // Again, as a link of the user's may only now lead to a folder that exists.
+        self.check_downloads()
+    }
 }
 
 /// No variant holds a path or an address, so all are safe to log.
@@ -132,6 +143,12 @@ pub enum ModelFileError {
     AlreadyRunning,
     #[error("a link joins the app's folder for Qwen with another folder")]
     NotOwnFolder,
+    /// The user has a file with this name, and the app can't read it.
+    #[error("a file of the user can't be read")]
+    Unreadable,
+    /// Nothing of it is used or kept unpacked.
+    #[error("the archive with the program is not as expected")]
+    BadArchive,
     #[error("I/O error: {0}")]
     Io(io::Error),
 }
@@ -152,29 +169,59 @@ pub enum Place {
 }
 
 /// Where `file` is on this Mac. Reads a file of the user's to the end to check it, which takes
-/// about 11 seconds for both, so keep the answer.
+/// about 11 seconds for both, but only if it is new or has changed since the last check.
 pub fn find(
     file: &ModelFile,
     folders: &ModelFolders,
     stop: &AtomicBool,
 ) -> Result<Place, ModelFileError> {
+    if let Some(place) = find_known(file, folders)? {
+        return Ok(place);
+    }
+    let users = folders.user.join(&file.name);
+    match checked::read(&users, folders, stop) {
+        Ok(sha256) if sha256 == file.sha256 => Ok(Place::Here(users)),
+        Ok(_) => Ok(missing(file, folders)),
+        Err(ModelFileError::Stopped) => Err(ModelFileError::Stopped),
+        // Deleted just now.
+        Err(ModelFileError::Io(err)) if is_missing(&err) => Ok(missing(file, folders)),
+        Err(_) => Err(ModelFileError::Unreadable),
+    }
+}
+
+/// Like [`find`], but quick, so the UI thread may ask. `None` if the user has a file of the
+/// right size that [`find`] still has to check.
+pub fn find_known(
+    file: &ModelFile,
+    folders: &ModelFolders,
+) -> Result<Option<Place>, ModelFileError> {
     let downloaded = folders.downloaded(file);
     // No checksum here: a download gets this name only after its checksum matched.
     if folders.check_downloads().is_ok() && plain_size(&downloaded) == Some(file.size) {
-        return Ok(Place::Here(downloaded));
+        return Ok(Some(Place::Here(downloaded)));
     }
     let users = folders.user.join(&file.name);
-    match is_tested_file(file, &users, stop) {
-        Ok(true) => return Ok(Place::Here(users)),
-        Err(ModelFileError::Stopped) => return Err(ModelFileError::Stopped),
-        // Another file, or one we can't read: the app needs its own download.
-        Ok(false) | Err(_) => {}
+    match fs::metadata(&users) {
+        Ok(found) if found.is_file() && found.len() == file.size => {}
+        Ok(_) => return Ok(Some(missing(file, folders))),
+        Err(err) if is_missing(&err) => return Ok(Some(missing(file, folders))),
+        Err(_) => return Err(ModelFileError::Unreadable),
     }
+    // Only opened: that is quick, and shows a missing permission.
+    File::open(&users).map_err(|_| ModelFileError::Unreadable)?;
+    Ok(match checked::remembered(&users, folders) {
+        Some(sha256) if sha256 == file.sha256 => Some(Place::Here(users)),
+        Some(_) => Some(missing(file, folders)),
+        None => None,
+    })
+}
+
+fn missing(file: &ModelFile, folders: &ModelFolders) -> Place {
     let bytes_left = match plain_size(&folders.part(file)) {
         Some(have) if have <= file.size => file.size - have,
         _ => file.size,
     };
-    Ok(Place::Missing { bytes_left })
+    Place::Missing { bytes_left }
 }
 
 /// How much is left to download for all of `places` together.
@@ -206,10 +253,7 @@ fn download_within(
     stop: &AtomicBool,
     on_progress: &mut dyn FnMut(u64),
 ) -> Result<PathBuf, ModelFileError> {
-    folders.check_downloads()?;
-    fs::create_dir_all(&folders.downloads)?;
-    // Again, as a link of the user's may only now lead to a folder that exists.
-    folders.check_downloads()?;
+    folders.create_downloads()?;
     let downloaded = folders.downloaded(file);
     if plain_size(&downloaded) == Some(file.size) {
         return Ok(downloaded);
@@ -238,7 +282,8 @@ fn download_within(
     Ok(downloaded)
 }
 
-/// Deletes what the app downloaded of `files`, half files too. Stop the download first.
+/// Deletes what the app downloaded of `files`, half files too, and the unpacked program. Stop
+/// the download and Qwen first.
 pub fn remove(files: &[ModelFile], folders: &ModelFolders) -> Result<(), ModelFileError> {
     folders.check_downloads()?;
     for file in files {
@@ -250,6 +295,7 @@ pub fn remove(files: &[ModelFile], folders: &ModelFolders) -> Result<(), ModelFi
             }
         }
     }
+    program::remove_unpacked(folders)?;
     Ok(())
 }
 
@@ -281,8 +327,11 @@ fn sha256_of(path: &Path, stop: &AtomicBool) -> Result<String, ModelFileError> {
         }
         hasher.update(&buffer[..count]);
     }
-    let digest = hasher.finalize();
-    Ok(digest.iter().map(|byte| format!("{byte:02x}")).collect())
+    Ok(to_hex(&hasher.finalize()))
+}
+
+fn to_hex(digest: &[u8]) -> String {
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 fn is_missing(err: &io::Error) -> bool {
