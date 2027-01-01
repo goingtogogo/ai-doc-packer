@@ -44,7 +44,7 @@ fn a_plan_by_the_agent_has_a_rationale_and_verify_sets_the_status() {
 }
 
 #[test]
-fn the_model_cannot_override_a_rule() {
+fn a_file_nobody_asked_for_is_refused_and_the_plan_stays() {
     let setup = Setup::new(true);
     // The expired passport, as a file the user never asked for: refused, so the plan stays.
     let expired = propose(json!({
@@ -62,6 +62,53 @@ fn the_model_cannot_override_a_rule() {
         "fail"
     );
     assert_eq!(out["complete"], false);
+}
+
+/// The rules pick the valid passport, and verify still says that a newer one was left out.
+#[test]
+fn a_newer_passport_that_is_not_in_the_plan_shows_in_most_recent() {
+    for (issued, outcome) in [(Some("2023-01-01"), "fail"), (None, "unknown")] {
+        let mut files = basic_files();
+        for (name, _, answer) in &mut files {
+            if *name == "b-passport-old.pdf" {
+                let dates = [issued, Some("2024-01-01"), None, None];
+                *answer = reply("passport", "Priya Example", dates);
+            }
+        }
+        let setup = Setup::with(files, true);
+        let (out, _) = setup.plan_json(json!([visa_plan(), done()]));
+        assert_eq!(out["planned_by"], "model");
+        let passport = req(&out, "passport");
+        assert_eq!(names(&passport["chosen"]), ["a-passport-new.pdf"]);
+        assert_eq!(passport["status"], "problem");
+        let most_recent = check(&passport["checks"], "most_recent");
+        assert_eq!(most_recent["outcome"], outcome, "{most_recent}");
+    }
+}
+
+/// Apply copies what is in `chosen`, so a file of the wrong type must not be there.
+#[test]
+fn a_file_the_agent_relabels_is_not_in_chosen() {
+    let setup = Setup::new(true);
+    let relabel = json!({
+        "kind": "reply",
+        "content": "",
+        "tool_calls": [{
+            "id": "call-c",
+            "name": "classify_document",
+            "arguments": json!({ "id": "d1" }).to_string()
+        }],
+        "finish_reason": "tool_calls",
+        "usage": { "input_tokens": 900, "output_tokens": 10 }
+    });
+    let licence = reply("driving_licence", "Priya Example", [None; 4]);
+    let (out, _) = setup.plan_json(json!({
+        "classify": [licence],
+        "agent": [relabel, visa_plan(), done()]
+    }));
+    assert_eq!(out["planned_by"], "model");
+    let chosen = names(&req(&out, "passport")["chosen"]);
+    assert!(!chosen.contains(&"a-passport-new.pdf".to_string()), "{out}");
 }
 
 #[test]

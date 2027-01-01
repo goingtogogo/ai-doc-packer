@@ -163,6 +163,7 @@ fn bad_arguments_and_unknown_ids_get_error_answers() {
         ),
         (CHECK_PACK, json!({}), "needs pack_id, doc_types or files"),
         (CHECK_PACK, json!({"pack_id": "mortgage"}), "unknown pack"),
+        (CHECK_PACK, json!({"files": ["d9"]}), "`d9`"),
         (PROPOSE_PACK, json!({"pack_id": 7}), "bad arguments"),
         (
             PROPOSE_PACK,
@@ -580,6 +581,12 @@ fn several_exact_files_go_in_alone_or_with_a_named_pack() {
         .unwrap_or_else(|| panic!("{checked}"));
     assert_eq!(rent["chosen"], json!(["d5"]));
     assert_eq!(slots.last().unwrap()["status"], "not_checked");
+
+    let call = json!({"doc_types": ["right_to_rent"], "files": ["d3"]});
+    let custom = answer(&session, CHECK_PACK, call);
+    assert_eq!(custom["slots"][0]["chosen"], json!(["d5"]), "{custom}");
+    assert_eq!(custom["slots"][1]["doc_ids"], json!(["d3"]));
+    assert_eq!(custom["slots"][1]["status"], "not_checked");
 }
 
 /// The fixture documents with d1, the only passport, changed by `change`.
@@ -1110,7 +1117,8 @@ fn a_pack_run_returns_the_proposed_plan_and_the_closing_text() {
     let (result, _db) = agent_run(&mock, |agent, db, context| {
         let _dir = index_documents(db, &documents());
         let trace = TraceContext::new_run(Step::Agent);
-        agent.build_pack(db, context, &pack(), &trace, &mut |_| {
+        let documents = load_documents(db).unwrap();
+        agent.build_pack_from(db, context, &pack(), documents, &trace, &mut |_| {
             ControlFlow::Continue(())
         })
     });
@@ -1152,7 +1160,8 @@ fn a_pack_with_a_missing_slot_is_proposed_without_running_to_the_turn_limit() {
     let (result, _db) = agent_run(&mock, |agent, db, context| {
         let _dir = index_documents(db, &passport_only());
         let trace = TraceContext::new_run(Step::Agent);
-        agent.build_pack(db, context, &pack(), &trace, &mut |_| {
+        let documents = load_documents(db).unwrap();
+        agent.build_pack_from(db, context, &pack(), documents, &trace, &mut |_| {
             ControlFlow::Continue(())
         })
     });
@@ -1188,7 +1197,8 @@ fn a_pack_run_drops_a_document_nobody_asked_for_and_proposes_again() {
     let (result, _db) = agent_run(&mock, |agent, db, context| {
         let _dir = index_documents(db, &with_other_persons_passport());
         let trace = TraceContext::new_run(Step::Agent);
-        agent.build_pack(db, context, &pack(), &trace, &mut |_| {
+        let documents = load_documents(db).unwrap();
+        agent.build_pack_from(db, context, &pack(), documents, &trace, &mut |_| {
             ControlFlow::Continue(())
         })
     });
