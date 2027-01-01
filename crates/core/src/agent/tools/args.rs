@@ -36,13 +36,60 @@ pub(super) struct ProposeArgs {
     #[serde(default)]
     pub(super) pack_id: Option<String>,
     #[serde(default)]
-    pub(super) doc_types: Option<Vec<DocType>>,
-    /// Ids of the exact documents the user asked for: a slot each.
+    pub(super) doc_types: Option<Vec<AskedType>>,
+    /// The exact documents the user asked for: a slot each.
     #[serde(default)]
-    pub(super) files: Vec<String>,
-    pub(super) items: Vec<ProposedItem>,
+    pub(super) files: Vec<AskedFile>,
+    /// Slots to leave empty because the user asked for it.
+    #[serde(default)]
+    pub(super) leave_out: Vec<String>,
+    /// Older prompts filled every slot themselves. No longer offered to the model.
+    #[serde(default)]
+    pub(super) items: Option<Vec<ProposedItem>>,
     #[serde(default)]
     pub(super) target: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ChangeArgs {
+    #[serde(default)]
+    pub(super) put_in: Vec<AskedType>,
+    #[serde(default)]
+    pub(super) files: Vec<AskedFile>,
+    /// Slots, document types or ids: models use all three.
+    #[serde(default)]
+    pub(super) take_out: Vec<String>,
+}
+
+/// A document type, or "photo ID": people ask for "ID", which is no type of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(untagged)]
+pub(super) enum AskedType {
+    PhotoId(PhotoId),
+    Type(DocType),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum PhotoId {
+    PhotoId,
+}
+
+/// An exact file, with the user's own words for it. Older prompts sent the id alone.
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+pub(super) enum AskedFile {
+    Id(String),
+    Quoted { id: String, user_words: String },
+}
+
+impl AskedFile {
+    pub(super) fn id(&self) -> &str {
+        match self {
+            AskedFile::Id(id) | AskedFile::Quoted { id, .. } => id,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -59,7 +106,7 @@ pub(super) struct ProposedItem {
 #[serde(deny_unknown_fields)]
 pub(super) struct SearchArgs {
     #[serde(default)]
-    pub(super) doc_types: Option<Vec<DocType>>,
+    pub(super) doc_types: Option<Vec<AskedType>>,
     /// Matched, ignoring case, against the issuer, the person, the document text and the
     /// file name. Only ids and fields come back, never the text or name it matched.
     #[serde(default)]
@@ -80,6 +127,22 @@ pub(super) struct DateRange {
 }
 
 impl SearchArgs {
+    /// The types to list, with `photo_id` as the two types it stands for.
+    pub(super) fn types(&self) -> Vec<DocType> {
+        self.doc_types
+            .iter()
+            .flatten()
+            .flat_map(|asked| match asked {
+                AskedType::PhotoId(_) => vec![DocType::Passport, DocType::DrivingLicence],
+                AskedType::Type(doc_type) => vec![*doc_type],
+            })
+            .collect()
+    }
+
+    pub(super) fn has_text(&self) -> bool {
+        non_empty(&self.text).is_some()
+    }
+
     /// The words of `text` that are in one of the document's file names. Whole words only:
     /// "signed" must not find `lease-unsigned.pdf`.
     pub(super) fn words_in_name(&self, names: &[String]) -> Vec<String> {
@@ -96,16 +159,28 @@ impl SearchArgs {
     }
 
     pub(super) fn matches(&self, doc: &PlanDoc, names: &[String]) -> bool {
-        let fields = &doc.fields;
-        if let Some(types) = &self.doc_types
-            && !types.is_empty()
-            && !types.contains(&fields.doc_type)
-        {
-            return false;
+        self.is_for_person(doc) && self.matches_apart_from_person(doc, names)
+    }
+
+    /// A document that names nobody, such as a receipt, may still be this person's.
+    fn is_for_person(&self, doc: &PlanDoc) -> bool {
+        match (non_empty(&self.person), &doc.fields.person_name) {
+            (Some(person), Some(name)) => is_person(name, person),
+            _ => true,
         }
-        if let Some(person) = non_empty(&self.person)
-            && !contains_ignoring_case(fields.person_name.as_deref().unwrap_or(""), person)
-        {
+    }
+
+    /// True when the document's name shares a word with `person`: "MR J FIXTURE".
+    pub(super) fn is_for_a_similar_name(&self, doc: &PlanDoc) -> bool {
+        let person = plain_words(self.person.as_deref().unwrap_or_default());
+        let name = plain_words(doc.fields.person_name.as_deref().unwrap_or_default());
+        person.iter().any(|word| name.contains(word))
+    }
+
+    pub(super) fn matches_apart_from_person(&self, doc: &PlanDoc, names: &[String]) -> bool {
+        let fields = &doc.fields;
+        let types = self.types();
+        if !types.is_empty() && !types.contains(&fields.doc_type) {
             return false;
         }
         if let Some(text) = non_empty(&self.text) {
@@ -147,6 +222,13 @@ impl SearchArgs {
         }
         true
     }
+}
+
+/// Passports print the surname first, so "Jordan Fixture" must find "FIXTURE, JORDAN".
+fn is_person(name: &str, person: &str) -> bool {
+    let words = plain_words(name);
+    let every_word = plain_words(person).iter().all(|word| words.contains(word));
+    every_word || contains_ignoring_case(name, person)
 }
 
 pub(super) fn non_empty(value: &Option<String>) -> Option<&str> {

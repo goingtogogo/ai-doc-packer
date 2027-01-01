@@ -19,7 +19,7 @@ use crate::indexer::{
     hashes, read_rows, run_classify, run_sync,
 };
 use crate::rows::{ListGeneration, Row};
-use crate::settings::{self, Settings};
+use crate::settings::{self, ModelChoice, Settings};
 use crate::user_actions::{
     FileAction, Moved, action_failure, clean_up, count_text, failure, is_busy, new_path,
     run_action, undo, undo_failure,
@@ -229,12 +229,13 @@ impl Library {
         self.job.is_some()
     }
 
-    /// The app data folder and whether the first-run notice was accepted: what the panel
-    /// needs to build a [`ClassifyRun`].
-    pub fn classify_settings(&self) -> Option<(PathBuf, bool)> {
+    /// The app data folder, the chosen model and whether the first-run notice was accepted: what
+    /// the panel needs to build a [`ClassifyRun`].
+    pub fn classify_settings(&self) -> Option<(PathBuf, ModelChoice, bool)> {
         let paths = self.paths.as_ref()?;
         Some((
             paths.dir.clone(),
+            self.settings.model,
             self.settings.provider_notice_acknowledged,
         ))
     }
@@ -725,6 +726,14 @@ impl Library {
         }
     }
 
+    /// The old model's labelling problem says nothing about the new one, so it goes.
+    pub fn save_model(&mut self, model: ModelChoice, cx: &mut Context<Self>) {
+        self.footer.end(Cause::Labelling);
+        self.settings.model = model;
+        self.save_settings();
+        cx.notify();
+    }
+
     /// Used by Settings and by the name prompt in the chat, so both change one setting.
     pub fn save_owner(&mut self, name: String, cx: &mut Context<Self>) {
         self.set_owner(name);
@@ -810,6 +819,7 @@ impl Library {
                 aliases: Vec::new(),
             },
             app_dir: paths.dir.clone(),
+            model: self.settings.model,
             notice_acknowledged: self.settings.provider_notice_acknowledged,
         })
     }

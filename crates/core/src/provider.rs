@@ -429,7 +429,7 @@ fn normalise_doc_type_value(value: &mut Value) -> bool {
     }
 }
 
-fn loose_doc_type(name: &str) -> Option<DocType> {
+pub(crate) fn loose_doc_type(name: &str) -> Option<DocType> {
     let name = name.trim().to_lowercase().replace([' ', '-'], "_");
     DocType::from_name(&name)
 }

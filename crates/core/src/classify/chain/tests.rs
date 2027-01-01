@@ -135,6 +135,16 @@ fn a_type_set_by_hand_wins_over_a_new_model_answer() {
 }
 
 #[test]
+fn only_dates_printed_in_the_document_can_be_answered() {
+    let dates = dates_in("Signed on 20 November 2025");
+    let schema = classification_schema(&dates).schema;
+    let allowed = &schema["properties"]["issue_date"]["enum"];
+    assert_eq!(*allowed, json!(["2025-11-20", null]));
+    let message = message_with_dates("text", &dates);
+    assert!(message.ends_with("Dates found in this document: 2025-11-20"));
+}
+
+#[test]
 fn level_0_the_primary_answers_with_the_prompt_file_and_schema() {
     let setup = Setup::new();
     let provider = MockProvider::new(vec![ok(GOOD)]);
@@ -144,19 +154,26 @@ fn level_0_the_primary_answers_with_the_prompt_file_and_schema() {
     assert_eq!(result.fields, expected_good());
     assert_eq!(result.fallback_level, 0);
     assert_eq!(result.model, setup.primary.model);
-    assert_eq!(result.prompt_version.as_deref(), Some("classify-v2"));
+    assert_eq!(
+        result.prompt_version.as_deref(),
+        Some(CLASSIFY_PROMPT_VERSION)
+    );
     assert_eq!(setup.db.classification("h1").unwrap(), Some(result));
 
     let requests = provider.requests();
     assert_eq!(requests.len(), 1);
     let request: &ChatRequest = &requests[0];
     assert_eq!(request.model, setup.primary.model);
-    assert_eq!(request.prompt_version.as_deref(), Some("classify-v2"));
-    assert_eq!(request.json_schema, Some(classification_schema()));
+    assert_eq!(
+        request.prompt_version.as_deref(),
+        Some(CLASSIFY_PROMPT_VERSION)
+    );
+    let dates = dates_in(P60_TEXT);
+    assert_eq!(request.json_schema, Some(classification_schema(&dates)));
     assert_eq!(request.messages[0].role, Role::System);
     assert_eq!(text_of(&request.messages[0]), CLASSIFY_PROMPT);
     // The document text is sent; the file name is not.
-    assert_eq!(text_of(&request.messages[1]), P60_TEXT);
+    assert!(text_of(&request.messages[1]).starts_with(P60_TEXT));
     assert!(!format!("{request:?}").contains("p60-2025.pdf"));
 
     assert_eq!(setup.hops(), [(0, ErrorKind::Ok)]);
@@ -525,7 +542,7 @@ fn the_prompt_defines_the_issuer_of_a_p60_and_p45_as_the_employer() {
 
 #[test]
 fn the_schema_lists_every_doc_type_and_requires_every_field() {
-    let schema = classification_schema().schema;
+    let schema = classification_schema(&[]).schema;
     let names: Vec<&str> = schema["properties"]["doc_type"]["enum"]
         .as_array()
         .unwrap()
@@ -553,4 +570,20 @@ fn the_schema_lists_every_doc_type_and_requires_every_field() {
     fields.sort();
     required.sort();
     assert_eq!(required, fields);
+}
+
+#[test]
+fn a_long_document_is_cut_only_for_a_model_with_a_limit() {
+    let mut setup = Setup::new();
+    let sent = |setup: &Setup| {
+        let mock = MockProvider::new(vec![ok(GOOD)]);
+        setup.run(&mock).unwrap();
+        mock.bodies()[0]["messages"][1].to_string()
+    };
+    assert!(sent(&setup).contains("Example Ltd"));
+
+    setup.primary.max_text_chars = Some(30);
+    let cut = sent(&setup);
+    assert!(cut.contains("P60 End of Year"), "{cut}");
+    assert!(!cut.contains("Example Ltd"), "{cut}");
 }

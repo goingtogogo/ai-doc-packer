@@ -11,6 +11,7 @@ use crate::follow::Step;
 use crate::footer::{Cause, FooterMessage};
 use crate::indexer::{DiskCheck, FilesToLabel, check_disk};
 use crate::library::folders_failure;
+use crate::settings::ModelChoice;
 use crate::user_actions::{failure, is_busy};
 use crate::watch;
 use crate::workspace::Workspace;
@@ -165,12 +166,11 @@ impl Workspace {
         }
     }
 
-    fn may_send(&self, cx: &Context<Self>) -> bool {
-        // Offline nothing leaves the Mac, so there is nothing to agree to.
-        self.library
-            .read(cx)
-            .settings()
-            .provider_notice_acknowledged
+    pub(super) fn may_send(&self, cx: &Context<Self>) -> bool {
+        let settings = self.library.read(cx).settings();
+        // Offline, or with the model on this Mac, nothing leaves it: nothing to agree to.
+        settings.provider_notice_acknowledged
+            || settings.model == ModelChoice::ThisMac
             || self.panel.read(cx).offline_note().is_some()
     }
 

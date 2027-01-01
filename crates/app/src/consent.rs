@@ -106,6 +106,22 @@ pub fn notice_gate(provider: &Provider, consent: Arc<Consent>, stop: Arc<AtomicB
         .with_stop_check(Arc::new(move || stop_pressed.load(Ordering::Relaxed)))
 }
 
+/// `notice_gate`, except for a model on this Mac: nothing is sent, so there is nothing to
+/// ask. It does not count as a "yes" for a hosted model later.
+pub fn send_gate(
+    provider: &Provider,
+    on_this_mac: bool,
+    consent: Arc<Consent>,
+    stop: Arc<AtomicBool>,
+) -> Provider {
+    if !on_this_mac {
+        return notice_gate(provider, consent, stop);
+    }
+    provider
+        .clone()
+        .with_stop_check(Arc::new(move || stop.load(Ordering::Relaxed)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -232,5 +248,16 @@ mod tests {
         assert!(matches!(result, Err(ProviderError::Cancelled { .. })));
         assert!(mock.requests().is_empty());
         assert!(!consent.is_waiting());
+    }
+
+    #[test]
+    fn a_model_on_this_mac_never_asks_and_never_answers_for_a_hosted_one() {
+        let mock = MockProvider::new(vec![reply("ok")]);
+        let consent = Arc::new(Consent::default());
+        let stop = Arc::new(AtomicBool::new(false));
+        let gate = send_gate(&Provider::mock(&mock), true, consent.clone(), stop);
+        let answer = gate.chat(&image_request(), &mut |_| ControlFlow::Continue(()));
+        assert_eq!(answer.unwrap().content, "ok");
+        assert_eq!(consent.state(), ConsentState::NotAsked);
     }
 }

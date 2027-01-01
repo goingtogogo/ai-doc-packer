@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use anyhow::Context as _;
+use anyhow::{Context as _, bail};
 use doc_packer_core::classify::{Classifier, ClassifyError, DEFAULT_RETRY_BACKOFF};
 use doc_packer_core::db::{DbError, IndexDb, ReindexStep};
 use doc_packer_core::extract::{
@@ -18,7 +18,9 @@ use doc_packer_core::pricing::Pricing;
 use doc_packer_core::provider::{Provider, ProviderConfig};
 use doc_packer_core::telemetry::{Step, TraceContext};
 
+use crate::backend::Backend;
 use crate::footer::{Cause, FooterMessage};
+use crate::local_model::LocalModel;
 use crate::meter::SessionMeter;
 use crate::pipeline::{Event, RunInput};
 use crate::user_actions::count_text;
@@ -29,8 +31,35 @@ pub struct ClassifySetup {
     /// The app's cache folder, for rendered PDF pages and converted HEIC images.
     pub cache_dir: PathBuf,
     pub config: ProviderConfig,
+    /// Set when the user chose the model on this Mac; `config` is for it then.
+    pub local_model: Option<LocalModel>,
     /// The status bar's numbers; shared by every run of this app session.
     pub meter: Arc<SessionMeter>,
+}
+
+impl ClassifySetup {
+    /// Blocks while the Keychain asks or Qwen starts, so call it on a background thread. If
+    /// Qwen can't start that is an error, never a reason to send anything to Nebius.
+    pub fn provider(
+        &self,
+        backend: &Backend,
+        keychain_service: Option<&str>,
+        stop: &AtomicBool,
+    ) -> anyhow::Result<Provider> {
+        match &self.local_model {
+            Some(local) => local.provider(stop),
+            None => backend.provider(&self.config, keychain_service),
+        }
+    }
+
+    /// For a run that ended as cancelled: an error if nobody pressed Stop and the model on
+    /// this Mac ended by itself.
+    pub fn check_still_running(&self, stop: &AtomicBool) -> anyhow::Result<()> {
+        if self.local_model.is_some() && !stop.load(Ordering::Relaxed) {
+            bail!("The AI on this Mac stopped. Close some apps to free memory and try again");
+        }
+        Ok(())
+    }
 }
 
 /// How the steps before the agent ended.
@@ -241,6 +270,7 @@ pub fn classify_files(
                     report.stopped = true;
                     return Ok(report);
                 }
+                setup.check_still_running(stop)?;
                 // Only the notice gate cancels without Stop: the user said no to sending.
                 report.images_skipped += 1;
                 continue;
@@ -283,6 +313,7 @@ pub fn classify_files(
                 }
             }
             Err(ClassifyError::Cancelled) => {
+                setup.check_still_running(stop)?;
                 report.stopped = true;
                 return Ok(report);
             }

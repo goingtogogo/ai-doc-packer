@@ -3,7 +3,7 @@
 
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 
 use doc_packer_core::provider::ProviderConfig;
@@ -17,6 +17,7 @@ use crate::chat::history_turn;
 use crate::classify_step::ClassifySetup;
 use crate::indexer::{ClassifyRun, FilesToLabel};
 use crate::pipeline::{Event, Message, RunEnd, RunInput, run_message};
+use crate::settings::ModelChoice;
 
 impl AgentPanel {
     /// Sends `message` to the agent. The root has checked that there are folders and an
@@ -44,7 +45,7 @@ impl AgentPanel {
             let err = err.clone();
             return self.show_message(&err, cx);
         }
-        let classify = match self.classify_setup(&settings.app_dir) {
+        let classify = match self.classify_setup(&settings.app_dir, settings.model) {
             Ok(classify) => classify,
             Err(err) => return self.show_message(&err, cx),
         };
@@ -76,6 +77,7 @@ impl AgentPanel {
             folders: settings.folders,
             request,
             history: self.history.clone(),
+            plan: self.plan.clone(),
             packs_dir: packs_dir(std::env::var(PACKS_DIR_ENV).ok().as_deref()),
             owner: settings.owner,
             as_of,
@@ -99,7 +101,12 @@ impl AgentPanel {
         let work = cx.background_spawn(async move {
             // Built here, not on the UI thread: a live key read may show a Keychain dialog.
             let keychain_service = std::env::var(KEYCHAIN_SERVICE_ENV).ok();
-            let provider = backend.provider(&input.classify.config, keychain_service.as_deref())?;
+            let service = keychain_service.as_deref();
+            let provider = match input.classify.provider(&backend, service, &stop) {
+                // Stop while the model on this Mac was starting.
+                Err(_) if stop.load(Ordering::Relaxed) => return Ok(RunEnd::Stopped),
+                provider => provider?,
+            };
             run_message(&input, &provider, &consent, &stop, &tx)
         });
         self._run = cx.spawn(async move |this, cx| {
@@ -127,13 +134,14 @@ impl AgentPanel {
     pub fn classify_run(
         &mut self,
         app_dir: &Path,
+        model: ModelChoice,
         notice_acknowledged: bool,
         files: FilesToLabel,
     ) -> Result<ClassifyRun, String> {
         if let Some(err) = &self.setup_error {
             return Err(err.clone());
         }
-        let setup = self.classify_setup(app_dir)?;
+        let setup = self.classify_setup(app_dir, model)?;
         self.prepare_consent(notice_acknowledged);
         Ok(ClassifyRun {
             backend: self.backend.clone(),
@@ -144,15 +152,23 @@ impl AgentPanel {
         })
     }
 
-    fn classify_setup(&self, app_dir: &Path) -> Result<ClassifySetup, String> {
-        let config = ProviderConfig::load(&ProviderConfig::path_in(app_dir))
-            .map_err(|err| format!("{err:#}"))?;
+    /// The one place that turns the user's choice into a model, for the chat and for labelling.
+    fn classify_setup(&self, app_dir: &Path, model: ModelChoice) -> Result<ClassifySetup, String> {
+        // Recorded and scripted answers were made for the hosted model.
+        let on_this_mac = model == ModelChoice::ThisMac && !self.backend.is_offline();
+        let config = if on_this_mac {
+            ProviderConfig::local()
+        } else {
+            ProviderConfig::load(&ProviderConfig::path_in(app_dir))
+                .map_err(|err| format!("{err:#}"))?
+        };
         let cache_dir = dirs::cache_dir()
             .map(|dir| dir.join(doc_packer_core::app_dir::APP_DIR_NAME))
             .ok_or("Cannot find the app cache folder.")?;
         Ok(ClassifySetup {
             cache_dir,
             config,
+            local_model: on_this_mac.then(|| self.local_model.clone()),
             meter: self.meter.clone(),
         })
     }
@@ -170,6 +186,7 @@ impl AgentPanel {
     fn drain_events(&mut self, cx: &mut Context<Self>) {
         let Some(events) = &self.events else { return };
         let mut text = String::new();
+        let mut taken_back = false;
         for event in events.try_iter() {
             if let Some(more) = self.transcript.apply(&event) {
                 text.push_str(&more);
@@ -183,10 +200,13 @@ impl AgentPanel {
                     self.status = Some("Classifying".to_string());
                     self.progress = Some((done, total));
                 }
+                Event::TakeBack => taken_back = true,
                 Event::Note(_) | Event::Text(_) | Event::Tool(_) | Event::FileNames(_) => {}
             }
         }
-        if !text.is_empty() {
+        if taken_back {
+            self.show_transcript(cx);
+        } else if !text.is_empty() {
             self.markdown.update(cx, |md, cx| md.push_str(&text, cx));
             self.scroll.scroll_to_bottom();
         }
@@ -203,10 +223,12 @@ impl AgentPanel {
         self.progress = None;
         self.ending = Some(match result {
             Ok(RunEnd::Replied(reply)) => {
-                let reply = *reply;
-                let added = self.transcript.end_reply();
-                self.markdown.update(cx, |md, cx| md.push_str(&added, cx));
+                self.transcript.end_reply(&reply.text);
+                self.show_transcript(cx);
                 self.history.push(history_turn(&self.asked, &reply));
+                if reply.plan.is_some() {
+                    self.plan = reply.plan.clone();
+                }
                 Ending::Replied(reply)
             }
             Ok(RunEnd::Stopped) => {
@@ -226,9 +248,14 @@ impl AgentPanel {
     /// Half a plan reads like a plan: with no reply, take the agent's text back.
     fn take_back_reply(&mut self, cx: &mut Context<Self>) {
         if self.transcript.end_without_reply() {
-            let text = self.transcript.text().to_string();
-            self.markdown.update(cx, |md, cx| md.set_text(&text, cx));
+            self.show_transcript(cx);
         }
+    }
+
+    /// Draws the whole conversation again, for a change to text already shown.
+    fn show_transcript(&mut self, cx: &mut Context<Self>) {
+        let text = self.transcript.text().to_string();
+        self.markdown.update(cx, |md, cx| md.set_text(&text, cx));
     }
 }
 

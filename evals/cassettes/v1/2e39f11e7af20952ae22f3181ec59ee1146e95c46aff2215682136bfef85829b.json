@@ -15,8 +15,8 @@
           "logprobs": null
         }
       ],
-      "created": 1798229180,
-      "id": "chatcmpl-8c88f87272ebbf28",
+      "created": 1798728112,
+      "id": "chatcmpl-b042cedc474514f1",
       "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       "object": "chat.completion.chunk",
       "prompt_text": null,
@@ -34,8 +34,8 @@
           "token_ids": null
         }
       ],
-      "created": 1798229180,
-      "id": "chatcmpl-8c88f87272ebbf28",
+      "created": 1798728112,
+      "id": "chatcmpl-b042cedc474514f1",
       "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       "object": "chat.completion.chunk"
     },
@@ -43,7 +43,7 @@
       "choices": [
         {
           "delta": {
-            "content": "restline Sample"
+            "content": "restline Sample Building"
           },
           "finish_reason": null,
           "index": 0,
@@ -51,8 +51,8 @@
           "token_ids": null
         }
       ],
-      "created": 1798229180,
-      "id": "chatcmpl-8c88f87272ebbf28",
+      "created": 1798728112,
+      "id": "chatcmpl-b042cedc474514f1",
       "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       "object": "chat.completion.chunk"
     },
@@ -60,7 +60,7 @@
       "choices": [
         {
           "delta": {
-            "content": " Building Society\nPri"
+            "content": " Society\nPriya Sample"
           },
           "finish_reason": null,
           "index": 0,
@@ -68,25 +68,8 @@
           "token_ids": null
         }
       ],
-      "created": 1798229180,
-      "id": "chatcmpl-8c88f87272ebbf28",
-      "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
-      "object": "chat.completion.chunk"
-    },
-    {
-      "choices": [
-        {
-          "delta": {
-            "content": "ya Sample"
-          },
-          "finish_reason": null,
-          "index": 0,
-          "logprobs": null,
-          "token_ids": null
-        }
-      ],
-      "created": 1798229180,
-      "id": "chatcmpl-8c88f87272ebbf28",
+      "created": 1798728112,
+      "id": "chatcmpl-b042cedc474514f1",
       "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       "object": "chat.completion.chunk"
     },
@@ -102,8 +85,8 @@
           "token_ids": null
         }
       ],
-      "created": 1798229180,
-      "id": "chatcmpl-8c88f87272ebbf28",
+      "created": 1798728112,
+      "id": "chatcmpl-b042cedc474514f1",
       "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       "object": "chat.completion.chunk"
     },
@@ -119,8 +102,8 @@
           "token_ids": null
         }
       ],
-      "created": 1798229180,
-      "id": "chatcmpl-8c88f87272ebbf28",
+      "created": 1798728112,
+      "id": "chatcmpl-b042cedc474514f1",
       "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       "object": "chat.completion.chunk"
     },
@@ -128,7 +111,7 @@
       "choices": [
         {
           "delta": {
-            "content": "\nSample"
+            "content": "\nSampleton"
           },
           "finish_reason": null,
           "index": 0,
@@ -136,8 +119,8 @@
           "token_ids": null
         }
       ],
-      "created": 1798229180,
-      "id": "chatcmpl-8c88f87272ebbf28",
+      "created": 1798728112,
+      "id": "chatcmpl-b042cedc474514f1",
       "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       "object": "chat.completion.chunk"
     },
@@ -145,7 +128,7 @@
       "choices": [
         {
           "delta": {
-            "content": "ton\nZZ"
+            "content": "\nZZ"
           },
           "finish_reason": null,
           "index": 0,
@@ -153,8 +136,8 @@
           "token_ids": null
         }
       ],
-      "created": 1798229180,
-      "id": "chatcmpl-8c88f87272ebbf28",
+      "created": 1798728112,
+      "id": "chatcmpl-b042cedc474514f1",
       "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       "object": "chat.completion.chunk"
     },
@@ -170,8 +153,8 @@
           "token_ids": null
         }
       ],
-      "created": 1798229180,
-      "id": "chatcmpl-8c88f87272ebbf28",
+      "created": 1798728112,
+      "id": "chatcmpl-b042cedc474514f1",
       "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       "object": "chat.completion.chunk"
     },
@@ -187,8 +170,8 @@
           "token_ids": null
         }
       ],
-      "created": 1798229180,
-      "id": "chatcmpl-8c88f87272ebbf28",
+      "created": 1798728112,
+      "id": "chatcmpl-b042cedc474514f1",
       "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       "object": "chat.completion.chunk"
     },
@@ -196,7 +179,7 @@
       "choices": [
         {
           "delta": {
-            "content": "Statement period |"
+            "content": "Statement period"
           },
           "finish_reason": null,
           "index": 0,
@@ -204,8 +187,25 @@
           "token_ids": null
         }
       ],
-      "created": 1798229180,
-      "id": "chatcmpl-8c88f87272ebbf28",
+      "created": 1798728112,
+      "id": "chatcmpl-b042cedc474514f1",
+      "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+      "object": "chat.completion.chunk"
+    },
+    {
+      "choices": [
+        {
+          "delta": {
+            "content": " |"
+          },
+          "finish_reason": null,
+          "index": 0,
+          "logprobs": null,
+          "token_ids": null
+        }
+      ],
+      "created": 1798728112,
+      "id": "chatcmpl-b042cedc474514f1",
       "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       "object": "chat.completion.chunk"
     },
@@ -221,8 +221,8 @@
           "token_ids": null
         }
       ],
-      "created": 1798229180,
-      "id": "chatcmpl-8c88f87272ebbf28",
+      "created": 1798728112,
+      "id": "chatcmpl-b042cedc474514f1",
       "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       "object": "chat.completion.chunk"
     },
@@ -238,8 +238,8 @@
           "token_ids": null
         }
       ],
-      "created": 1798229180,
-      "id": "chatcmpl-8c88f87272ebbf28",
+      "created": 1798728112,
+      "id": "chatcmpl-b042cedc474514f1",
       "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       "object": "chat.completion.chunk"
     },
@@ -255,8 +255,8 @@
           "token_ids": null
         }
       ],
-      "created": 1798229180,
-      "id": "chatcmpl-8c88f87272ebbf28",
+      "created": 1798728112,
+      "id": "chatcmpl-b042cedc474514f1",
       "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       "object": "chat.completion.chunk"
     },
@@ -272,8 +272,8 @@
           "token_ids": null
         }
       ],
-      "created": 1798229180,
-      "id": "chatcmpl-8c88f87272ebbf28",
+      "created": 1798728112,
+      "id": "chatcmpl-b042cedc474514f1",
       "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       "object": "chat.completion.chunk"
     },
@@ -281,7 +281,7 @@
       "choices": [
         {
           "delta": {
-            "content": "-02\nAccount number"
+            "content": "-02\nAccount number |"
           },
           "finish_reason": null,
           "index": 0,
@@ -289,8 +289,8 @@
           "token_ids": null
         }
       ],
-      "created": 1798229180,
-      "id": "chatcmpl-8c88f87272ebbf28",
+      "created": 1798728112,
+      "id": "chatcmpl-b042cedc474514f1",
       "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       "object": "chat.completion.chunk"
     },
@@ -298,7 +298,7 @@
       "choices": [
         {
           "delta": {
-            "content": " | 000678"
+            "content": " 00067890"
           },
           "finish_reason": null,
           "index": 0,
@@ -306,8 +306,8 @@
           "token_ids": null
         }
       ],
-      "created": 1798229180,
-      "id": "chatcmpl-8c88f87272ebbf28",
+      "created": 1798728112,
+      "id": "chatcmpl-b042cedc474514f1",
       "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       "object": "chat.completion.chunk"
     },
@@ -315,7 +315,7 @@
       "choices": [
         {
           "delta": {
-            "content": "90\nOpening balance | £"
+            "content": "\nOpening balance | £"
           },
           "finish_reason": null,
           "index": 0,
@@ -323,8 +323,8 @@
           "token_ids": null
         }
       ],
-      "created": 1798229180,
-      "id": "chatcmpl-8c88f87272ebbf28",
+      "created": 1798728112,
+      "id": "chatcmpl-b042cedc474514f1",
       "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       "object": "chat.completion.chunk"
     },
@@ -332,7 +332,7 @@
       "choices": [
         {
           "delta": {
-            "content": "5,563.68"
+            "content": "5,563"
           },
           "finish_reason": null,
           "index": 0,
@@ -340,8 +340,8 @@
           "token_ids": null
         }
       ],
-      "created": 1798229180,
-      "id": "chatcmpl-8c88f87272ebbf28",
+      "created": 1798728112,
+      "id": "chatcmpl-b042cedc474514f1",
       "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       "object": "chat.completion.chunk"
     },
@@ -349,7 +349,7 @@
       "choices": [
         {
           "delta": {
-            "content": "\nClosing balance | £7"
+            "content": ".68\nClosing balance |"
           },
           "finish_reason": null,
           "index": 0,
@@ -357,8 +357,8 @@
           "token_ids": null
         }
       ],
-      "created": 1798229180,
-      "id": "chatcmpl-8c88f87272ebbf28",
+      "created": 1798728112,
+      "id": "chatcmpl-b042cedc474514f1",
       "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       "object": "chat.completion.chunk"
     },
@@ -366,7 +366,7 @@
       "choices": [
         {
           "delta": {
-            "content": ",145.52"
+            "content": " £7,145.52"
           },
           "finish_reason": null,
           "index": 0,
@@ -374,8 +374,8 @@
           "token_ids": null
         }
       ],
-      "created": 1798229180,
-      "id": "chatcmpl-8c88f87272ebbf28",
+      "created": 1798728112,
+      "id": "chatcmpl-b042cedc474514f1",
       "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       "object": "chat.completion.chunk"
     },
@@ -383,7 +383,7 @@
       "choices": [
         {
           "delta": {
-            "content": "\nTransactions\nDate |"
+            "content": "\nTransactions\n"
           },
           "finish_reason": null,
           "index": 0,
@@ -391,8 +391,8 @@
           "token_ids": null
         }
       ],
-      "created": 1798229180,
-      "id": "chatcmpl-8c88f87272ebbf28",
+      "created": 1798728112,
+      "id": "chatcmpl-b042cedc474514f1",
       "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       "object": "chat.completion.chunk"
     },
@@ -400,7 +400,7 @@
       "choices": [
         {
           "delta": {
-            "content": " Description | Paid out"
+            "content": "Date | Description | Paid out"
           },
           "finish_reason": null,
           "index": 0,
@@ -408,8 +408,8 @@
           "token_ids": null
         }
       ],
-      "created": 1798229180,
-      "id": "chatcmpl-8c88f87272ebbf28",
+      "created": 1798728112,
+      "id": "chatcmpl-b042cedc474514f1",
       "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       "object": "chat.completion.chunk"
     },
@@ -417,7 +417,7 @@
       "choices": [
         {
           "delta": {
-            "content": " | Paid in | Balance"
+            "content": " | Paid in"
           },
           "finish_reason": null,
           "index": 0,
@@ -425,8 +425,8 @@
           "token_ids": null
         }
       ],
-      "created": 1798229180,
-      "id": "chatcmpl-8c88f87272ebbf28",
+      "created": 1798728112,
+      "id": "chatcmpl-b042cedc474514f1",
       "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       "object": "chat.completion.chunk"
     },
@@ -434,7 +434,7 @@
       "choices": [
         {
           "delta": {
-            "content": "\n1"
+            "content": " | Balance\n1"
           },
           "finish_reason": null,
           "index": 0,
@@ -442,8 +442,8 @@
           "token_ids": null
         }
       ],
-      "created": 1798229180,
-      "id": "chatcmpl-8c88f87272ebbf28",
+      "created": 1798728112,
+      "id": "chatcmpl-b042cedc474514f1",
       "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       "object": "chat.completion.chunk"
     },
@@ -459,8 +459,8 @@
           "token_ids": null
         }
       ],
-      "created": 1798229180,
-      "id": "chatcmpl-8c88f87272ebbf28",
+      "created": 1798728112,
+      "id": "chatcmpl-b042cedc474514f1",
       "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       "object": "chat.completion.chunk"
     },
@@ -476,8 +476,8 @@
           "token_ids": null
         }
       ],
-      "created": 1798229180,
-      "id": "chatcmpl-8c88f87272ebbf28",
+      "created": 1798728112,
+      "id": "chatcmpl-b042cedc474514f1",
       "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       "object": "chat.completion.chunk"
     },
@@ -493,8 +493,8 @@
           "token_ids": null
         }
       ],
-      "created": 1798229180,
-      "id": "chatcmpl-8c88f87272ebbf28",
+      "created": 1798728112,
+      "id": "chatcmpl-b042cedc474514f1",
       "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       "object": "chat.completion.chunk"
     },
@@ -510,8 +510,8 @@
           "token_ids": null
         }
       ],
-      "created": 1798229180,
-      "id": "chatcmpl-8c88f87272ebbf28",
+      "created": 1798728112,
+      "id": "chatcmpl-b042cedc474514f1",
       "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       "object": "chat.completion.chunk"
     },
@@ -527,8 +527,8 @@
           "token_ids": null
         }
       ],
-      "created": 1798229180,
-      "id": "chatcmpl-8c88f87272ebbf28",
+      "created": 1798728112,
+      "id": "chatcmpl-b042cedc474514f1",
       "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       "object": "chat.completion.chunk"
     },
@@ -544,8 +544,8 @@
           "token_ids": null
         }
       ],
-      "created": 1798229180,
-      "id": "chatcmpl-8c88f87272ebbf28",
+      "created": 1798728112,
+      "id": "chatcmpl-b042cedc474514f1",
       "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       "object": "chat.completion.chunk"
     },
@@ -561,8 +561,8 @@
           "token_ids": null
         }
       ],
-      "created": 1798229180,
-      "id": "chatcmpl-8c88f87272ebbf28",
+      "created": 1798728112,
+      "id": "chatcmpl-b042cedc474514f1",
       "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       "object": "chat.completion.chunk"
     },
@@ -578,8 +578,8 @@
           "token_ids": null
         }
       ],
-      "created": 1798229180,
-      "id": "chatcmpl-8c88f87272ebbf28",
+      "created": 1798728112,
+      "id": "chatcmpl-b042cedc474514f1",
       "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       "object": "chat.completion.chunk"
     },
@@ -595,8 +595,8 @@
           "token_ids": null
         }
       ],
-      "created": 1798229180,
-      "id": "chatcmpl-8c88f87272ebbf28",
+      "created": 1798728112,
+      "id": "chatcmpl-b042cedc474514f1",
       "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       "object": "chat.completion.chunk"
     },
@@ -612,8 +612,8 @@
           "token_ids": null
         }
       ],
-      "created": 1798229180,
-      "id": "chatcmpl-8c88f87272ebbf28",
+      "created": 1798728112,
+      "id": "chatcmpl-b042cedc474514f1",
       "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       "object": "chat.completion.chunk"
     },
@@ -629,8 +629,8 @@
           "token_ids": null
         }
       ],
-      "created": 1798229180,
-      "id": "chatcmpl-8c88f87272ebbf28",
+      "created": 1798728112,
+      "id": "chatcmpl-b042cedc474514f1",
       "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       "object": "chat.completion.chunk"
     },
@@ -646,8 +646,8 @@
           "token_ids": null
         }
       ],
-      "created": 1798229180,
-      "id": "chatcmpl-8c88f87272ebbf28",
+      "created": 1798728112,
+      "id": "chatcmpl-b042cedc474514f1",
       "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       "object": "chat.completion.chunk"
     },
@@ -663,8 +663,8 @@
           "token_ids": null
         }
       ],
-      "created": 1798229180,
-      "id": "chatcmpl-8c88f87272ebbf28",
+      "created": 1798728112,
+      "id": "chatcmpl-b042cedc474514f1",
       "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       "object": "chat.completion.chunk"
     },
@@ -680,8 +680,8 @@
           "token_ids": null
         }
       ],
-      "created": 1798229180,
-      "id": "chatcmpl-8c88f87272ebbf28",
+      "created": 1798728112,
+      "id": "chatcmpl-b042cedc474514f1",
       "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       "object": "chat.completion.chunk"
     },
@@ -697,8 +697,8 @@
           "token_ids": null
         }
       ],
-      "created": 1798229180,
-      "id": "chatcmpl-8c88f87272ebbf28",
+      "created": 1798728112,
+      "id": "chatcmpl-b042cedc474514f1",
       "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       "object": "chat.completion.chunk"
     },
@@ -714,8 +714,8 @@
           "token_ids": null
         }
       ],
-      "created": 1798229180,
-      "id": "chatcmpl-8c88f87272ebbf28",
+      "created": 1798728112,
+      "id": "chatcmpl-b042cedc474514f1",
       "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       "object": "chat.completion.chunk"
     },
@@ -731,8 +731,8 @@
           "token_ids": null
         }
       ],
-      "created": 1798229180,
-      "id": "chatcmpl-8c88f87272ebbf28",
+      "created": 1798728112,
+      "id": "chatcmpl-b042cedc474514f1",
       "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       "object": "chat.completion.chunk"
     },
@@ -748,8 +748,8 @@
           "token_ids": null
         }
       ],
-      "created": 1798229180,
-      "id": "chatcmpl-8c88f87272ebbf28",
+      "created": 1798728112,
+      "id": "chatcmpl-b042cedc474514f1",
       "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       "object": "chat.completion.chunk"
     },
@@ -765,8 +765,8 @@
           "token_ids": null
         }
       ],
-      "created": 1798229180,
-      "id": "chatcmpl-8c88f87272ebbf28",
+      "created": 1798728112,
+      "id": "chatcmpl-b042cedc474514f1",
       "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       "object": "chat.completion.chunk"
     },
@@ -782,8 +782,8 @@
           "token_ids": null
         }
       ],
-      "created": 1798229180,
-      "id": "chatcmpl-8c88f87272ebbf28",
+      "created": 1798728112,
+      "id": "chatcmpl-b042cedc474514f1",
       "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       "object": "chat.completion.chunk"
     },
@@ -791,7 +791,7 @@
       "choices": [
         {
           "delta": {
-            "content": " debit Sampleton"
+            "content": " debit Sample"
           },
           "finish_reason": null,
           "index": 0,
@@ -799,8 +799,8 @@
           "token_ids": null
         }
       ],
-      "created": 1798229180,
-      "id": "chatcmpl-8c88f87272ebbf28",
+      "created": 1798728112,
+      "id": "chatcmpl-b042cedc474514f1",
       "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       "object": "chat.completion.chunk"
     },
@@ -808,7 +808,7 @@
       "choices": [
         {
           "delta": {
-            "content": " District Council (fictional)"
+            "content": "ton District"
           },
           "finish_reason": null,
           "index": 0,
@@ -816,8 +816,8 @@
           "token_ids": null
         }
       ],
-      "created": 1798229180,
-      "id": "chatcmpl-8c88f87272ebbf28",
+      "created": 1798728112,
+      "id": "chatcmpl-b042cedc474514f1",
       "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       "object": "chat.completion.chunk"
     },
@@ -825,7 +825,7 @@
       "choices": [
         {
           "delta": {
-            "content": " | £142.00 |"
+            "content": " Council (fictional) |"
           },
           "finish_reason": null,
           "index": 0,
@@ -833,8 +833,8 @@
           "token_ids": null
         }
       ],
-      "created": 1798229180,
-      "id": "chatcmpl-8c88f87272ebbf28",
+      "created": 1798728112,
+      "id": "chatcmpl-b042cedc474514f1",
       "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       "object": "chat.completion.chunk"
     },
@@ -842,7 +842,7 @@
       "choices": [
         {
           "delta": {
-            "content": " | £4,089."
+            "content": " £142.00 | |"
           },
           "finish_reason": null,
           "index": 0,
@@ -850,8 +850,8 @@
           "token_ids": null
         }
       ],
-      "created": 1798229180,
-      "id": "chatcmpl-8c88f87272ebbf28",
+      "created": 1798728112,
+      "id": "chatcmpl-b042cedc474514f1",
       "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       "object": "chat.completion.chunk"
     },
@@ -859,7 +859,7 @@
       "choices": [
         {
           "delta": {
-            "content": "10\n17 November 202"
+            "content": " £4,089.10"
           },
           "finish_reason": null,
           "index": 0,
@@ -867,8 +867,8 @@
           "token_ids": null
         }
       ],
-      "created": 1798229180,
-      "id": "chatcmpl-8c88f87272ebbf28",
+      "created": 1798728112,
+      "id": "chatcmpl-b042cedc474514f1",
       "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       "object": "chat.completion.chunk"
     },
@@ -876,7 +876,7 @@
       "choices": [
         {
           "delta": {
-            "content": "6 | Card: Test"
+            "content": "\n17 November 2026"
           },
           "finish_reason": null,
           "index": 0,
@@ -884,8 +884,8 @@
           "token_ids": null
         }
       ],
-      "created": 1798229180,
-      "id": "chatcmpl-8c88f87272ebbf28",
+      "created": 1798728112,
+      "id": "chatcmpl-b042cedc474514f1",
       "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       "object": "chat.completion.chunk"
     },
@@ -893,7 +893,7 @@
       "choices": [
         {
           "delta": {
-            "content": "line Rail"
+            "content": " | Card: Test"
           },
           "finish_reason": null,
           "index": 0,
@@ -901,8 +901,8 @@
           "token_ids": null
         }
       ],
-      "created": 1798229180,
-      "id": "chatcmpl-8c88f87272ebbf28",
+      "created": 1798728112,
+      "id": "chatcmpl-b042cedc474514f1",
       "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       "object": "chat.completion.chunk"
     },
@@ -910,7 +910,7 @@
       "choices": [
         {
           "delta": {
-            "content": " | £23.60"
+            "content": "line Rail | £"
           },
           "finish_reason": null,
           "index": 0,
@@ -918,8 +918,8 @@
           "token_ids": null
         }
       ],
-      "created": 1798229180,
-      "id": "chatcmpl-8c88f87272ebbf28",
+      "created": 1798728112,
+      "id": "chatcmpl-b042cedc474514f1",
       "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       "object": "chat.completion.chunk"
     },
@@ -927,7 +927,7 @@
       "choices": [
         {
           "delta": {
-            "content": " | | £4,065"
+            "content": "23.60 | | £"
           },
           "finish_reason": null,
           "index": 0,
@@ -935,8 +935,8 @@
           "token_ids": null
         }
       ],
-      "created": 1798229180,
-      "id": "chatcmpl-8c88f87272ebbf28",
+      "created": 1798728112,
+      "id": "chatcmpl-b042cedc474514f1",
       "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       "object": "chat.completion.chunk"
     },
@@ -944,7 +944,7 @@
       "choices": [
         {
           "delta": {
-            "content": ".50\n21 November "
+            "content": "4,065.50\n"
           },
           "finish_reason": null,
           "index": 0,
@@ -952,8 +952,8 @@
           "token_ids": null
         }
       ],
-      "created": 1798229180,
-      "id": "chatcmpl-8c88f87272ebbf28",
+      "created": 1798728112,
+      "id": "chatcmpl-b042cedc474514f1",
       "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       "object": "chat.completion.chunk"
     },
@@ -961,7 +961,7 @@
       "choices": [
         {
           "delta": {
-            "content": "2026 | Card: Example"
+            "content": "21 November 2026 |"
           },
           "finish_reason": null,
           "index": 0,
@@ -969,8 +969,8 @@
           "token_ids": null
         }
       ],
-      "created": 1798229180,
-      "id": "chatcmpl-8c88f87272ebbf28",
+      "created": 1798728112,
+      "id": "chatcmpl-b042cedc474514f1",
       "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       "object": "chat.completion.chunk"
     },
@@ -978,7 +978,7 @@
       "choices": [
         {
           "delta": {
-            "content": " Pharmacy | £"
+            "content": " Card: Example"
           },
           "finish_reason": null,
           "index": 0,
@@ -986,8 +986,8 @@
           "token_ids": null
         }
       ],
-      "created": 1798229180,
-      "id": "chatcmpl-8c88f87272ebbf28",
+      "created": 1798728112,
+      "id": "chatcmpl-b042cedc474514f1",
       "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       "object": "chat.completion.chunk"
     },
@@ -995,7 +995,7 @@
       "choices": [
         {
           "delta": {
-            "content": "9.99 | | £"
+            "content": " Pharmacy | £9"
           },
           "finish_reason": null,
           "index": 0,
@@ -1003,8 +1003,8 @@
           "token_ids": null
         }
       ],
-      "created": 1798229180,
-      "id": "chatcmpl-8c88f87272ebbf28",
+      "created": 1798728112,
+      "id": "chatcmpl-b042cedc474514f1",
       "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       "object": "chat.completion.chunk"
     },
@@ -1012,7 +1012,7 @@
       "choices": [
         {
           "delta": {
-            "content": "4,055.51\n"
+            "content": ".99 | | £4"
           },
           "finish_reason": null,
           "index": 0,
@@ -1020,8 +1020,8 @@
           "token_ids": null
         }
       ],
-      "created": 1798229180,
-      "id": "chatcmpl-8c88f87272ebbf28",
+      "created": 1798728112,
+      "id": "chatcmpl-b042cedc474514f1",
       "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       "object": "chat.completion.chunk"
     },
@@ -1029,7 +1029,7 @@
       "choices": [
         {
           "delta": {
-            "content": "27 November 2026 | Salary Qu"
+            "content": ",055.51\n27"
           },
           "finish_reason": null,
           "index": 0,
@@ -1037,8 +1037,8 @@
           "token_ids": null
         }
       ],
-      "created": 1798229180,
-      "id": "chatcmpl-8c88f87272ebbf28",
+      "created": 1798728112,
+      "id": "chatcmpl-b042cedc474514f1",
       "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       "object": "chat.completion.chunk"
     },
@@ -1046,7 +1046,7 @@
       "choices": [
         {
           "delta": {
-            "content": "illfeather Analytics"
+            "content": " November 2026 | Salary"
           },
           "finish_reason": null,
           "index": 0,
@@ -1054,8 +1054,8 @@
           "token_ids": null
         }
       ],
-      "created": 1798229180,
-      "id": "chatcmpl-8c88f87272ebbf28",
+      "created": 1798728112,
+      "id": "chatcmpl-b042cedc474514f1",
       "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       "object": "chat.completion.chunk"
     },
@@ -1063,7 +1063,7 @@
       "choices": [
         {
           "delta": {
-            "content": " plc (fictional) |"
+            "content": " Quillfe"
           },
           "finish_reason": null,
           "index": 0,
@@ -1071,8 +1071,8 @@
           "token_ids": null
         }
       ],
-      "created": 1798229180,
-      "id": "chatcmpl-8c88f87272ebbf28",
+      "created": 1798728112,
+      "id": "chatcmpl-b042cedc474514f1",
       "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       "object": "chat.completion.chunk"
     },
@@ -1080,7 +1080,7 @@
       "choices": [
         {
           "delta": {
-            "content": " | £3,090"
+            "content": "ather Analytics"
           },
           "finish_reason": null,
           "index": 0,
@@ -1088,8 +1088,8 @@
           "token_ids": null
         }
       ],
-      "created": 1798229180,
-      "id": "chatcmpl-8c88f87272ebbf28",
+      "created": 1798728112,
+      "id": "chatcmpl-b042cedc474514f1",
       "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       "object": "chat.completion.chunk"
     },
@@ -1097,7 +1097,7 @@
       "choices": [
         {
           "delta": {
-            "content": ".01 | £7,"
+            "content": " plc (f"
           },
           "finish_reason": null,
           "index": 0,
@@ -1105,8 +1105,8 @@
           "token_ids": null
         }
       ],
-      "created": 1798229180,
-      "id": "chatcmpl-8c88f87272ebbf28",
+      "created": 1798728112,
+      "id": "chatcmpl-b042cedc474514f1",
       "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       "object": "chat.completion.chunk"
     },
@@ -1114,7 +1114,7 @@
       "choices": [
         {
           "delta": {
-            "content": "145.52\nCrest"
+            "content": "ictional) | |"
           },
           "finish_reason": null,
           "index": 0,
@@ -1122,8 +1122,8 @@
           "token_ids": null
         }
       ],
-      "created": 1798229180,
-      "id": "chatcmpl-8c88f87272ebbf28",
+      "created": 1798728112,
+      "id": "chatcmpl-b042cedc474514f1",
       "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       "object": "chat.completion.chunk"
     },
@@ -1131,7 +1131,7 @@
       "choices": [
         {
           "delta": {
-            "content": "line Sample Building"
+            "content": " £3,090"
           },
           "finish_reason": null,
           "index": 0,
@@ -1139,8 +1139,8 @@
           "token_ids": null
         }
       ],
-      "created": 1798229180,
-      "id": "chatcmpl-8c88f87272ebbf28",
+      "created": 1798728112,
+      "id": "chatcmpl-b042cedc474514f1",
       "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       "object": "chat.completion.chunk"
     },
@@ -1148,7 +1148,7 @@
       "choices": [
         {
           "delta": {
-            "content": " Society is a fictional bank"
+            "content": ".01 | £7"
           },
           "finish_reason": null,
           "index": 0,
@@ -1156,8 +1156,8 @@
           "token_ids": null
         }
       ],
-      "created": 1798229180,
-      "id": "chatcmpl-8c88f87272ebbf28",
+      "created": 1798728112,
+      "id": "chatcmpl-b042cedc474514f1",
       "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       "object": "chat.completion.chunk"
     },
@@ -1165,7 +1165,7 @@
       "choices": [
         {
           "delta": {
-            "content": " used for software"
+            "content": ",145.52\nC"
           },
           "finish_reason": null,
           "index": 0,
@@ -1173,8 +1173,8 @@
           "token_ids": null
         }
       ],
-      "created": 1798229180,
-      "id": "chatcmpl-8c88f87272ebbf28",
+      "created": 1798728112,
+      "id": "chatcmpl-b042cedc474514f1",
       "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       "object": "chat.completion.chunk"
     },
@@ -1182,7 +1182,7 @@
       "choices": [
         {
           "delta": {
-            "content": " testing.\nSYNTHETIC TEST DOCUMENT: fake person"
+            "content": "restline Sample Building"
           },
           "finish_reason": null,
           "index": 0,
@@ -1190,8 +1190,8 @@
           "token_ids": null
         }
       ],
-      "created": 1798229180,
-      "id": "chatcmpl-8c88f87272ebbf28",
+      "created": 1798728112,
+      "id": "chatcmpl-b042cedc474514f1",
       "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       "object": "chat.completion.chunk"
     },
@@ -1199,7 +1199,7 @@
       "choices": [
         {
           "delta": {
-            "content": ", fake organisation, fake numbers"
+            "content": " Society is a fictional bank used"
           },
           "finish_reason": null,
           "index": 0,
@@ -1207,8 +1207,110 @@
           "token_ids": null
         }
       ],
-      "created": 1798229180,
-      "id": "chatcmpl-8c88f87272ebbf28",
+      "created": 1798728112,
+      "id": "chatcmpl-b042cedc474514f1",
+      "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+      "object": "chat.completion.chunk"
+    },
+    {
+      "choices": [
+        {
+          "delta": {
+            "content": " for software testing.\nSYN"
+          },
+          "finish_reason": null,
+          "index": 0,
+          "logprobs": null,
+          "token_ids": null
+        }
+      ],
+      "created": 1798728112,
+      "id": "chatcmpl-b042cedc474514f1",
+      "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+      "object": "chat.completion.chunk"
+    },
+    {
+      "choices": [
+        {
+          "delta": {
+            "content": "THETIC TEST"
+          },
+          "finish_reason": null,
+          "index": 0,
+          "logprobs": null,
+          "token_ids": null
+        }
+      ],
+      "created": 1798728112,
+      "id": "chatcmpl-b042cedc474514f1",
+      "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+      "object": "chat.completion.chunk"
+    },
+    {
+      "choices": [
+        {
+          "delta": {
+            "content": " DOCUMENT:"
+          },
+          "finish_reason": null,
+          "index": 0,
+          "logprobs": null,
+          "token_ids": null
+        }
+      ],
+      "created": 1798728112,
+      "id": "chatcmpl-b042cedc474514f1",
+      "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+      "object": "chat.completion.chunk"
+    },
+    {
+      "choices": [
+        {
+          "delta": {
+            "content": " fake person"
+          },
+          "finish_reason": null,
+          "index": 0,
+          "logprobs": null,
+          "token_ids": null
+        }
+      ],
+      "created": 1798728112,
+      "id": "chatcmpl-b042cedc474514f1",
+      "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+      "object": "chat.completion.chunk"
+    },
+    {
+      "choices": [
+        {
+          "delta": {
+            "content": ", fake organisation"
+          },
+          "finish_reason": null,
+          "index": 0,
+          "logprobs": null,
+          "token_ids": null
+        }
+      ],
+      "created": 1798728112,
+      "id": "chatcmpl-b042cedc474514f1",
+      "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+      "object": "chat.completion.chunk"
+    },
+    {
+      "choices": [
+        {
+          "delta": {
+            "content": ", fake numbers"
+          },
+          "finish_reason": null,
+          "index": 0,
+          "logprobs": null,
+          "token_ids": null
+        }
+      ],
+      "created": 1798728112,
+      "id": "chatcmpl-b042cedc474514f1",
       "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       "object": "chat.completion.chunk"
     },
@@ -1224,8 +1326,8 @@
           "token_ids": null
         }
       ],
-      "created": 1798229180,
-      "id": "chatcmpl-8c88f87272ebbf28",
+      "created": 1798728112,
+      "id": "chatcmpl-b042cedc474514f1",
       "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       "object": "chat.completion.chunk"
     },
@@ -1241,18 +1343,18 @@
           "weight_versions": null
         }
       ],
-      "created": 1798229180,
-      "id": "chatcmpl-8c88f87272ebbf28",
+      "created": 1798728112,
+      "id": "chatcmpl-b042cedc474514f1",
       "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       "object": "chat.completion.chunk"
     },
     {
       "choices": [],
-      "created": 1798229180,
-      "id": "chatcmpl-8c88f87272ebbf28",
+      "created": 1798728112,
+      "id": "chatcmpl-b042cedc474514f1",
       "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       "object": "chat.completion.chunk",
-      "system_fingerprint": "vllm-0.1.dev1+g1fa793d07-tp2-e6e40bbc",
+      "system_fingerprint": "vllm-0.1.dev1+g1fa793d07-tp2-7ad36243",
       "usage": {
         "completion_tokens": 337,
         "completion_tokens_details": {

@@ -15,7 +15,7 @@ use rig_core::streaming::{Item, PartKind, StreamEvent};
 use serde_json::Value;
 
 use super::cassette::{RecordingProvider, ReplayProvider};
-use super::config::DEFAULT_TIMEOUT_SECS;
+use super::config::{DEFAULT_TIMEOUT_SECS, is_on_this_mac};
 use super::mock::MockProvider;
 use super::transport::{CallTag, CallTransport, Transport};
 use super::{
@@ -140,8 +140,13 @@ impl Provider {
         tag: CallTag,
     ) -> Result<RigChatModel, ProviderError> {
         // A client of its own, not rig's shared one, for the reason above.
-        let live = rig_reqwest::reqwest::Client::builder()
-            .redirect(rig_reqwest::reqwest::redirect::Policy::none())
+        let mut live = rig_reqwest::reqwest::Client::builder()
+            .redirect(rig_reqwest::reqwest::redirect::Policy::none());
+        // The Mac's proxy settings would send the documents out of this computer.
+        if is_on_this_mac(&self.base_url) {
+            live = live.no_proxy();
+        }
+        let live = live
             .build()
             .map_err(|_| ProviderError::Network("cannot start the HTTP client".to_string()))?;
         let transport = CallTransport {
@@ -193,8 +198,12 @@ impl Provider {
     }
 
     /// The same provider, ending its calls as cancelled once `check` says Stop was pressed.
+    /// An earlier check still counts: the model on this Mac brings one of its own.
     pub fn with_stop_check(mut self, check: StopCheck) -> Provider {
-        self.stop_check = Some(check);
+        self.stop_check = Some(match self.stop_check.take() {
+            Some(earlier) => Arc::new(move || earlier() || check()),
+            None => check,
+        });
         self
     }
 

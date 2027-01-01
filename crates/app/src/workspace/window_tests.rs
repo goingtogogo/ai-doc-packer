@@ -23,6 +23,7 @@ mod chat_tests;
 mod finder_tests;
 mod footer_tests;
 mod form_tests;
+mod model_tests;
 mod print_tests;
 mod text;
 

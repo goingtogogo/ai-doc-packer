@@ -158,31 +158,58 @@ impl Packs {
         }
         let mut requirements: Vec<Requirement> = Vec::new();
         for &doc_type in doc_types {
-            let rules = self.default_rules(doc_type)?;
-            if rules.is_empty() {
-                return Err(PackError::NeedsExactFile {
-                    doc_type: doc_type.as_str().to_string(),
+            let slot = self.slot(doc_type)?;
+            if requirements.iter().any(|req| req.id == slot.id) {
+                return Err(PackError::DuplicateRequirement {
+                    requirement: slot.id,
                 });
             }
-            let id = doc_type.as_str().to_string();
-            if requirements.iter().any(|req| req.id == id) {
-                return Err(PackError::DuplicateRequirement { requirement: id });
-            }
-            requirements.push(Requirement {
-                label: id.replace('_', " "),
-                id,
-                doc_types: vec![doc_type],
-                count: 1,
-                optional: false,
-                by_file: false,
-                rules: rules.to_vec(),
-            });
+            requirements.push(slot);
         }
         Ok(Pack {
             id: CUSTOM_PACK_ID.to_string(),
             name: custom_name(&requirements),
             requirements,
         })
+    }
+
+    /// A slot for one type with its default rules. A type with nothing to check is refused.
+    pub fn slot(&self, doc_type: DocType) -> Result<Requirement, PackError> {
+        let rules = self.default_rules(doc_type)?;
+        let id = doc_type.as_str().to_string();
+        if rules.is_empty() {
+            return Err(PackError::NeedsExactFile { doc_type: id });
+        }
+        Ok(Requirement {
+            label: id.replace('_', " "),
+            id,
+            doc_types: vec![doc_type],
+            count: 1,
+            optional: false,
+            by_file: false,
+            rules: rules.to_vec(),
+        })
+    }
+
+    /// A slot for "ID": a passport or a driving licence, as in the rental pack.
+    pub fn photo_id(&self) -> Result<Requirement, PackError> {
+        Ok(Requirement {
+            id: "photo_id".to_string(),
+            label: "photo ID".to_string(),
+            doc_types: vec![DocType::Passport, DocType::DrivingLicence],
+            ..self.slot(DocType::Passport)?
+        })
+    }
+
+    /// `pack` with one more slot, last. It gets another id if the pack already has this one.
+    pub fn with_slot(&self, pack: &Pack, mut slot: Requirement) -> Pack {
+        let mut pack = pack.clone();
+        slot.id = free_id(&pack.requirements, &slot.id);
+        pack.requirements.push(slot);
+        if pack.id == CUSTOM_PACK_ID {
+            pack.name = custom_name(&pack.requirements);
+        }
+        pack
     }
 
     /// `base` (`None`: an empty custom pack) with one more slot for each exact file the user

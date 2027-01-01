@@ -7,7 +7,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
-use doc_packer_core::agent::ChatTurn;
+use doc_packer_core::agent::{ChatTurn, ProposedPack};
 use doc_packer_core::packs::{Pack, Packs};
 use doc_packer_core::rules::OwnerProfile;
 use gpui_kit::component::input::{InputEvent, InputState};
@@ -19,9 +19,11 @@ use gpui_kit::{
 use crate::backend::{Backend, MOCK_SCRIPT_ENV, PACKS_DIR_ENV, REPLAY_ENV, list_packs, packs_dir};
 use crate::chat::Transcript;
 use crate::consent::Consent;
+use crate::local_model::LocalModel;
 use crate::meter::{MeterStats, SessionMeter};
 use crate::pipeline::{Event, Message, Reply};
 use crate::plan_card::PlanCard;
+use crate::settings::ModelChoice;
 
 mod components;
 pub(crate) mod file_ops;
@@ -65,13 +67,14 @@ pub struct RunSettings {
     pub owner: OwnerProfile,
     /// The app data folder, where core's `provider.toml` lives.
     pub app_dir: PathBuf,
+    pub model: ModelChoice,
     /// The first-run notice was accepted before (stored in `app.toml`).
     pub notice_acknowledged: bool,
 }
 
 /// How the last message ended.
 enum Ending {
-    Replied(Reply),
+    Replied(Box<Reply>),
     Stopped,
     Failed(String),
     /// Not an error: why a message can't start yet, or what to do first.
@@ -93,11 +96,15 @@ pub struct AgentPanel {
     /// Why the packs or the backend could not be set up; no message runs then.
     setup_error: Option<String>,
     backend: Backend,
+    /// Qwen on this Mac; not started until a run needs it.
+    local_model: LocalModel,
     /// The answer to the first-run notice that documents are sent to the provider.
     consent: Arc<Consent>,
     transcript: Transcript,
     /// The exchanges so far, sent with each question so follow-ups work.
     history: Vec<ChatTurn>,
+    /// The last plan shown, for the next message to change.
+    plan: Option<ProposedPack>,
     /// The message the current run answers, for the history.
     asked: String,
     /// The Stop button of the current run.
@@ -179,9 +186,11 @@ impl AgentPanel {
             packs,
             setup_error,
             backend,
+            local_model: LocalModel::default(),
             consent: Arc::new(Consent::default()),
             transcript: Transcript::default(),
             history: Vec::new(),
+            plan: None,
             asked: String::new(),
             stop: Arc::new(AtomicBool::new(false)),
             running: false,
@@ -219,13 +228,30 @@ impl AgentPanel {
             name: doc_packer_core::index::file_name(path),
             path: path.clone(),
         });
-        self.ending = Some(Ending::Replied(Reply {
+        self.ending = Some(Ending::Replied(Box::new(Reply {
             text: String::new(),
             card: None,
             links: links.collect(),
             undo: None,
-        }));
+            plan: None,
+        })));
         cx.notify();
+    }
+
+    /// As if one question was asked and answered.
+    #[cfg(test)]
+    pub fn pretend_exchange(&mut self) {
+        self.transcript.user("When does my passport expire?");
+        self.history.push(ChatTurn {
+            user: "When does my passport expire?".to_string(),
+            assistant: "In 2030.".to_string(),
+        });
+    }
+
+    /// The next message would send something of this conversation.
+    #[cfg(test)]
+    pub fn remembers_something(&self) -> bool {
+        !self.history.is_empty() || self.plan.is_some() || !self.transcript.text().is_empty()
     }
 
     /// A model call waits for the user's answer to the first-run notice.
@@ -270,10 +296,20 @@ impl AgentPanel {
         self.markdown.update(cx, |md, cx| md.set_text("", cx));
         self.transcript = Transcript::default();
         self.history.clear();
+        self.plan = None;
         self.ending = None;
         self.file_note = None;
         self.pending_owner = None;
         cx.notify();
+    }
+
+    /// The user chose another model; the root has checked that nothing runs. The conversation
+    /// goes: one held with the model on this Mac must not reach the hosted one.
+    pub fn model_changed(&mut self, model: ModelChoice, cx: &mut Context<Self>) {
+        self.clear(cx);
+        if model == ModelChoice::Hosted {
+            self.local_model.stop();
+        }
     }
 
     /// No owner name is set: shows the name prompt in the chat and keeps `message` to

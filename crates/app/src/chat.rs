@@ -4,7 +4,8 @@
 use std::collections::HashMap;
 
 use doc_packer_core::agent::tools::{
-    CHECK_PACK, CLASSIFY_DOCUMENT, PROPOSE_PACK, READ_DOCUMENT, SEARCH_DOCUMENTS, UNDO_LAST_APPLY,
+    CHANGE_PACK, CHECK_PACK, CLASSIFY_DOCUMENT, PROPOSE_PACK, READ_DOCUMENT, SEARCH_DOCUMENTS,
+    UNDO_LAST_APPLY,
 };
 use doc_packer_core::agent::{ChatTurn, shown_text};
 
@@ -20,6 +21,11 @@ pub struct Transcript {
     text: String,
     /// Where the agent's reply to the newest message starts, once it has started.
     reply_start: Option<usize>,
+    /// The reply's step blocks, kept when its text is taken back.
+    steps: String,
+    /// The agent's words since its last step, as it wrote them, and where they start.
+    answer: String,
+    answer_start: usize,
     /// The agent's latest text that may be half an id or a date ("[d4", "2032-05"):
     /// shown once the next piece completes it, so `shown_text` sees it whole.
     held: String,
@@ -51,9 +57,12 @@ impl Transcript {
     pub fn apply(&mut self, event: &Event) -> Option<String> {
         if matches!(event, Event::Text(_) | Event::Tool(_)) && self.reply_start.is_none() {
             self.reply_start = Some(self.text.len());
+            self.steps.clear();
+            self.start_answer();
         }
         let added = match event {
             Event::Text(text) => {
+                self.answer.push_str(text);
                 self.held.push_str(text);
                 let rest = self.held.split_off(ready_len(&self.held));
                 let ready = std::mem::replace(&mut self.held, rest);
@@ -67,7 +76,16 @@ impl Transcript {
             // A step block of its own (see `tool_step`), drawn apart from the agent's words.
             Event::Tool(name) => {
                 let (kind, label) = tool_step(name);
-                self.release() + &format!("\n\n> [!{kind}]\n> {label}\n\n")
+                let step = format!("\n\n> [!{kind}]\n> {label}\n\n");
+                self.steps.push_str(&step);
+                let added = self.release() + &step;
+                self.text.push_str(&added);
+                self.start_answer();
+                return Some(added);
+            }
+            Event::TakeBack => {
+                self.take_back();
+                return None;
             }
             Event::Status(_) | Event::Progress { .. } => return None,
         };
@@ -75,12 +93,36 @@ impl Transcript {
         Some(added)
     }
 
-    /// Ends the reply with a gap before the next message. Returns the text added.
-    pub fn end_reply(&mut self) -> String {
-        let added = self.release() + "\n\n";
-        self.text.push_str(&added);
+    /// Ends the reply with a gap before the next message. `answer` is its checked text: it
+    /// replaces what the model streamed if they differ.
+    pub fn end_reply(&mut self, answer: &str) {
+        if self.reply_start.is_none() {
+            self.start_answer();
+        }
+        let released = self.release();
+        self.text.push_str(&released);
+        // Empty when the rules made the plan: then there is no other text to show.
+        if !answer.trim().is_empty() && answer.trim() != self.answer.trim() {
+            self.text.truncate(self.answer_start);
+            self.text.push_str(&shown_text(answer, &self.names));
+        }
+        self.text.push_str("\n\n");
         self.reply_start = None;
-        added
+    }
+
+    fn start_answer(&mut self) {
+        self.answer.clear();
+        self.answer_start = self.text.len();
+    }
+
+    /// Hides the reply's text so far and keeps its steps: a corrected answer follows.
+    fn take_back(&mut self) {
+        if let Some(at) = self.reply_start {
+            self.text.truncate(at);
+            self.text.push_str(&self.steps);
+            self.held.clear();
+            self.start_answer();
+        }
     }
 
     /// The held text, as shown: nothing more is coming to complete it.
@@ -127,47 +169,25 @@ pub fn tool_step(name: &str) -> (&'static str, String) {
         CLASSIFY_DOCUMENT => ("classify", "Classifying a document again"),
         CHECK_PACK => ("check", "Checking the pack's rules"),
         PROPOSE_PACK => ("plan", "Proposing a plan"),
+        CHANGE_PACK => ("plan", "Changing the plan"),
         UNDO_LAST_APPLY => ("undo", "Proposing an undo"),
         other => return ("tool", format!("Using `{other}`")),
     };
     (kind, label.to_string())
 }
 
-/// The exchange as the next question's history. A Plan card is named by its pack, so a
-/// follow-up ("use the newer bank statement") can propose the same pack again.
+/// The exchange as the next question's history. The plan itself goes with the question
+/// (`RunInput::plan`), so only its being there is said, when the rules wrote no text.
 pub fn history_turn(message: &str, reply: &Reply) -> ChatTurn {
-    let mut assistant = reply.text.trim().to_string();
-    if let Some(card) = &reply.card {
-        let pack = &card.pack;
-        let (files, slots): (Vec<_>, Vec<_>) = pack.requirements.iter().partition(|r| r.by_file);
-        let mut named = if pack.id != doc_packer_core::packs::CUSTOM_PACK_ID {
-            format!("pack_id {}", pack.id)
-        } else if slots.is_empty() {
-            "a custom pack".to_string()
-        } else {
-            let types: Vec<&str> = slots
-                .iter()
-                .flat_map(|req| req.doc_types.iter().map(|t| t.as_str()))
-                .collect();
-            format!("a custom pack with doc_types {}", types.join(", "))
-        };
-        // No ids: they change when files are added, and the wrong file must not slip in.
-        if !files.is_empty() {
-            named.push_str(&format!(
-                " and {} of the user's exact files; search for them again to propose it again",
-                files.len()
-            ));
-        }
-        let by = if card.warning.is_some() {
-            "picked by the rules only"
-        } else {
-            "proposed"
-        };
-        assistant.push_str(&format!("\n\n(Plan card shown: {named}, {by}.)"));
-    }
+    let text = reply.text.trim();
+    let assistant = if text.is_empty() && reply.card.is_some() {
+        "The plan is on your screen."
+    } else {
+        text
+    };
     ChatTurn {
         user: message.to_string(),
-        assistant: assistant.trim().to_string(),
+        assistant: assistant.to_string(),
     }
 }
 
@@ -175,8 +195,7 @@ pub fn history_turn(message: &str, reply: &Reply) -> ChatTurn {
 mod tests {
     use super::*;
     use crate::plan_card::PlanCard;
-    use doc_packer_core::packs::{Pack, Packs, parse_pack};
-    use doc_packer_core::types::DocType;
+    use doc_packer_core::packs::parse_pack;
 
     #[test]
     fn tool_calls_show_as_steps_between_the_text() {
@@ -184,7 +203,7 @@ mod tests {
         transcript.user("When does my passport expire?");
         transcript.apply(&Event::Tool(SEARCH_DOCUMENTS.to_string()));
         transcript.apply(&Event::Text("It expires on 2030-01-01.".to_string()));
-        transcript.end_reply();
+        transcript.end_reply("It expires on 2030-01-01.");
         assert_eq!(
             transcript.text(),
             "**You:** When does my passport expire?\n\n\n\n> [!search]\n> Searching your documents\n\n\
@@ -224,10 +243,10 @@ mod tests {
                 let text = piece.iter().collect();
                 shown.push_str(&transcript.apply(&Event::Text(text)).unwrap());
             }
-            shown.push_str(&transcript.end_reply());
-            assert_eq!(shown, transcript.text());
+            transcript.end_reply(answer);
+            assert!(transcript.text().starts_with(&shown));
             assert_eq!(
-                shown,
+                transcript.text(),
                 "Your passport (passport.pdf) expires on May 31, 2032. The old one is in \
                  old-passport.pdf, issued Jun 1, 2012.\n\n",
                 "pieces of {size}"
@@ -245,11 +264,30 @@ mod tests {
     }
 
     #[test]
+    fn a_corrected_answer_replaces_the_wrong_one_and_the_steps_stay() {
+        let mut transcript = Transcript::default();
+        transcript.user("When does my passport expire?");
+        transcript.apply(&Event::Tool(SEARCH_DOCUMENTS.to_string()));
+        transcript.apply(&Event::Text("It expires on 2026-01-01.".to_string()));
+        transcript.apply(&Event::TakeBack);
+        assert!(!transcript.text().contains("2026"), "{}", transcript.text());
+
+        // Wrong again: the checked text is shown, not the streamed one.
+        transcript.apply(&Event::Text("It expires on 2026-01-01.".to_string()));
+        transcript.end_reply("Your documents say: expires 1 January 2030.");
+        assert_eq!(
+            transcript.text(),
+            "**You:** When does my passport expire?\n\n\n\n> [!search]\n> Searching your documents\n\n\
+             Your documents say: expires 1 January 2030.\n\n"
+        );
+    }
+
+    #[test]
     fn a_failed_reply_is_taken_back_and_earlier_messages_stay() {
         let mut transcript = Transcript::default();
         transcript.user("first");
         transcript.apply(&Event::Text("An answer.".to_string()));
-        transcript.end_reply();
+        transcript.end_reply("An answer.");
         transcript.user("second");
         transcript.apply(&Event::Note(
             "Classified 1 of 1 new documents.\n\n".to_string(),
@@ -278,58 +316,21 @@ mod tests {
     }
 
     #[test]
-    fn the_history_names_the_pack_of_a_plan_card() {
+    fn the_history_says_that_a_plan_without_text_was_shown() {
         let yaml = "id: rental\nname: Rental\nrequirements:\n  - id: p\n    label: P\n    \
                     doc_types: [passport]\n    count: 1\n    rules: []\n";
-        let reply = Reply {
-            text: "Here is your pack. ".to_string(),
-            card: Some(card(yaml, None)),
-            links: Vec::new(),
-            undo: None,
-        };
-        let turn = history_turn("Build my rental pack", &reply);
-        assert_eq!(turn.user, "Build my rental pack");
-        assert_eq!(
-            turn.assistant,
-            "Here is your pack.\n\n(Plan card shown: pack_id rental, proposed.)"
-        );
-
-        let custom = yaml.replace("id: rental", "id: custom");
-        let reply = Reply {
-            text: String::new(),
-            card: Some(card(&custom, Some("no plan"))),
-            links: Vec::new(),
-            undo: None,
-        };
-        assert_eq!(
-            history_turn("a pack with my passport", &reply).assistant,
-            "(Plan card shown: a custom pack with doc_types passport, picked by the rules only.)"
-        );
-    }
-
-    #[test]
-    fn the_history_says_a_pack_held_exact_files_without_their_ids_or_names() {
-        let packs = Packs::open(&crate::backend::packs_dir(None)).unwrap();
-        let shown = |base: Option<Pack>, files: &[DocType]| {
-            let mut card = card(
-                "id: x\nname: X\nrequirements: [{id: p, label: P, doc_types: [p60], count: 1}]",
-                None,
-            );
-            card.pack = packs.with_files(base, files).unwrap();
+        let turn = |text: &str| {
             let reply = Reply {
-                text: String::new(),
-                card: Some(card),
+                text: text.to_string(),
+                card: Some(card(yaml, None)),
                 links: Vec::new(),
                 undo: None,
+                plan: None,
             };
-            history_turn("a pack", &reply).assistant
+            history_turn("Build my rental pack", &reply)
         };
-        let rent = packs.custom(&[DocType::RightToRent]).unwrap();
-        assert_eq!(
-            shown(Some(rent), &[DocType::Other]),
-            "(Plan card shown: a custom pack with doc_types right_to_rent and 1 of the user's \
-             exact files; search for them again to propose it again, proposed.)"
-        );
-        assert!(shown(None, &[DocType::Other]).contains("a custom pack and 1 of the user's"));
+        assert_eq!(turn("The pack is ready. ").user, "Build my rental pack");
+        assert_eq!(turn("The pack is ready. ").assistant, "The pack is ready.");
+        assert_eq!(turn("").assistant, "The plan is on your screen.");
     }
 }

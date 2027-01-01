@@ -23,6 +23,8 @@ walkdir = "2"
 unicode-normalization = "0.1.26"
 # Finds `[d3]` ids and ISO dates in an answer to rewrite them for the user.
 regex = "1"
+# Reads the host of `base_url`: a model on this Mac needs no key and sends nothing out.
+url = "2.5"
 # PDF text layer to text, page by page (spec §7.2). Pure Rust, so it builds on Ubuntu CI too.
 pdf-extract = "0.12"
 # Images go to the vision model inline as base64 (provider `ContentPart::Image`). The

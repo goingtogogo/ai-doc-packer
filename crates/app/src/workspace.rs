@@ -18,6 +18,7 @@ use crate::keymap::{OpenInQuickLook, is_key_repeat};
 use crate::library::{Library, LibraryEvent, NotReady};
 use crate::pipeline::Message;
 use crate::preview::{Preview, PreviewEvent};
+use crate::settings::ModelChoice;
 use crate::settings_view::{SettingsEvent, SettingsView};
 use crate::theme::{Appearance, tokens};
 use crate::user_actions::{FileAction, WaitingDrops};
@@ -300,11 +301,11 @@ impl Workspace {
         files: FilesToLabel,
         cx: &mut Context<Self>,
     ) {
-        let Some((app_dir, acknowledged)) = library.read(cx).classify_settings() else {
+        let Some((app_dir, model, acknowledged)) = library.read(cx).classify_settings() else {
             return;
         };
         let run = self.panel.update(cx, |panel, _| {
-            panel.classify_run(&app_dir, acknowledged, files)
+            panel.classify_run(&app_dir, model, acknowledged, files)
         });
         library.update(cx, |library, cx| library.start_classify(run, cx));
     }
@@ -564,12 +565,30 @@ impl Workspace {
                     .update(cx, |library, cx| library.remove_folder(folder, cx));
             }
             SettingsEvent::Close => self.close_settings(window, cx),
+            SettingsEvent::ModelChosen(model) => self.choose_model(*model, cx),
             SettingsEvent::KeySaved => {
                 // Drops the stale "No API key" line; the run's own result replaces this.
                 self.library.update(cx, |library, cx| library.key_saved(cx));
                 let library = self.library.clone();
                 self.classify_within_limit(&library, cx);
             }
+        }
+    }
+
+    /// Refused while anything runs, so no run changes its model half-way.
+    fn choose_model(&mut self, model: ModelChoice, cx: &mut Context<Self>) {
+        if self.library.read(cx).settings().model == model || self.index_busy(cx) {
+            return;
+        }
+        self.library
+            .update(cx, |library, cx| library.save_model(model, cx));
+        self.panel
+            .update(cx, |panel, cx| panel.model_changed(model, cx));
+        // Nothing leaves the Mac, so what has no label yet can get one now. The hosted model
+        // waits for the user's next step.
+        if model == ModelChoice::ThisMac {
+            let library = self.library.clone();
+            self.classify_within_limit(&library, cx);
         }
     }
 

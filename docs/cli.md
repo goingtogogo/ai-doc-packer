@@ -198,7 +198,7 @@ the result as a plan for `docpack apply`.
 
 By default the **chat agent** chooses (spec §7.4): a model picks documents through its
 tools (`search_documents`, `read_document`, `classify_document`, `check_pack`,
-`propose_pack`, `undo_last_apply`; none sees a path or copies a file) in at most 10 turns,
+`propose_pack`, `change_pack`, `undo_last_apply`; none sees a path or copies a file) in at most 10 turns,
 and gives one reason per requirement (`rationale`). The agent never undoes an apply: if
 it proposes one, stderr says which `docpack undo` command would do it. The verify step then re-runs every rule
 on its choice: the status of each requirement comes from the rules alone, never from the
@@ -391,8 +391,11 @@ no files. If the model proposes undoing the last apply (`undo_last_apply` only p
 `undo` names it and nothing is removed: the user runs `docpack undo <operation_id>` to do it. Every flag means what it does for `docpack pack` (`--as-of`, `--owner`,
 `--owner-alias`, `--packs-dir`, `--db`, and the provider flags); there is no
 `--no-planner`, and no fallback: a failed run exits `1` with its own fixed message,
-never the provider's text. Without `--json` it prints the answer, then one line per
-cited document.
+never the provider's text. `--history <file>` gives the conversation so far, oldest first:
+`[{ "user": "…", "assistant": "…" }]`. `--then "<message>"` sends one more message after the
+answer, and may be repeated; it can change the plan the answer proposed. The JSON then holds the
+last answer, and the ones before it in `earlier`. Without `--json` it prints the answer, then one line
+per cited document.
 
 ### JSON output
 
@@ -404,6 +407,7 @@ cited document.
     { "id": "d1", "hash": "…", "path": "/…/a-passport-new.pdf", "doc_type": "passport" }
   ],
   "turns": 2,
+  "pack": null,
   "undo": null
 }
 ```
@@ -414,6 +418,7 @@ cited document.
 | `answer` | string | The model's answer. It cites documents as `[d1]`; it is not checked by the rules. |
 | `documents` | array | The documents the answer cites, once each, in the order it names them. An id that is not a document is left out. `id` is only stable within one run; `path` is the preferred copy, as in `docpack apply`. |
 | `turns` | integer | Model turns the answer took, 1 to 10. |
+| `pack` | object or null | A pack the model proposed: `{ "pack_id", "files" }`, where `files` are paths. Nothing is copied. |
 | `undo` | object or null | An undo the model proposed and nobody ran: `{ "operation_id", "files" }`, where `files` counts the apply's copies not yet undone. `null` when none was proposed. |
 
 ## `docpack apply <plan-id> --to <dir> [--packs-dir <dir>] [--db <path>] [--json]`

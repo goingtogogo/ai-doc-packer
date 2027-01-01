@@ -38,6 +38,10 @@ serde.workspace = true
 serde_json.workspace = true
 # The app's own settings file (folders, owner profile).
 toml = "0.8"
+# Asks the model on this Mac whether it has loaded. Plain HTTP to localhost, so no TLS.
+ureq = { version = "3.6.1", default-features = false }
+# The password of that model's server, new each time. The version core uses.
+uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
 # Windows without a screen, for the tests that press keys (same commit as above).

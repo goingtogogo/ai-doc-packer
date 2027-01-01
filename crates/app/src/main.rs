@@ -21,6 +21,7 @@ mod footer;
 mod indexer;
 mod keymap;
 mod library;
+mod local_model;
 mod meter;
 mod pipeline;
 mod plan_card;

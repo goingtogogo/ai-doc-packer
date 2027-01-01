@@ -11,21 +11,21 @@ use std::sync::mpsc::Sender;
 use anyhow::{Context as _, bail};
 use chrono::NaiveDate;
 use doc_packer_core::agent::{
-    Agent, AgentError, AgentEvent, Answer, ChatTurn, Context as AgentContext, UndoProposal,
-    shown_text,
+    Agent, AgentError, AgentEvent, Answer, Chat, ChatTurn, Context as AgentContext, ProposedPack,
+    UndoProposal, shown_text,
 };
 use doc_packer_core::db::IndexDb;
 use doc_packer_core::packs::{Pack, Packs};
 use doc_packer_core::picker::{classified_files, pick, preferred_file_paths, rules_plan};
-use doc_packer_core::planner::{PlanDoc, load_documents};
+use doc_packer_core::planner::{Plan, PlanDoc, PlanItem, load_documents};
 use doc_packer_core::pricing::Pricing;
-use doc_packer_core::provider::{ModelRole, Provider};
+use doc_packer_core::provider::{ModelRole, Provider, ProviderError};
 use doc_packer_core::rules::OwnerProfile;
 use doc_packer_core::telemetry::{Step, TraceContext};
 use doc_packer_core::verify::verify;
 
 use crate::classify_step::{ClassifySetup, Prepared, index_and_classify};
-use crate::consent::{Consent, notice_gate};
+use crate::consent::{Consent, send_gate};
 use crate::indexer::FilesToLabel;
 use crate::meter::metered;
 use crate::plan_card::{PlanCard, file_names, saved_card};
@@ -43,6 +43,8 @@ pub enum Event {
     Text(String),
     /// The agent called this tool: shown as a step (spec §6).
     Tool(String),
+    /// The answer so far had a wrong date: hide it, a corrected one follows.
+    TakeBack,
     /// Each document's file name by id, sent before the agent starts: the chat shows
     /// the name where the agent writes `[d3]`.
     FileNames(HashMap<String, String>),
@@ -100,6 +102,8 @@ pub struct RunInput {
     pub request: Request,
     /// The conversation so far, oldest first.
     pub history: Vec<ChatTurn>,
+    /// The last plan the user was shown, so "leave out the letter" can change it.
+    pub plan: Option<ProposedPack>,
     pub packs_dir: PathBuf,
     pub owner: OwnerProfile,
     pub as_of: NaiveDate,
@@ -127,6 +131,8 @@ pub struct Reply {
     pub links: Vec<FileLink>,
     /// An undo the agent proposed: done only if the user clicks to confirm.
     pub undo: Option<UndoProposal>,
+    /// The plan on `card`, for the next message to change.
+    pub plan: Option<ProposedPack>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -161,7 +167,8 @@ pub fn run_message(
         input.classify.meter.clone(),
         Arc::new(pricing.clone()),
     );
-    let gate = notice_gate(&metered, consent.clone(), stop.clone());
+    let on_this_mac = input.classify.local_model.is_some();
+    let gate = send_gate(&metered, on_this_mac, consent.clone(), stop.clone());
 
     let mut db = IndexDb::open(&input.db_path)
         .with_context(|| format!("cannot open index database {}", input.db_path.display()))?;
@@ -204,6 +211,7 @@ pub fn run_message(
             AgentEvent::Text("") => {}
             AgentEvent::Text(text) => send(Event::Text(text.to_string())),
             AgentEvent::ToolCall(name) => send(Event::Tool(name.to_string())),
+            AgentEvent::TakeBack => send(Event::TakeBack),
         }
         ControlFlow::Continue(())
     };
@@ -217,7 +225,10 @@ pub fn run_message(
                 return Ok(RunEnd::Stopped);
             }
             match pack_or_fallback(result)? {
-                PackOutcome::Stopped => return Ok(RunEnd::Stopped),
+                PackOutcome::Stopped => {
+                    input.classify.check_still_running(stop)?;
+                    return Ok(RunEnd::Stopped);
+                }
                 PackOutcome::Planned(run) => {
                     // The model proposes; verify re-runs every rule and sets the status.
                     let plan = verify(pack, &run.plan, &run.documents, input.as_of, &input.owner)
@@ -228,31 +239,40 @@ pub fn run_message(
                         card: Some(named_rationales(card, &names)),
                         links: Vec::new(),
                         undo: run.undo,
+                        plan: Some(shown_plan(pack, run.plan)),
                     }
                 }
-                PackOutcome::RulesOnly(warning) => Reply {
-                    text: String::new(),
-                    card: Some(rules_card(&mut db, pack, input, warning)?),
-                    links: Vec::new(),
-                    undo: None,
-                },
+                PackOutcome::RulesOnly(warning) => {
+                    let (card, plan) = rules_card(&mut db, pack, input, warning)?;
+                    Reply {
+                        text: String::new(),
+                        card: Some(card),
+                        links: Vec::new(),
+                        undo: None,
+                        plan: Some(plan),
+                    }
+                }
             }
         }
         Request::Question(question) => {
-            let result = agent.ask(
-                &db,
-                &context,
-                &input.history,
-                question,
-                &trace,
-                &mut on_event,
-            );
+            let chat = Chat {
+                history: &input.history,
+                plan: input.plan.as_ref(),
+            };
+            let result =
+                agent.ask_about_plan(&db, &context, &chat, question, &trace, &mut on_event);
             if stop.load(Ordering::Relaxed) {
                 return Ok(RunEnd::Stopped);
             }
             let answer = match result {
                 Ok(answer) => answer,
-                Err(AgentError::Cancelled) => return Ok(RunEnd::Stopped),
+                Err(AgentError::Cancelled) => {
+                    input.classify.check_still_running(stop)?;
+                    return Ok(RunEnd::Stopped);
+                }
+                Err(error) if on_this_mac && is_refused(&error) => bail!(
+                    "This chat is too long for the AI on this Mac. Click New chat and ask again"
+                ),
                 // A question has no rules-only answer. Only the error's own message is
                 // shown; the provider's HTTP text may quote the request.
                 Err(error) => bail!("{error}"),
@@ -261,6 +281,17 @@ pub fn run_message(
         }
     };
     Ok(RunEnd::Replied(Box::new(reply)))
+}
+
+/// The one request `llama-server` refuses is one longer than it can read.
+fn is_refused(error: &AgentError) -> bool {
+    matches!(
+        error,
+        AgentError::Provider {
+            source: ProviderError::Http { status: 400, .. },
+            ..
+        }
+    )
 }
 
 /// How a pack request's agent run ended.
@@ -301,7 +332,7 @@ fn rules_card(
     pack: &Pack,
     input: &RunInput,
     warning: String,
-) -> anyhow::Result<PlanCard> {
+) -> anyhow::Result<(PlanCard, ProposedPack)> {
     let (offered, _) = classified_files(db).context("cannot read the index")?;
     let picks: Vec<_> = pack
         .requirements
@@ -309,7 +340,28 @@ fn rules_card(
         .map(|req| pick(req, &offered, input.as_of, &input.owner))
         .collect();
     let plan = rules_plan(pack, &picks, input.as_of);
-    saved_card(db, pack, &plan, Some(warning))
+    let items = plan
+        .items
+        .iter()
+        .map(|item| PlanItem {
+            requirement_id: item.requirement_id.clone(),
+            doc_ids: Vec::new(),
+            hashes: item.hashes.clone(),
+            rationale: String::new(),
+        })
+        .collect();
+    let shown = shown_plan(pack, Plan { items, turns: 0 });
+    Ok((saved_card(db, pack, &plan, Some(warning))?, shown))
+}
+
+/// A plan kept for the next message. Without the documents: their text is read again then.
+fn shown_plan(pack: &Pack, plan: Plan) -> ProposedPack {
+    ProposedPack {
+        pack: pack.clone(),
+        plan,
+        documents: Vec::new(),
+        target: None,
+    }
 }
 
 /// Each document's file, by the ids the agent uses: the same copy the picker and the CLI
@@ -373,6 +425,9 @@ fn answer_reply(
         card,
         links,
         undo: answer.undo,
+        plan: answer
+            .proposal
+            .map(|proposed| shown_plan(&proposed.pack, proposed.plan)),
     })
 }
 

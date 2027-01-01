@@ -114,6 +114,7 @@ fn setup() -> Setup {
         folders: vec![fs::canonicalize(docs.path()).unwrap()],
         request: Request::Pack(parse_pack(PACK_YAML).unwrap()),
         history: Vec::new(),
+        plan: None,
         packs_dir: packs_dir(None),
         owner: OwnerProfile {
             name: "Jordan Fixture".into(),
@@ -123,6 +124,7 @@ fn setup() -> Setup {
         classify: ClassifySetup {
             cache_dir: data.path().join("cache"),
             config: ProviderConfig::default(),
+            local_model: None,
             meter: Arc::new(SessionMeter::default()),
         },
         files: crate::follow::Follower::default().within_limit(),
@@ -326,7 +328,7 @@ fn a_question_is_answered_with_links_to_the_files_it_cites() {
     for event in &events {
         transcript.apply(event);
     }
-    transcript.end_reply();
+    transcript.end_reply(&reply.text);
     assert!(
         transcript
             .text()
@@ -336,6 +338,35 @@ fn a_question_is_answered_with_links_to_the_files_it_cites() {
     );
     // The model's own words keep the id, so a follow-up can still cite it.
     assert_eq!(reply.text, "Your passport [d1] expired on 2020-01-01.");
+}
+
+/// A question to the model on this Mac, answered by `mock`.
+fn asked_on_this_mac(mock: &MockProvider, provider: &Provider) -> String {
+    let mut setup = classified_setup();
+    setup.input.request = Request::Question("When does my passport expire?".into());
+    setup.input.classify.local_model = Some(crate::local_model::LocalModel::default());
+    let (result, _) = run(&setup.input, provider);
+    assert_eq!(mock.bodies().len(), 1);
+    result.unwrap_err().to_string()
+}
+
+#[test]
+fn a_chat_too_long_for_the_model_on_this_mac_says_what_to_do() {
+    let mock = MockProvider::new(vec![MockStep::Http {
+        status: 400,
+        message: "exceeds the available context size".into(),
+    }]);
+    let message = asked_on_this_mac(&mock, &Provider::mock(&mock));
+    assert!(message.contains("Click New chat"), "{message}");
+}
+
+#[test]
+fn a_model_on_this_mac_that_ends_by_itself_is_an_error_not_a_stop() {
+    let mock = MockProvider::new(vec![MockStep::Stall]);
+    let sent = mock.clone();
+    let gone = Provider::mock(&mock).with_stop_check(Arc::new(move || !sent.bodies().is_empty()));
+    let message = asked_on_this_mac(&mock, &gone);
+    assert!(message.contains("AI on this Mac stopped"), "{message}");
 }
 
 #[test]
@@ -363,6 +394,45 @@ fn a_follow_up_sends_the_history_and_its_proposal_becomes_a_plan_card() {
     assert_eq!(card.items[1].files, vec!["b-p60.pdf"]);
     let sent = mock.bodies()[0]["messages"].to_string();
     assert!(sent.contains("Which ones?"), "{sent}");
+}
+
+#[test]
+fn the_next_message_can_change_the_plan_that_was_shown() {
+    let mut setup = classified_setup();
+    setup.input.request = Request::Question("A pack with my passport and P60".into());
+    let mock = MockProvider::new(vec![
+        turn(
+            "",
+            call("propose_pack", r#"{"doc_types": ["passport", "p60"]}"#),
+        ),
+        turn("The pack is ready.", Vec::new()),
+        turn("", call("change_pack", r#"{"take_out": ["p60"]}"#)),
+        turn("I took out the P60.", Vec::new()),
+    ]);
+    let provider = Provider::mock(&mock);
+    let first = reply(run(&setup.input, &provider).0);
+    setup.input.history = vec![crate::chat::history_turn(
+        "A pack with my passport and P60",
+        &first,
+    )];
+    setup.input.plan = first.plan;
+
+    setup.input.request = Request::Question("without the P60".into());
+    let second = reply(run(&setup.input, &provider).0);
+
+    let sent = mock.bodies()[2]["messages"].to_string();
+    assert!(
+        sent.contains("The plan on their screen is `custom`"),
+        "{sent}"
+    );
+    let files: Vec<String> = second
+        .card
+        .unwrap()
+        .items
+        .into_iter()
+        .flat_map(|item| item.files)
+        .collect();
+    assert!(!files.contains(&"b-p60.pdf".to_string()), "{files:?}");
 }
 
 /// The owner's case (#167): the filled form is of type `other`, like three more files.
@@ -848,6 +918,7 @@ fn a_message_after_a_folder_was_classified_goes_straight_to_the_agent() {
         setup: ClassifySetup {
             cache_dir: input.classify.cache_dir.clone(),
             config: ProviderConfig::default(),
+            local_model: None,
             meter: input.classify.meter.clone(),
         },
         keychain_service: None,

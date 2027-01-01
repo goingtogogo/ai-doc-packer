@@ -102,6 +102,7 @@ fn soak_a_long_session() {
             folders: vec![fs::canonicalize(&corpus).unwrap()],
             request,
             history: history.clone(),
+            plan: None,
             packs_dir: packs_dir.clone(),
             owner: OwnerProfile {
                 name: "Jordan Fixture".into(),
@@ -111,6 +112,7 @@ fn soak_a_long_session() {
             classify: ClassifySetup {
                 cache_dir: data.path().join("cache"),
                 config: ProviderConfig::default(),
+                local_model: None,
                 meter: Arc::new(SessionMeter::default()),
             },
             files: crate::follow::Follower::default().within_limit(),
@@ -128,9 +130,11 @@ fn soak_a_long_session() {
         for event in rx {
             transcript.apply(&event);
         }
-        transcript.end_reply();
         match result {
-            Ok(RunEnd::Replied(reply)) => history.push(history_turn("question", &reply)),
+            Ok(RunEnd::Replied(reply)) => {
+                transcript.end_reply(&reply.text);
+                history.push(history_turn("question", &reply));
+            }
             other => panic!("message {n} did not reply: {other:?}"),
         }
         if n % SAMPLE_EVERY == 0 || n == MESSAGES - 1 {
