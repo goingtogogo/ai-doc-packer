@@ -46,12 +46,12 @@ fn a_plan_by_the_agent_has_a_rationale_and_verify_sets_the_status() {
 #[test]
 fn the_model_cannot_override_a_rule() {
     let setup = Setup::new(true);
-    // The expired passport, as a file the user never asked for.
+    // The expired passport, as a file the user never asked for: refused, so the plan stays.
     let expired = propose(json!({
         "pack_id": "uk-visa",
         "files": [{ "id": "d2", "user_words": "my passport" }]
     }));
-    let (out, _) = setup.plan_json(json!([expired, visa_plan(), done()]));
+    let (out, _) = setup.plan_json(json!([visa_plan(), expired, done()]));
     assert_eq!(out["planned_by"], "model");
     let passport = req(&out, "passport");
     assert_eq!(passport["status"], "ok");
