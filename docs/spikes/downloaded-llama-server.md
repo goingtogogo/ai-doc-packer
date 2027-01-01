@@ -6,7 +6,7 @@ Issue #197 · [ADR 0012](../decisions/0012-download-qwen-in-the-app.md), part 2
 
 | Test | The app came from | Did the downloaded `llama-server` run? |
 |---|---|---|
-| A | built on this Mac | **Yes**, both times, exit code 0. macOS logged no block. |
+| A | built on this Mac | **Yes**, both times, exit code 0. macOS's check said "not allowed", but did not stop it. |
 | B | downloaded with a browser | not done yet |
 
 Mac: Apple silicon, macOS 27.3.1, Gatekeeper and System Integrity Protection on. No setting was
@@ -41,8 +41,12 @@ Opened with `open`, which uses the same macOS launch service as Finder. Its pare
   All had `com.apple.provenance`.
 - **Signature:** `llama-server` is ad hoc signed, with no developer. `spctl` says `rejected` for it and
   for the app. Both ran anyway.
-- **macOS's own log:** the security check noted that neither is from a known developer, then the
-  kernel logged `allowed` for the app, `llama-server` and each of its libraries.
+- **macOS's check said no, and macOS ran it anyway.** On the first start its log has
+  `GK eval - was allowed: 0, show prompt: 1` for the app and for all 10 libraries ("GK" is Gatekeeper). For
+  `llama-server` it logged a violation as "tracking". Then the kernel logged `allowed` for all 12.
+- **No sign of a warning.** The macOS process that shows these warnings logged nothing about one in either start.
+  Nobody watched the screen.
+- **The second start has no new check in the log,** so macOS seems to reuse the first result.
 - **The 20 seconds came after that.** macOS had allowed everything within 0.6 s. For the rest,
   `llama-server` was connected to macOS's graphics compiler, until it exited.
 
@@ -58,13 +62,13 @@ Opened with `open`, which uses the same macOS launch service as Finder. Its pare
 - `com.apple.provenance` is the tracking Apple means. Apple's pages don't name it.
 - The 20 seconds is a one-time preparation of graphics code, which macOS then keeps. If so, the real
   app must not treat a slow first start as a failure.
-- No warning appeared. The logs show no block and nothing waited for an answer, but nobody
-  watched the screen.
+- We don't know why macOS did not enforce its "not allowed". The missing browser mark is a likely
+  reason, but this test does not prove it.
 
 ### Why test A is not enough
 macOS's log names the terminal app this was built from as the origin of both the app and the
 downloaded files. An app that came through a browser has another origin and carries the browser mark,
-so macOS may treat it, and what it downloads, differently.
+so macOS may enforce the "not allowed" that it only logged here.
 
 ## Test B: a copy a browser downloaded (owner)
 
@@ -79,9 +83,12 @@ Test A's files were moved away, so this copy downloads its own.
 4. If the app did not open, you choose. Stop here, which is a result too. Or open System Settings >
    Privacy & Security, scroll down, and click **Open Anyway** next to Spike197. That allows only this app.
 5. When the Spike197 window opens, wait for "Finished" or "Stopped" (up to 2 minutes) and note the
-   text. If a second warning appears, note its words and don't allow it. Then close everything.
+   text. If more warnings appear, take a screenshot of each, close it with Done or Cancel, and don't allow
+   any. Then tell us straight away, as macOS may not keep its log for long.
 
-The result counts only if the app's log shows the browser mark on the app. The implementer checks that.
+The implementer then checks two things, and the result counts only if both are true:
+- the app's log shows the browser mark on the app
+- macOS's log shows a new check of `llama-server`, not a reused result from test A
 
 There are two separate questions: does macOS stop **the app**, and if the owner allows the app, does
 macOS stop **`llama-server`**? The first belongs to #195 (signed download). Only the second decides
@@ -91,6 +98,7 @@ part 2 of the ADR.
 **Open until test B is done.**
 
 ## Limits
-- One Mac and one macOS version. In test B this Mac will already have run the same `llama-server` once.
+- One Mac and one macOS version. In test B this Mac has already run the same app and the same
+  `llama-server`, from the same folder.
 - The test app is Swift and unpacks with `tar`. The real app is Rust and may unpack differently.
 - Only `--version` was run. Loading a model was not tested.
