@@ -214,7 +214,6 @@ fn a_search_for_a_type_with_no_document_says_so() {
         note.contains("No document is classified as payslip"),
         "{note}"
     );
-    assert!(note.contains("empty doc_ids"), "{note}");
 
     // A passport exists, only the filter left it out: no note.
     let filtered = answer(

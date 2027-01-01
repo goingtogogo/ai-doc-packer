@@ -890,7 +890,7 @@ fn none_of_these_types(types: &[DocType], documents: &[PlanDoc]) -> Option<Strin
     }
     let names: Vec<&str> = types.iter().map(|t| t.as_str()).collect();
     Some(format!(
-        "No document is classified as {}. In a pack, give this slot an empty doc_ids list.",
+        "No document is classified as {}.",
         names.join(" or ")
     ))
 }
