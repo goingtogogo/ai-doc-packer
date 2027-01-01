@@ -81,7 +81,11 @@ impl Session {
         }
         for (doc, how) in &files {
             if *how == How::Swap {
-                empty_slot(&mut after, |req| self.takes_file(req, doc));
+                // Also for a file that fails a check: it gets its own slot, and the old one goes.
+                let doc_type = AskedType::Type(doc.fields.doc_type);
+                empty_slot(&mut after, |req| {
+                    req.count == 1 && takes_type(req, doc_type)
+                });
             }
         }
         for (asked, _) in &types {
@@ -176,17 +180,13 @@ impl Session {
             .hashes
             .iter()
             .filter_map(|hash| documents.iter().find(|doc| &doc.hash == hash))
-            .filter(|old| !new.iter().any(|new| self.same_document(old, new)))
+            .filter(|old| {
+                !new.iter()
+                    .any(|new| old.hash == new.hash || self.same_document(old, new))
+            })
             .collect();
         docs.extend(new);
         docs
-    }
-
-    /// True when an exact file goes in this slot. Any other file gets a slot of its own.
-    fn takes_file(&self, req: &Requirement, doc: &PlanDoc) -> bool {
-        takes_type(req, AskedType::Type(doc.fields.doc_type))
-            && req.count == 1
-            && self.fits(req, doc)
     }
 
     fn put_in_file(
@@ -204,7 +204,9 @@ impl Session {
             return Ok(());
         }
         let mut slots = plan.pack.requirements.iter();
-        let slot = slots.find(|req| self.takes_file(req, doc));
+        let doc_type = AskedType::Type(doc.fields.doc_type);
+        let slot =
+            slots.find(|req| req.count == 1 && takes_type(req, doc_type) && self.fits(req, doc));
         if let Some(slot) = slot
             && let Some(item) = plan
                 .items
@@ -246,6 +248,7 @@ fn empty_slot(plan: &mut Proposal, takes: impl Fn(&Requirement) -> bool) {
         if item.requirement_id == slot.id {
             item.doc_ids.clear();
             item.hashes.clear();
+            item.rationale = LEFT_OUT.to_string();
         }
     }
 }

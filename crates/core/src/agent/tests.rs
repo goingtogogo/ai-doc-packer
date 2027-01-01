@@ -1836,6 +1836,38 @@ fn two_bills_put_in_by_one_call_both_stay() {
     }
 }
 
+/// Two copies are compared by their dates, and a bill may have none.
+#[test]
+fn a_bill_without_a_period_already_in_the_plan_goes_in_once() {
+    let mut documents = with_bills();
+    documents[4].fields.period_end = None;
+    let session = electricity_session(documents);
+    let put_in = [
+        by_type("utility_bill", "add"),
+        by_type("council_tax_bill", "add"),
+    ];
+    answer(&session, CHANGE_PACK, json!({"put_in": put_in}));
+    assert_eq!(slot_files(&session, "proof_of_address"), ["d5", "d6"]);
+}
+
+/// "Use my old passport instead": it goes in with its warning, as the exact file asked for.
+#[test]
+fn an_expired_file_used_instead_still_takes_the_place_of_the_first_one() {
+    let mut documents = with_bills();
+    documents[0].fields.expiry_date = date("2024-01-01");
+    let session = electricity_session(documents);
+    assert_eq!(slot_files(&session, "photo_id"), ["d7"]);
+
+    let call = json!({"files": [by_file("d1", "my", "swap")]});
+    let changed = answer(&session, CHANGE_PACK, call);
+    let files = files_of(&session);
+    assert!(files.contains(&"d1".to_string()), "{files:?}");
+    assert!(!files.contains(&"d7".to_string()), "{files:?}");
+    let problems = changed["problems"].to_string();
+    assert!(problems.contains("1 January 2024"), "{problems}");
+    assert!(!problems.contains("Photo ID"), "{problems}");
+}
+
 #[test]
 fn a_paper_put_in_without_how_is_sent_back() {
     let session = electricity_session(with_bills());
