@@ -120,19 +120,7 @@ fn ask_fails_when_the_model_call_fails() {
 fn a_custom_pack_proposal_for_other_types_falls_back_to_the_rules() {
     let setup = Setup::new(true);
     // Asked for passport and evisa; the model proposes a passport-only pack.
-    let propose = json!({
-        "kind": "reply",
-        "content": "",
-        "tool_calls": [{
-            "id": "call-1",
-            "name": "propose_pack",
-            "arguments": json!({ "doc_types": ["passport"], "items": [
-                { "requirement_id": "passport", "doc_ids": ["d1"], "rationale": "Valid." }
-            ]}).to_string()
-        }],
-        "finish_reason": "tool_calls",
-        "usage": { "input_tokens": 900, "output_tokens": 80 }
-    });
+    let propose = propose(json!({ "doc_types": ["passport"] }));
     let script = setup.script(json!([propose, done()]));
     let mut args = setup.planner_args(&script);
     args[0] = "--types".to_string();
@@ -169,7 +157,7 @@ fn ask_and_pack_never_undo_an_apply_and_ask_shows_the_proposal() {
     assert_eq!(out["undo"]["operation_id"], operation_id, "{out}");
     assert_eq!(out["undo"]["files"], copies.len());
 
-    let (out, err) = setup.plan_json(json!([undo_call(), visa_plan("d1"), done()]));
+    let (out, err) = setup.plan_json(json!([undo_call(), visa_plan(), done()]));
     assert_eq!(out["planned_by"], "model");
     assert!(err.contains("run `docpack undo"), "{err}");
 

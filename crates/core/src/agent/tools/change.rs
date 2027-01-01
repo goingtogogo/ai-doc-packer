@@ -61,7 +61,7 @@ impl Session {
         }
         let mut files = Vec::new();
         for file in &args.files {
-            let asked = AskedFile::Quoted {
+            let asked = AskedFile {
                 id: file.id.clone(),
                 user_words: file.user_words.clone(),
             };

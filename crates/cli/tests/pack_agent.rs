@@ -11,20 +11,20 @@ use common::*;
 // d2 b-passport-old, d3 the P60, d4 d-bill (someone else's), d5 e-evisa.
 
 #[test]
-fn the_planner_fills_the_rationale_and_verify_sets_the_status() {
+fn a_plan_by_the_agent_has_a_rationale_and_verify_sets_the_status() {
     let setup = Setup::new(true);
-    let (out, _) = setup.plan_json(json!([visa_plan("d1"), done()]));
+    let (out, _) = setup.plan_json(json!([visa_plan(), done()]));
     assert_eq!(out["planned_by"], "model");
     assert_eq!(out["warnings"], json!([]));
     assert!(out["plan_id"].as_i64().unwrap() > 0);
 
     let passport = req(&out, "passport");
     assert_eq!(passport["status"], "ok");
-    assert_eq!(passport["rationale"], "The passport the owner has.");
+    assert_eq!(passport["rationale"], "Chosen by the pack's rules.");
     assert_eq!(names(&passport["chosen"]), ["a-passport-new.pdf"]);
     // One reason per requirement: a file's own rationale stays null.
     assert_eq!(passport["chosen"][0]["rationale"], Value::Null);
-    // A file the model left out is listed with why the rules would leave it out too.
+    // A file the rules left out is listed with the reason.
     assert_eq!(names(&passport["rejected"]), ["b-passport-old.pdf"]);
     assert_eq!(passport["rejected"][0]["rejected_because"], "failed_check");
 
@@ -44,172 +44,108 @@ fn the_planner_fills_the_rationale_and_verify_sets_the_status() {
 }
 
 #[test]
-fn the_model_cannot_override_a_rule() {
+fn a_file_nobody_asked_for_is_refused_and_the_plan_stays() {
     let setup = Setup::new(true);
-    // The expired passport, with a confident reason.
-    let (out, _) = setup.plan_json(json!([visa_plan("d2"), done()]));
+    // The expired passport, as a file the user never asked for: refused, so the plan stays.
+    let expired = propose(json!({
+        "pack_id": "uk-visa",
+        "files": [{ "id": "d2", "user_words": "my passport" }]
+    }));
+    let (out, _) = setup.plan_json(json!([visa_plan(), expired, done()]));
     assert_eq!(out["planned_by"], "model");
     let passport = req(&out, "passport");
-    assert_eq!(passport["status"], "problem");
-    assert_eq!(names(&passport["chosen"]), ["b-passport-old.pdf"]);
+    assert_eq!(passport["status"], "ok");
+    assert_eq!(names(&passport["chosen"]), ["a-passport-new.pdf"]);
+    assert_eq!(names(&passport["rejected"]), ["b-passport-old.pdf"]);
     assert_eq!(
-        check(&passport["chosen"][0]["checks"], "not_expired")["outcome"],
+        check(&passport["rejected"][0]["checks"], "not_expired")["outcome"],
         "fail"
-    );
-    // Verify finds the newer passport the model left out; the set check says so.
-    let most_recent = check(&passport["checks"], "most_recent");
-    assert_eq!(most_recent["outcome"], "fail");
-    assert!(
-        most_recent["reason"]
-            .as_str()
-            .unwrap()
-            .contains("issued 2022-06-01"),
-        "{most_recent}"
-    );
-    // The valid one the model passed over.
-    assert_eq!(passport["rejected"][0]["rejected_because"], "not_chosen");
-    assert_eq!(
-        passport["rejected"][0]["rejected_message"],
-        "the planner did not choose it"
     );
     assert_eq!(out["complete"], false);
 }
 
+/// The rules pick the valid passport, and verify still says that a newer one was left out.
 #[test]
-fn a_near_copy_of_a_file_the_model_chose_is_listed_as_a_duplicate() {
-    // In `multi_files`: d1, d2 the P60s; d3 pay-2026-05-reissued, d4 pay-2026-05 (the
-    // same month from the same template), d5 June, d6 to d8 September to November.
-    let setup = Setup::with(multi_files(), true);
-    let (out, _) = setup.plan_json(json!([
-        propose(&[
-            ("passport", &[], "No passport was found."),
-            ("right_to_work", &[], "Nothing shows the right to work."),
-            ("p60", &["d2"], "P60 for the latest tax year."),
-            ("payslips", &["d4", "d5", "d6"], "Three payslips."),
-            ("bank_statements", &["d11"], "The current statement."),
-            ("proof_of_address", &[], "No bill was found."),
-        ]),
-        done()
-    ]));
+fn a_newer_passport_that_is_not_in_the_plan_shows_in_most_recent() {
+    for (issued, outcome) in [(Some("2023-01-01"), "fail"), (None, "unknown")] {
+        let mut files = basic_files();
+        for (name, _, answer) in &mut files {
+            if *name == "b-passport-old.pdf" {
+                let dates = [issued, Some("2024-01-01"), None, None];
+                *answer = reply("passport", "Priya Example", dates);
+            }
+        }
+        let setup = Setup::with(files, true);
+        let (out, _) = setup.plan_json(json!([visa_plan(), done()]));
+        assert_eq!(out["planned_by"], "model");
+        let passport = req(&out, "passport");
+        assert_eq!(names(&passport["chosen"]), ["a-passport-new.pdf"]);
+        assert_eq!(passport["status"], "problem");
+        let most_recent = check(&passport["checks"], "most_recent");
+        assert_eq!(most_recent["outcome"], outcome, "{most_recent}");
+    }
+}
+
+/// Apply copies what is in `chosen`, so a file of the wrong type must not be there.
+#[test]
+fn a_file_the_agent_relabels_is_not_in_chosen() {
+    let setup = Setup::new(true);
+    let relabel = json!({
+        "kind": "reply",
+        "content": "",
+        "tool_calls": [{
+            "id": "call-c",
+            "name": "classify_document",
+            "arguments": json!({ "id": "d1" }).to_string()
+        }],
+        "finish_reason": "tool_calls",
+        "usage": { "input_tokens": 900, "output_tokens": 10 }
+    });
+    let licence = reply("driving_licence", "Priya Example", [None; 4]);
+    let (out, _) = setup.plan_json(json!({
+        "classify": [licence],
+        "agent": [relabel, visa_plan(), done()]
+    }));
+    assert_eq!(out["planned_by"], "model");
+    let chosen = names(&req(&out, "passport")["chosen"]);
+    assert!(!chosen.contains(&"a-passport-new.pdf".to_string()), "{out}");
+}
+
+#[test]
+fn a_near_copy_of_a_chosen_file_is_listed_as_a_duplicate() {
+    let mut files = multi_files();
+    // The re-issued payslip and its original, now for a month the pack asks for.
+    files.retain(|(name, ..)| *name != "pay-2026-11.pdf");
+    for (name, _, reply) in &mut files {
+        if name.starts_with("pay-2026-05") {
+            *reply = period("payslip", "2026-11-01", "2026-11-30");
+        }
+    }
+    let setup = Setup::with(files, true);
+    let (out, _) = setup.plan_json(json!([visa_plan(), done()]));
     assert_eq!(out["planned_by"], "model");
     let payslips = req(&out, "payslips");
-    assert_eq!(
-        names(&payslips["chosen"]),
-        ["pay-2026-05.pdf", "pay-2026-06.pdf", "pay-2026-09.pdf"]
-    );
-    // A gap (no July or August): verify says so, whatever the model thought.
-    assert_eq!(payslips["status"], "problem");
-    let reissued = payslips["rejected"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|f| {
-            f["path"]
-                .as_str()
-                .unwrap()
-                .ends_with("pay-2026-05-reissued.pdf")
-        })
-        .unwrap();
-    assert_eq!(reissued["rejected_because"], "duplicate");
+    assert_eq!(payslips["status"], "ok", "{payslips}");
+    assert_eq!(payslips["chosen"].as_array().unwrap().len(), 3);
+    let rejected = |name: &str| {
+        let files = payslips["rejected"].as_array().unwrap();
+        files
+            .iter()
+            .find(|f| f["path"].as_str().unwrap().ends_with(name))
+            .unwrap_or_else(|| panic!("{name}: {payslips}"))
+    };
+    let copy = rejected("pay-2026-05.pdf");
+    assert_eq!(copy["rejected_because"], "duplicate");
     assert!(
-        reissued["rejected_message"]
+        copy["rejected_message"]
             .as_str()
             .unwrap()
             .contains("scan, photo or re-saved copy")
     );
-}
-
-/// Verify looks for near duplicates too: a document and its re-saved copy, both chosen
-/// by the model, make the slot a problem, and only one goes in the pack (#114, #137).
-#[test]
-fn a_document_and_its_near_copy_both_chosen_by_the_model_are_flagged() {
-    let setup = Setup::with(multi_files(), true);
-    // d3 pay-2026-05-reissued and d4 pay-2026-05 are the same month from one template.
-    let (out, _) = setup.plan_json(json!([
-        propose(&[
-            ("passport", &[], "No passport was found."),
-            ("right_to_work", &[], "Nothing shows the right to work."),
-            ("p60", &["d2"], "P60 for the latest tax year."),
-            ("payslips", &["d3", "d4", "d5"], "Three payslips."),
-            ("bank_statements", &["d11"], "The current statement."),
-            ("proof_of_address", &[], "No bill was found."),
-        ]),
-        done()
-    ]));
-    let payslips = req(&out, "payslips");
-    // `chosen` is what Apply copies: the first listed of two text-layer copies.
+    // Nothing is wrong with the June one: the pack only needs the last three months.
     assert_eq!(
-        names(&payslips["chosen"]),
-        ["pay-2026-05-reissued.pdf", "pay-2026-06.pdf"]
-    );
-    let copy = payslips["rejected"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|f| f["path"].as_str().unwrap().ends_with("/pay-2026-05.pdf"))
-        .unwrap();
-    assert_eq!(copy["rejected_because"], "duplicate");
-    assert_eq!(payslips["status"], "problem");
-    let duplicates: Vec<&Value> = payslips["checks"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|c| c["check"] == "no_duplicate_files")
-        .collect();
-    // One check, not two: verify's finding replaces the engine's `pass`.
-    assert_eq!(duplicates.len(), 1, "{duplicates:?}");
-    assert_eq!(duplicates[0]["outcome"], "fail");
-    assert!(
-        duplicates[0]["reason"]
-            .as_str()
-            .unwrap()
-            .contains("re-saved copy")
-    );
-}
-
-/// Another person's bill or a file of the wrong type, listed by the model, is never in
-/// `chosen`: the golden set scores `chosen`, and Apply copies exactly that (#137).
-#[test]
-fn files_verify_leaves_out_are_rejected_with_their_reason() {
-    let setup = Setup::new(true);
-    // d4 is a bill in another name; d5 is the eVisa, not a passport.
-    let (out, _) = setup.plan_json(json!([
-        propose(&[
-            ("passport", &["d1", "d5"], "The passport and the eVisa."),
-            (
-                "right_to_work",
-                &["d5"],
-                "The eVisa shows the right to work."
-            ),
-            ("p60", &["d3"], "P60 for the latest tax year."),
-            ("payslips", &[], "No payslips were found."),
-            ("bank_statements", &[], "No statements were found."),
-            ("proof_of_address", &["d4"], "The only bill."),
-        ]),
-        done()
-    ]));
-    let rejected_as = |slot: &Value, name: &str| {
-        slot["rejected"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|f| f["path"].as_str().unwrap().ends_with(name))
-            .map(|f| f["rejected_because"].as_str().unwrap().to_string())
-    };
-
-    let passport = req(&out, "passport");
-    assert_eq!(names(&passport["chosen"]), ["a-passport-new.pdf"]);
-    assert_eq!(
-        rejected_as(passport, "e-evisa.pdf").as_deref(),
-        Some("failed_check")
-    );
-
-    let address = req(&out, "proof_of_address");
-    assert_eq!(address["status"], "missing");
-    assert!(names(&address["chosen"]).is_empty());
-    assert_eq!(
-        rejected_as(address, "d-bill.pdf").as_deref(),
-        Some("other_person")
+        rejected("pay-2026-06.pdf")["rejected_because"],
+        "not_chosen"
     );
 }
 
@@ -271,9 +207,9 @@ fn a_reply_with_no_plan_falls_back_to_the_rules() {
 #[test]
 fn a_planner_that_runs_out_of_turns_falls_back_to_the_rules() {
     let setup = Setup::new(true);
-    // Ten turns, each a plan that leaves out required slots: refused every time.
-    let partial = propose(&[("passport", &["d1"], "The passport.")]);
-    let (out, _) = setup.plan_json(Value::from(vec![partial; 10]));
+    // Ten turns, each leaving out a slot the pack does not have: refused every time.
+    let refused = propose(json!({ "pack_id": "uk-visa", "leave_out": ["tent"] }));
+    let (out, _) = setup.plan_json(Value::from(vec![refused; 10]));
     assert_eq!(out["planned_by"], "rules");
     assert_eq!(out["warnings"][0]["code"], "planner_failed");
     let message = out["warnings"][0]["message"].as_str().unwrap();
@@ -302,7 +238,7 @@ fn a_replay_miss_fails_the_run_with_no_fallback() {
 fn a_recorded_plan_replays_the_same() {
     let setup = Setup::new(true);
     let cassettes = setup.tmp.path().join("cassettes");
-    let script = setup.script(json!([visa_plan("d1"), done()]));
+    let script = setup.script(json!([visa_plan(), done()]));
     let cassettes_arg = cassettes.to_string_lossy().into_owned();
     let mut args = setup.planner_args(&script);
     args.extend(["--record".to_string(), cassettes_arg.clone()]);
@@ -327,7 +263,7 @@ fn a_recorded_plan_replays_the_same() {
 fn a_replay_with_no_date_or_owner_uses_the_cassette_folders_defaults() {
     let setup = Setup::new(true);
     let cassettes = setup.tmp.path().join("cassettes");
-    let script = setup.script(json!([visa_plan("d1"), done()]));
+    let script = setup.script(json!([visa_plan(), done()]));
     let cassettes_arg = cassettes.to_string_lossy().into_owned();
     let mut args = setup.planner_args(&script);
     args.extend(["--record".to_string(), cassettes_arg.clone()]);

@@ -98,18 +98,17 @@ between the rename and saving the log.
   swap, and any exact file the user asked for: [`definitions`](../crates/core/src/agent/tools/definitions.rs),
   test [`a_plan_is_changed_only_where_the_user_asked`](../crates/core/src/agent/tests.rs). For each slot,
   [`filled_slot`](../crates/core/src/agent/tools.rs) calls the rules' own [`pick`](../crates/core/src/picker.rs).
-  An older form of the call, where the AI fills the slots, still works but is no longer offered to it.
+  The AI cannot fill a slot itself: `the_old_forms_are_refused_with_the_right_one`.
 - **The finished plan is checked again.** [`verify`](../crates/core/src/verify.rs) runs every rule and
-  sets each status from the results alone. The AI's reason is kept in a separate field and clears nothing:
+  sets each status from the results alone. The reason shown for a slot is a fixed sentence and clears nothing:
   [`an_expired_passport_is_a_problem_whatever_the_model_says`](../crates/core/src/verify/tests.rs).
 - **An exact file is the user's choice, so it goes in even if a check fails,** with the warning:
   [`an_expired_passport_goes_in_with_its_warning_only_as_an_exact_file`](../crates/core/src/agent/tests.rs).
   The AI is asked to quote the user's own words for it, and a wrong quote is refused:
   [`asked_files` and `user_said`](../crates/core/src/agent/tools.rs), test
-  `an_exact_file_needs_words_the_user_wrote`. An id alone, the older form in
-  [`AskedFile`](../crates/core/src/agent/tools/args.rs), still gets in
-  without that check. Code can't know that the AI took the right file, so the plan asks the user to
-  check. A type with no rules is `not checked`, never `ok`: `an_exact_file_goes_in_as_that_file_only_and_not_checked`.
+  `an_exact_file_needs_words_the_user_wrote`. An id alone is refused.
+  Code can't know that the AI took the right file, so the plan asks the user to check.
+  A type with no rules is `not checked`, never `ok`: `an_exact_file_goes_in_as_that_file_only_and_not_checked`.
 
 **A status informs, it does not block.** Apply also copies a plan with problems
 ([`a_plan_that_is_not_all_ok_is_copied_with_a_note`](../crates/app/src/apply_flow.rs)), and the pack's

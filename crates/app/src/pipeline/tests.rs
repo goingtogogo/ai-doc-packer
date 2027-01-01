@@ -72,18 +72,13 @@ fn classified(doc_type: &str, expiry: Option<&str>) -> MockStep {
     turn(&json.to_string(), Vec::new())
 }
 
-const PLAN: &str = r#"{"pack_id": "test", "items": [
-    {"requirement_id": "passport", "doc_ids": ["d1"], "rationale": "The only passport [d1], 2020-01-01."},
-    {"requirement_id": "p60", "doc_ids": ["d2"], "rationale": "The only P60."}
-]}"#;
-
 /// Classifies the two files, then the agent searches, proposes and closes.
 fn pack_script() -> Vec<MockStep> {
     vec![
         classified("passport", Some("2020-01-01")),
         classified("p60", None),
         turn("Looking.", call("search_documents", "{}")),
-        turn("", call("propose_pack", PLAN)),
+        turn("", call("propose_pack", r#"{"pack_id": "test"}"#)),
         turn("Picked the passport and the P60.", Vec::new()),
     ]
 }
@@ -182,18 +177,16 @@ fn a_pack_request_streams_the_steps_and_ends_with_a_plan_card() {
     assert_eq!(card.warning, None);
     let passport = &card.items[0];
     assert_eq!(passport.label, "Passport");
-    assert_eq!(passport.files, vec!["a-passport.pdf"]);
-    // The model's reason reads like its answers: a file name for the id, the list's dates.
+    // Expired in 2020: the rules leave it out whatever the model says.
+    assert!(passport.files.is_empty());
+    assert_eq!(passport.status, ItemStatus::Missing);
+    let p60 = &card.items[1];
+    assert_eq!(p60.files, vec!["b-p60.pdf"]);
+    assert_eq!(p60.status, ItemStatus::Ok);
     assert_eq!(
-        passport.rationale.as_deref(),
-        Some("The only passport a-passport.pdf, Jan 1, 2020.")
+        p60.rationale.as_deref(),
+        Some("Chosen by the pack's rules.")
     );
-    // Expired in 2020: the rule makes it a problem whatever the model said.
-    assert_eq!(passport.status, ItemStatus::Problem);
-    // One short reason, without the check's name.
-    let reason = passport.reason.as_deref().unwrap();
-    assert!(reason.starts_with("a-passport.pdf: expire"), "{reason}");
-    assert_eq!(card.items[1].status, ItemStatus::Ok);
     let text = shown(&events);
     assert!(text.contains("Classified 2 of 2 new documents."), "{text}");
     assert!(
@@ -377,10 +370,7 @@ fn a_follow_up_sends_the_history_and_its_proposal_becomes_a_plan_card() {
         user: "A pack with my documents".into(),
         assistant: "Which ones?".into(),
     }];
-    let custom = r#"{"doc_types": ["passport", "p60"], "items": [
-        {"requirement_id": "passport", "doc_ids": ["d1"], "rationale": "a"},
-        {"requirement_id": "p60", "doc_ids": ["d2"], "rationale": "b"}
-    ]}"#;
+    let custom = r#"{"doc_types": ["passport", "p60"]}"#;
     let mock = MockProvider::new(vec![
         turn("", call("propose_pack", custom)),
         turn("Here it is.", Vec::new()),
@@ -451,9 +441,8 @@ fn a_filled_form_the_user_asks_for_goes_in_the_pack_as_not_checked() {
     }
     setup.input.request =
         Request::Question("a pack that includes my filled form and right to rent".into());
-    let propose = r#"{"doc_types": ["right_to_rent"], "files": ["d3"], "items": [
-        {"requirement_id": "right_to_rent", "doc_ids": ["d7"], "rationale": "Valid."}
-    ]}"#;
+    let propose = r#"{"doc_types": ["right_to_rent"],
+        "files": [{"id": "d3", "user_words": "my filled form"}]}"#;
     let mock = MockProvider::new(vec![
         classified("passport", Some("2031-05-01")),
         classified("p60", None),
@@ -504,7 +493,7 @@ fn a_filled_form_the_user_asks_for_goes_in_the_pack_as_not_checked() {
 fn an_expired_passport_asked_for_by_name_goes_in_with_the_reason_on_the_card() {
     let mut setup = classified_setup();
     setup.input.request = Request::Question("a pack with a-passport.pdf".into());
-    let propose = r#"{"files": ["d1"], "items": []}"#;
+    let propose = r#"{"files": [{"id": "d1", "user_words": "a-passport.pdf"}]}"#;
     let mock = MockProvider::new(vec![
         turn("", call("propose_pack", propose)),
         turn("It expired.", Vec::new()),
@@ -539,7 +528,8 @@ fn an_expired_passport_asked_for_by_name_goes_in_with_the_reason_on_the_card() {
 fn export_takes_an_unchecked_file_and_an_expired_exact_file() {
     let mut setup = setup();
     setup.input.request = Request::Question("a pack with a-passport.pdf and b-p60.pdf".into());
-    let propose = r#"{"files": ["d1", "d2"], "items": []}"#;
+    let propose = r#"{"files": [{"id": "d1", "user_words": "a-passport.pdf"},
+        {"id": "d2", "user_words": "b-p60.pdf"}]}"#;
     let mock = MockProvider::new(vec![
         classified("passport", Some("2020-01-01")),
         classified("other", None),

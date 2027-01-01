@@ -23,15 +23,15 @@ pub struct PlanDoc {
     pub transcribed: bool,
 }
 
-/// One item of a proposed plan: the documents chosen for one requirement.
+/// One item of a proposed plan: the documents the rules chose for one requirement.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlanItem {
     pub requirement_id: String,
-    /// The ids the model gave, as in `PlanDoc::id`.
+    /// Their ids, as in `PlanDoc::id`.
     pub doc_ids: Vec<String>,
     /// The same documents' hashes, in the same order.
     pub hashes: Vec<String>,
-    /// The model's one-sentence reason, shown on the Plan card (spec §7.6).
+    /// Why they are there, in one sentence, shown on the Plan card (spec §7.6).
     pub rationale: String,
 }
 
@@ -189,11 +189,6 @@ requirements:
             ttft_ms: Some(3),
         })
     }
-
-    pub const GOOD_PLAN: &str = r#"{"items": [
-        {"requirement_id": "passport", "doc_ids": ["d1"], "rationale": "Valid passport."},
-        {"requirement_id": "payslips", "doc_ids": ["d2", "d3", "d4"], "rationale": "Last three months."}
-    ]}"#;
 }
 
 #[cfg(test)]
