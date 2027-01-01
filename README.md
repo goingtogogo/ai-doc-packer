@@ -25,7 +25,7 @@ command line, and each run is saved and sent to Braintrust: average pass rate 0.
 [11 Dec](evals/results/golden/2026-12-11T16-56-21Z.json) and 0.91 on
 [13 Dec](evals/results/golden/2026-12-13T19-52-51Z.json), with newer prompts, 3 runs per case.
 Every model call is [traced](crates/core/src/telemetry.rs) with tokens, latency and cost. More:
-[how it works](docs/how-it-works.md), [spec](docs/spec.md).
+[how it works](docs/how-it-works.md), [architecture](docs/architecture.md), [spec](docs/spec.md).
 
 **Tests:** `cargo test` runs over 800 Rust tests (core, CLI and app) against a mock model and
 recorded replies, so they never spend money. The eval code has its own tests (`npm test` in `evals/`).

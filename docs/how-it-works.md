@@ -1,5 +1,8 @@
 # How the app works
 
+This page says what the app does, step by step. For who may do what, with links to the code that
+proves it, read [architecture.md](architecture.md).
+
 This page uses plain words. The full design is in [spec.md](spec.md). Why the app is built
 around one chat agent is in [ADR 0007](decisions/0007-agent-first-rig.md).
 
