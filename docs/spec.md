@@ -143,8 +143,8 @@ Rule vocabulary (owner-approved; every rule is checked against the explicit `as_
 
 Principles: minimal chrome, keyboard-first, instant. No branding work in MVP beyond a clean theme.
 
-- **Single window:** file list (left) + agent panel (right), with a preview column between
-  them when it is open.
+- **Single window:** the file list, with a preview column and the chat to its right when they
+  are open. The list and the preview take the space of a closed chat.
 - **File list:** virtualised; columns name, detected type, key date (issue/expiry/period),
   confidence dot, folder. Type-to-filter.
 - **Preview column** ([`specs/preview.md`](specs/preview.md)): closed at start. `Space` opens or
@@ -152,10 +152,19 @@ Principles: minimal chrome, keyboard-first, instant. No branding work in MVP bey
   PDF's pages or the image, with the file's name and type, the page count, zoom, rotation, page
   thumbnails, text to select and search, links, printing, and forms to fill in and save as a new
   copy. Its left edge can be dragged, and ⤢ lets the document fill the window (`Esc` goes
-  back). The window widens while it is open; in a small one it takes the list's place. Pictures
-  are drawn in the background and kept in memory only.
-- **Chat panel:** one conversation per app session (nothing kept after quit); streaming
-  markdown; each tool call shown as a step; Plan card with per-item status and Apply / Export as PDF / Undo;
+  back). The window widens while it and the chat (or Settings) are both open; in a small one it
+  takes the list's place. Pictures are drawn in the background and kept in memory only.
+- **Chat panel:** closed at start. A button at the right end of the top bar opens and closes it;
+  `⌘K`, New chat and Add to Chat open it. Closing it keeps the conversation and a running answer.
+  It opens by itself for what the user must see: the question before documents are sent to the
+  provider (which can't be closed unanswered), the name question, a setup error, a failed run, and
+  the result of Apply, Export or Undo. It never takes the keyboard from a text being typed; in
+  Settings it waits until Settings closes (the question before sending, until the text is saved).
+  `⌘↩` opens it too, so the plan is on screen behind the folder dialog. Settings takes its place
+  while open. An answer that comes while the chat is not on screen does not open it: a dot on the
+  button says so until the chat shows or New chat removes it.
+  One conversation per app session (nothing kept after quit); streaming markdown; each tool call
+  shown as a step; Plan card with per-item status and Apply / Export as PDF / Undo;
   answers link to files; Open next to one shows it in the preview column.
 - **Status bar:** quiet by default. Live: the session cost once a model call is made (it
   includes our estimates for stopped calls), with a dot when a fallback answered; model in
@@ -166,7 +175,7 @@ Principles: minimal chrome, keyboard-first, instant. No branding work in MVP bey
   shows before a success and stays until it is over or the user tries again. Where a kept
   file is stays on hover until they quit, and shows again when there is nothing else to say.
   The question about many new files has its own row.
-- **Keyboard:** `⌘K` focus agent input, `⌘O` add folder, `⌘↩` apply plan, `⌘Z` undo the last
+- **Keyboard:** `⌘K` open the chat and type, `⌘O` add folder, `⌘↩` apply plan, `⌘Z` undo the last
   apply, move, rename or paste (in a text box, typing first), `↑/↓` list nav, `/` filter,
   `Space` preview, `⌘Y` Quick Look. In the preview: `Page Up`/`Page Down`, `Home`/`End` scroll,
   `⌘+`/`⌘−`/`⌘0` zoom, `⌘L`/`⌘R` rotate the view, `⌘F` search the file, `⌘C` copy selected

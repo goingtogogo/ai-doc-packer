@@ -16,5 +16,5 @@ decision: write a new one that supersedes it.
 | [0008](0008-golden-set-no-server.md) | Golden set on Braintrust; no server | Accepted (corrected in #153) |
 | [0009](0009-user-moves-in-list.md) | The user may move, rename and paste in the list; the agent never does | Accepted |
 | [0010](0010-save-a-filled-copy.md) | The user may save a filled copy of a form; the original never changes | Accepted |
-| [0011](0011-model-on-this-mac.md) | The user may choose a model that runs on their Mac | Proposed |
+| [0011](0011-model-on-this-mac.md) | The user may choose a model that runs on their Mac | Accepted (2027-01-01) |
 | [0012](0012-download-qwen-in-the-app.md) | The app downloads Qwen itself | Accepted (2027-01-01) |

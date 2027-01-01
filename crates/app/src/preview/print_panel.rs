@@ -1,25 +1,17 @@
 //! macOS's own print panel, as a sheet on the app's window.
 
 use objc2::MainThreadMarker;
-use objc2_app_kit::{NSApplication, NSPrintPanelOptions};
+use objc2_app_kit::NSPrintPanelOptions;
 use objc2_foundation::NSString;
 
 use super::print::{PrintCopy, PrintError};
+use crate::app_window::app_window;
 
 /// Opens the panel and returns at once; macOS keeps the copy until it is printed. Must not run
 /// inside a GPUI update, as macOS calls GPUI back while the sheet opens.
 pub fn show(copy: PrintCopy, title: &str) -> Result<(), PrintError> {
     let main = MainThreadMarker::new().ok_or(PrintError::CantPrint)?;
-    let app = NSApplication::sharedApplication(main);
-    // There is no main window while another app is in front.
-    let any_window = || {
-        let mut windows = app.windows().into_iter();
-        windows.find(|window| window.canBecomeMainWindow())
-    };
-    let window = app
-        .mainWindow()
-        .or_else(any_window)
-        .ok_or(PrintError::CantPrint)?;
+    let window = app_window(main).ok_or(PrintError::CantPrint)?;
     if window.attachedSheet().is_some() {
         return Ok(());
     }

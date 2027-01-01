@@ -19,6 +19,7 @@ use crate::preview::OnScreen;
 use crate::preview::test_pdf::{A4, blank_pdf};
 use crate::settings::{Settings, db_path, settings_path};
 
+mod chat_button_tests;
 mod chat_tests;
 mod finder_tests;
 mod footer_tests;
@@ -27,7 +28,8 @@ mod model_tests;
 mod print_tests;
 mod text;
 
-/// Wide enough for all three columns, and too narrow for them.
+/// Wide enough for all three columns, and too narrow for them: with the chat open, the preview
+/// takes the list's place.
 const WIDE: f32 = 1340.0;
 const SMALL: f32 = 900.0;
 
@@ -120,6 +122,21 @@ impl TestWindow {
             window.press("down");
         }
         panic!("a.pdf is not in the list");
+    }
+
+    /// The same as `open`, with the chat open and the keyboard still in the list.
+    fn open_with_chat(cx: &mut TestAppContext, width: f32) -> TestWindow {
+        let mut window = TestWindow::open(cx, width);
+        window.open_chat();
+        window
+    }
+
+    fn open_chat(&mut self) {
+        let workspace = self.workspace.clone();
+        self.cx.update(|window, cx| {
+            workspace.update(cx, |workspace, cx| workspace.open_chat(window, cx))
+        });
+        self.cx.run_until_parked();
     }
 
     fn resize(&mut self, width: f32) {
@@ -381,7 +398,7 @@ fn the_arrows_go_from_file_to_file_while_the_list_is_hidden(cx: &mut TestAppCont
 
 #[gpui_kit::test]
 fn space_and_the_arrows_work_in_a_small_window(cx: &mut TestAppContext) {
-    let mut window = TestWindow::open(cx, SMALL);
+    let mut window = TestWindow::open_with_chat(cx, SMALL);
     assert_eq!(window.columns().list, None);
     window.press("down");
     assert_ne!(window.preview_file().as_deref(), Some("a.pdf"));
@@ -468,6 +485,7 @@ fn esc_on_a_button_gives_the_list_the_keyboard(cx: &mut TestAppContext) {
 
     let mut small = window;
     small.press("space");
+    small.open_chat();
     small.resize(SMALL);
     small.tab_to("close-preview");
     small.press("escape");
@@ -478,7 +496,7 @@ fn esc_on_a_button_gives_the_list_the_keyboard(cx: &mut TestAppContext) {
 fn dragging_the_edge_draws_the_page_again_only_when_it_rests(cx: &mut TestAppContext) {
     let mut window = TestWindow::open(cx, WIDE);
     let before = window.on_screen().drawn_px;
-    let edge = WIDE - 350.0 - 12.0 - 360.0;
+    let edge = WIDE - 12.0 - 360.0;
     let at = |x: f32| point(px(x), px(400.0));
     window
         .cx
@@ -548,6 +566,7 @@ fn the_page_keys_work_while_the_list_is_hidden(cx: &mut TestAppContext) {
 
     let mut small = window;
     small.press("escape");
+    small.open_chat();
     small.resize(SMALL);
     assert_eq!(small.columns().list, None);
     check_page_keys(&mut small);

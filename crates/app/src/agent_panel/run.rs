@@ -114,6 +114,11 @@ impl AgentPanel {
             // `Err` means the window was closed; nothing left to update.
             let _ = this.update(cx, |panel, cx| panel.finish(result, cx));
         });
+        self.start_ticker(cx);
+        cx.notify();
+    }
+
+    fn start_ticker(&mut self, cx: &mut Context<Self>) {
         self._ticker = cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(EVENT_TICK).await;
@@ -126,7 +131,16 @@ impl AgentPanel {
                 }
             }
         });
-        cx.notify();
+    }
+
+    /// As if a run had just started; what is sent here is its answer.
+    #[cfg(test)]
+    pub fn pretend_run(&mut self, cx: &mut Context<Self>) -> mpsc::Sender<Event> {
+        let (answer, events) = mpsc::channel();
+        self.events = Some(events);
+        self.running = true;
+        self.start_ticker(cx);
+        answer
     }
 
     /// What classifying after a folder is added needs: this panel's backend, notice and
@@ -237,12 +251,24 @@ impl AgentPanel {
             }
             Err(err) => {
                 self.take_back_reply(cx);
+                cx.emit(PanelEvent::NeedsUser);
                 Ending::Failed(failure_message(&self.backend, &format!("{err:#}")))
             }
         });
         self.scroll.scroll_to_bottom();
         cx.emit(PanelEvent::RunFinished);
         cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn pretend_run_end(&mut self, end: RunEnd, cx: &mut Context<Self>) {
+        self.finish(Ok(end), cx);
+    }
+
+    /// As if a run had just ended with an error.
+    #[cfg(test)]
+    pub fn pretend_failed_run(&mut self, cx: &mut Context<Self>) {
+        self.finish(Err(anyhow::anyhow!("no answer")), cx);
     }
 
     /// Half a plan reads like a plan: with no reply, take the agent's text back.

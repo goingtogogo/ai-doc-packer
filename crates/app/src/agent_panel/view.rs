@@ -26,21 +26,18 @@ use crate::theme::{color, tokens};
 /// The line height of a notice's small text, shared by its icon box.
 const NOTICE_LINE: f32 = 20.0;
 
-/// The side padding gpui-kit gives a standard button (`px_2p5`), for lining buttons up.
-pub const BUTTON_PADDING: f32 = 10.0;
 use crate::ui::{dark_button, hint, notice_box, turning, wrapping_line};
 
 impl AgentPanel {
-    /// New chat, at the right of the top bar. A run is stopped from the message box.
-    pub fn render_top_buttons(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// New chat, in the top bar over the chat. A run is stopped from the message box.
+    pub fn render_new_chat(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let empty = self.is_empty_chat();
-        let new_chat = Button::new("new-chat")
+        Button::new("new-chat")
             .ghost()
             .icon(IconName::Plus)
             .label("New chat")
             .disabled(empty || self.file_busy || self.running)
-            .on_click(cx.listener(|panel, _, _, cx| panel.clear(cx)));
-        h_flex().w_full().child(div().flex_1()).child(new_chat)
+            .on_click(cx.listener(|panel, _, _, cx| panel.clear(cx)))
     }
 
     /// One chip per pack over the message box: a click starts that pack's run.

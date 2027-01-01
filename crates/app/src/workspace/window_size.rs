@@ -1,15 +1,15 @@
-//! The window gets wider when the preview opens and goes back when it closes
-//! (docs/specs/preview.md, section 4). Its height never changes.
+//! The window gets wider while the preview and the chat (or Settings) are both open, and goes
+//! back when one of them closes (docs/specs/preview.md, section 4). Its height never changes.
 
 use std::time::Duration;
 
 use gpui_kit::Context;
 use objc2::MainThreadMarker;
-use objc2::rc::Retained;
-use objc2_app_kit::{NSApplication, NSWindow, NSWindowStyleMask};
+use objc2_app_kit::NSWindowStyleMask;
 use objc2_foundation::NSRect;
 
 use super::Workspace;
+use crate::app_window::app_window;
 use crate::theme::tokens;
 
 /// The left edge and the width of a window or a screen.
@@ -19,7 +19,7 @@ struct Span {
     width: f64,
 }
 
-/// The window before and after the preview widened it.
+/// The window before and after the third column widened it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Widened {
     before: Span,
@@ -30,34 +30,38 @@ pub struct Widened {
 const SETTLED: Duration = Duration::from_secs(1);
 
 impl Workspace {
-    /// The window moved or changed size. If the preview was closed in full screen, the old
+    /// The window moved or changed size. If a column was closed in full screen, the old
     /// width is still waiting to be put back.
     pub(super) fn window_changed(&mut self, cx: &mut Context<Self>) {
-        if self.widened.is_none() || self.preview.read(cx).is_open() {
+        if self.widened.is_none() || self.has_three_columns(cx) {
             return;
         }
         // Each change starts the wait again: the frame moves while full screen ends.
         self._window_settles = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SETTLED).await;
-            let _ = this.update(cx, |workspace, cx| workspace.fit_window_to_preview(cx));
+            let _ = this.update(cx, |workspace, cx| workspace.fit_window_to_columns(cx));
         });
     }
 
-    /// Called when the preview opens or closes.
-    pub(super) fn fit_window_to_preview(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn has_three_columns(&self, cx: &Context<Self>) -> bool {
+        self.side_open() && self.preview.read(cx).is_open()
+    }
+
+    /// Called when the preview, the chat or Settings opens or closes.
+    pub(super) fn fit_window_to_columns(&mut self, cx: &mut Context<Self>) {
         // In its own task: macOS calls GPUI back while it resizes, which fails inside an update.
         cx.spawn(async move |this, cx| {
-            let Some(window) = main_window() else {
+            let Some(window) = MainThreadMarker::new().and_then(app_window) else {
                 return;
             };
             let frame = this.update(cx, |workspace, cx| {
-                let open = workspace.preview.read(cx).is_open();
+                let three_columns = workspace.has_three_columns(cx);
                 let screen = span(window.screen()?.visibleFrame());
                 let mut frame = window.frame();
                 let next = next_size(Now {
                     window: span(frame),
                     screen,
-                    open,
+                    three_columns,
                     full_screen: window.styleMask().contains(NSWindowStyleMask::FullScreen),
                     widened: workspace.widened,
                 });
@@ -75,17 +79,13 @@ impl Workspace {
     }
 }
 
-fn main_window() -> Option<Retained<NSWindow>> {
-    NSApplication::sharedApplication(MainThreadMarker::new()?).mainWindow()
-}
-
 /// What the window's size depends on.
 #[derive(Debug, Clone, Copy)]
 struct Now {
     window: Span,
     screen: Span,
-    /// The preview is open.
-    open: bool,
+    /// The preview is open beside the chat or Settings.
+    three_columns: bool,
     full_screen: bool,
     widened: Option<Widened>,
 }
@@ -105,7 +105,7 @@ fn next_size(now: Now) -> Next {
     if now.full_screen {
         return stay;
     }
-    match (now.open, now.widened) {
+    match (now.three_columns, now.widened) {
         // Closed and opened again in full screen: still as wide as it made the window.
         (true, Some(_)) => stay,
         (true, None) => {
@@ -229,11 +229,16 @@ mod tests {
         width: 2000.0,
     };
 
-    fn step(window: Span, open: bool, full_screen: bool, widened: Option<Widened>) -> Next {
+    fn step(
+        window: Span,
+        three_columns: bool,
+        full_screen: bool,
+        widened: Option<Widened>,
+    ) -> Next {
         next_size(Now {
             window,
             screen: SCREEN,
-            open,
+            three_columns,
             full_screen,
             widened,
         })

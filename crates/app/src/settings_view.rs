@@ -10,8 +10,9 @@ use gpui_kit::component::radio::{Radio, RadioGroup};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, h_flex, v_flex};
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, EventEmitter, FontWeight, IntoElement,
-    ParentElement as _, Render, Styled as _, Subscription, Task, Window, div, img, px,
+    App, AppContext as _, Context, Entity, EventEmitter, Focusable as _, FontWeight,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, Subscription,
+    Task, Window, div, img, px,
 };
 
 use doc_packer_core::provider::{ApiKey, KeyError, KeychainKeySource};
@@ -55,6 +56,8 @@ pub enum SettingsEvent {
 pub struct SettingsView {
     library: Entity<Library>,
     owner_input: Entity<InputState>,
+    /// The saved name the box was last set to; the box may hold a newer one, not saved yet.
+    loaded_owner: String,
     colour_slider: Entity<SliderState>,
     grain_slider: Entity<SliderState>,
     key_input: Entity<InputState>,
@@ -75,7 +78,7 @@ impl SettingsView {
         let owner_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("Your name as on your documents")
-                .default_value(owner_name)
+                .default_value(owner_name.clone())
         });
         let key_input = cx.new(|cx| {
             InputState::new(window, cx)
@@ -111,6 +114,7 @@ impl SettingsView {
         let mut view = Self {
             library,
             owner_input,
+            loaded_owner: owner_name,
             colour_slider,
             grain_slider,
             key_input,
@@ -190,15 +194,35 @@ impl SettingsView {
 
     fn save(&mut self, cx: &mut Context<Self>) {
         let name = self.owner_input.read(cx).value().trim().to_string();
+        self.loaded_owner = name.clone();
         self.library
             .update(cx, |library, cx| library.save_owner(name, cx));
     }
 
-    /// Shows the saved owner name in the field.
+    /// Shows the saved owner name in the field if it was saved elsewhere since. Otherwise what
+    /// the user typed and did not save stays.
     pub fn reload_owner(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let name = self.library.read(cx).settings().owner_name.clone();
+        if name == self.loaded_owner {
+            return;
+        }
+        self.loaded_owner = name.clone();
         self.owner_input
             .update(cx, |input, cx| input.set_value(name, window, cx));
+    }
+
+    /// A text box here has the keyboard and holds something not saved yet.
+    pub fn is_typing(&self, window: &Window, cx: &App) -> bool {
+        let owner = self.owner_input.read(cx);
+        let key = self.key_input.read(cx);
+        let new_name = owner.value().trim() != self.loaded_owner;
+        (new_name && owner.focus_handle(cx).is_focused(window))
+            || (!key.value().is_empty() && key.focus_handle(cx).is_focused(window))
+    }
+
+    #[cfg(test)]
+    pub fn typed_owner(&self, cx: &App) -> String {
+        self.owner_input.read(cx).value().to_string()
     }
 
     fn save_background(&mut self, cx: &mut Context<Self>) {
@@ -276,7 +300,7 @@ impl Render for SettingsView {
                 section(AssetIcon::User, "Owner name").child(
                     h_flex()
                         .gap_2()
-                        .child(div().flex_1().child(
+                        .child(div().debug_selector(|| "owner-name".into()).flex_1().child(
                             Input::new(&self.owner_input).bg(color(&tokens().colors.background)),
                         ))
                         .child(
@@ -342,7 +366,7 @@ impl SettingsView {
                 h_flex()
                     .gap_2()
                     .child(
-                        div().flex_1().child(
+                        div().debug_selector(|| "api-key".into()).flex_1().child(
                             Input::new(&self.key_input).bg(color(&tokens().colors.background)),
                         ),
                     )

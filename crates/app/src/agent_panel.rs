@@ -57,6 +57,8 @@ pub enum PanelEvent {
     OwnerNamed(String),
     /// "Open" next to a file in an answer: show it in the preview column.
     OpenFile(PathBuf),
+    /// The panel has a question, a problem or a result the user must see: the root opens the chat.
+    NeedsUser,
 }
 
 /// What the root hands over to start a run.
@@ -238,6 +240,25 @@ impl AgentPanel {
         cx.notify();
     }
 
+    /// An answer with a plan for Apply.
+    #[cfg(test)]
+    pub fn answer_with_plan(&mut self, cx: &mut Context<Self>) {
+        let reply = Reply {
+            text: String::new(),
+            card: Some(PlanCard {
+                plan_id: 1,
+                pack: self.packs[0].clone(),
+                as_of: "2027-01-01".parse().unwrap(),
+                items: Vec::new(),
+                warning: None,
+            }),
+            links: Vec::new(),
+            undo: None,
+            plan: None,
+        };
+        self.pretend_run_end(crate::pipeline::RunEnd::Replied(Box::new(reply)), cx);
+    }
+
     /// As if one question was asked and answered.
     #[cfg(test)]
     pub fn pretend_exchange(&mut self) {
@@ -246,6 +267,16 @@ impl AgentPanel {
             user: "When does my passport expire?".to_string(),
             assistant: "In 2030.".to_string(),
         });
+    }
+
+    #[cfg(test)]
+    pub fn said(&self) -> &str {
+        self.transcript.text()
+    }
+
+    #[cfg(test)]
+    pub fn pretend_setup_error(&mut self) {
+        self.setup_error = Some("The packs could not be read".to_string());
     }
 
     /// The next message would send something of this conversation.
@@ -257,6 +288,16 @@ impl AgentPanel {
     /// A model call waits for the user's answer to the first-run notice.
     pub fn notice_waiting(&self) -> bool {
         self.consent.is_waiting()
+    }
+
+    /// The last run ended with an answer or an error, and New chat has not removed it.
+    pub fn has_answer(&self) -> bool {
+        matches!(self.ending, Some(Ending::Replied(_) | Ending::Failed(_)))
+    }
+
+    /// The packs or the backend could not be set up, which only the chat says.
+    pub fn has_setup_error(&self) -> bool {
+        self.setup_error.is_some()
     }
 
     /// This session's last apply or export that ⌘Z can still undo.
@@ -316,6 +357,7 @@ impl AgentPanel {
     /// send once the name is saved.
     pub fn ask_owner(&mut self, message: Message, cx: &mut Context<Self>) {
         self.pending_owner = Some(message);
+        cx.emit(PanelEvent::NeedsUser);
         cx.notify();
     }
 
@@ -378,6 +420,7 @@ impl AgentPanel {
         } else {
             self.ending = Some(ending);
         }
+        cx.emit(PanelEvent::NeedsUser);
         cx.notify();
     }
 

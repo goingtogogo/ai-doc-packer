@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use gpui_kit::{AppContext as _, Context, PathPromptOptions};
 
-use crate::agent_panel::{AgentPanel, Ending, FileNote};
+use crate::agent_panel::{AgentPanel, Ending, FileNote, PanelEvent};
 use crate::apply_flow::{
     ApplyOutcome, UndoOutcome, apply_saved_plan, export_saved_plan, undo_operation,
 };
@@ -79,11 +79,28 @@ impl AgentPanel {
         self.file_busy = false;
         // A part-way apply has an id too: Undo removes what it copied.
         self.operations.extend(outcome.operation_id);
-        self.file_note = Some(FileNote {
+        let note = FileNote {
             lines: outcome.lines,
             failed: outcome.failed,
-        });
+        };
+        self.show_file_note(note, cx);
+    }
+
+    /// As if an Apply or Export had just ended.
+    #[cfg(test)]
+    pub fn pretend_applied(&mut self, cx: &mut Context<Self>) {
+        let outcome = ApplyOutcome {
+            operation_id: None,
+            lines: vec!["Copied 2 files".to_string()],
+            failed: false,
+        };
+        self.applied(outcome, cx);
+    }
+
+    fn show_file_note(&mut self, note: FileNote, cx: &mut Context<Self>) {
+        self.file_note = Some(note);
         self.scroll.scroll_to_bottom();
+        cx.emit(PanelEvent::NeedsUser);
         cx.notify();
     }
 
@@ -94,12 +111,11 @@ impl AgentPanel {
             return self.show_notice("Please wait for the current step to finish.", cx);
         }
         let Some(operation_id) = operation.or(self.last_apply()) else {
-            self.file_note = Some(FileNote {
+            let note = FileNote {
                 lines: vec!["Nothing to undo: no apply or export in this session.".to_string()],
                 failed: false,
-            });
-            cx.notify();
-            return;
+            };
+            return self.show_file_note(note, cx);
         };
         // The offer is answered: it goes, whatever the undo finds. ⌘Z leaves it alone.
         if operation.is_some()
@@ -123,7 +139,7 @@ impl AgentPanel {
         cx: &mut Context<Self>,
     ) {
         self.file_busy = false;
-        self.file_note = Some(match result {
+        let note = match result {
             Ok(outcome) => {
                 after_undo(&mut self.operations, operation_id, outcome.retry_possible);
                 FileNote {
@@ -135,9 +151,8 @@ impl AgentPanel {
                 lines: vec![format!("Undo failed: {}", error_text(&err))],
                 failed: true,
             },
-        });
-        self.scroll.scroll_to_bottom();
-        cx.notify();
+        };
+        self.show_file_note(note, cx);
     }
 }
 
