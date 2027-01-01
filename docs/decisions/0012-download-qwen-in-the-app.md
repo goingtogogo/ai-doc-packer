@@ -57,6 +57,7 @@ Someone who picks "On this Mac" should not need Terminal. Qwen needs three thing
   that mark, but Apple says macOS also keeps track of files written by downloaded software. So it may
   matter how the app itself got onto the Mac. This is the first thing to test. If macOS blocks it,
   this part is decided again. The app never removes the mark or asks the user to turn off a macOS protection.
+- **Tested since, go (owner, 2027-01-01):** it runs when the app was built on the same Mac ([finding](../spikes/downloaded-llama-server.md)). An app that came through a browser is checked in #195, before anyone gets a signed download. If macOS blocks it there, this part is decided again.
 
 ### 3. Where the files live
 - **Files in `~/models/Qwen3.5-4B-GGUF` are used where they are:** never downloaded again, moved,
