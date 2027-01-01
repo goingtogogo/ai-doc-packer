@@ -85,9 +85,7 @@ Packs are data (YAML in `packs/`), not code. Why:
   by type, as any such file would fit. A type with nothing to check shows as **not checked**
   on the plan, with no green tick; a type with checks keeps them. If one fails (an expired
   passport), the exact file still goes in, with the warning and its reason; a file picked by
-  type stays out. The exception is `propose_pack`'s old `items` argument, where the model fills the
-  slots. It is no longer offered to the model but still works, and there an expired file goes in,
-  marked as a problem. The card shows every failed check of an exact file. A newer document that is
+  type stays out. The card shows every failed check of an exact file. A newer document that is
   in the pack only as an exact file is still a warning on a slot picked by type. If it isn't
   clear which file the user means, the agent asks.
 
@@ -284,7 +282,7 @@ change: documents are labelled up front, so search and answers are fast.
    - `classify_document(id)` → classifies again when a label looks wrong or unsure
    - `check_pack(pack_id | doc_types[], files[]?)` → deterministic rule results for each slot
    - `propose_pack(pack_id | doc_types[], files[]?, leave_out[]?, target?)` → the rules pick the
-     files and the Plan card is shown. The old `items[]` still works (§5)
+     files and the Plan card is shown. Each of `files` comes with the user's own words for it
    - `change_pack(put_in[]?, take_out[]?, files[]?)` → changes the plan on screen, keeps the rest.
      For each paper put in, the model says `add` (next to what its slot holds) or `swap` (in its place)
    - `undo_last_apply()` → only after the user confirms in chat

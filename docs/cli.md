@@ -196,13 +196,12 @@ Chooses files for each requirement of a pack from the classifications stored by 
 `docpack classify` run, checks them with the deterministic rules (spec §5, §7.5), and saves
 the result as a plan for `docpack apply`.
 
-By default the **chat agent** chooses (spec §7.4): a model picks documents through its
-tools (`search_documents`, `read_document`, `classify_document`, `check_pack`,
-`propose_pack`, `change_pack`, `undo_last_apply`; none sees a path or copies a file) in at most 10 turns,
-and gives one reason per requirement (`rationale`). The agent never undoes an apply: if
-it proposes one, stderr says which `docpack undo` command would do it. The verify step then re-runs every rule
-on its choice: the status of each requirement comes from the rules alone, never from the
-model. With `--no-planner` the **rules-only picker** below chooses, and no model is
+By default the **chat agent** builds the plan (spec §7.4): a model names the pack and the
+rules pick its files. The model works through its tools (`search_documents`, `read_document`,
+`classify_document`, `check_pack`, `propose_pack`, `change_pack`, `undo_last_apply`; none
+sees a path or copies a file) in at most 10 turns. The agent never undoes an apply: if it proposes one, stderr says which `docpack undo` command would do it. The verify step then re-runs every rule
+on the plan: the status of each requirement comes from the rules alone, never from the
+model. With `--no-planner` the **rules-only picker** below fills the slots, and no model is
 called.
 
 | Argument | Meaning |
@@ -323,7 +322,7 @@ error. If no file has a classification, stderr says ``warning: no classified fil
 | `requirements` | array | One entry per requirement, in pack order (below). |
 | `stats` | object | `ok`, `problem`, `missing`: how many requirements have each status. `unclassified_files`: distinct files (by hash) in the latest index run with no stored classification. |
 | `plan_id` | integer | The saved plan, for `docpack apply <plan-id>`. |
-| `planned_by` | string | `model`: the planner chose and verify checked. `rules`: the rules-only picker chose (`--no-planner`, or a fallback; see `warnings`). |
+| `planned_by` | string | `model`: the agent proposed the plan, with files the rules picked, and verify checked it. `rules`: no model took part in the plan (`--no-planner`, or a fallback; see `warnings`). |
 | `warnings` | array | `{ "code", "message" }` objects. `code` is `planner_failed` (the planner gave no plan; the rules picked) or `planner_skipped` (nothing classified, so no model call). Match on `code`; the message's wording may change. Empty when there is nothing to say. |
 
 A requirement:
@@ -335,18 +334,12 @@ A requirement:
 | `status` | string | `ok`: every check passes, or an optional slot with no chosen file (none found, or all rejected). `problem`: files were found, but a check fails or is `unknown`. `missing`: a required slot with no file of an accepted type, or only files rejected as `other_person` (the owner has none). |
 | `checks` | array | Checks on the chosen files as a set: `count`, `no_duplicate_files`, then the pack's multi-document rules in pack order. An empty optional slot has only the first two. |
 | `chosen` | array | The picked files, in path order. |
-| `rejected` | array | Files of an accepted type that were left out, in path order. With the agent, also any file the model chose that verify leaves out. |
-| `rationale` | string or null | The agent's one-sentence reason for its choice. `null` from the rules-only picker. |
+| `rejected` | array | Files of an accepted type that were left out, in path order. |
+| `rationale` | string or null | With the agent, one fixed sentence on why the files are there, such as "Chosen by the pack's rules." `null` from the rules-only picker. |
 
-With the agent, `chosen` lists the files of the model's choice that Apply copies (in its
-order), `status` comes from verify, and `checks` lists every check on them. A file the
-model chose that verify leaves out is in `rejected`: `duplicate` (a scan, photo or
-re-saved copy of a chosen file; a scan never wins over its PDF), `other_person`, or
-`failed_check` (also a file of a type the slot does not accept). Verify also compares
-`most_recent` with the owner's files the model left out; if a newer one was left out, the
-`most_recent` check shows that `fail` (or `unknown`). If two files the model chose are the
-same document, the `no_duplicate_files` check shows `fail`. `rejected` also lists every
-other file of an accepted type, each with the first code that fits: `duplicate` (a copy of a chosen file),
+With the agent, `chosen` lists the files of the plan that Apply copies, `status` comes from
+verify, and `checks` lists every check on them. `rejected` lists every other file of an
+accepted type, each with the first code that fits: `duplicate` (a copy of a chosen file),
 `other_person`, `failed_check`, else `not_chosen`.
 
 A file in `chosen` or `rejected`:
@@ -359,7 +352,7 @@ A file in `chosen` or `rejected`:
 | `checks` | array | Checks on this file alone: `doc_type`, then the pack's single-document rules. |
 | `rejected_because` | string or null | `null` in `chosen`. In `rejected`, a stable code (table below). Match on this. |
 | `rejected_message` | string or null | `null` in `chosen`. In `rejected`, the same for a person to read, e.g. `failed: not_expired`. It may hold dates, never a name, and its wording may change. |
-| `rationale` | string or null | Always `null`: the agent gives one reason per requirement, not per file. |
+| `rationale` | string or null | Always `null`: there is one reason per requirement, not per file. |
 
 A check:
 
@@ -381,7 +374,7 @@ The `rejected_because` codes:
 | `outside_window` | `covers_last_months`: the file's period ends before the N-month window. |
 | `not_latest_tax_year` | `latest_tax_year`: another file is for the latest complete tax year. |
 | `not_newest` | `most_recent`: another file was issued later. |
-| `not_chosen` | Agent only: the model did not choose it, and no rule would leave it out. |
+| `not_chosen` | Agent only: it is not in the plan, though it passes its own checks. |
 
 ## `docpack ask "<question>" --owner <name> --provider mock|live | --replay <dir> [options] [--json]`
 
