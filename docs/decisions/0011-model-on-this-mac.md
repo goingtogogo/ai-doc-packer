@@ -1,7 +1,8 @@
 # 0011 — The user may choose a model that runs on their Mac
 
 Status: **Accepted** (owner, 2027-01-01; asked for on 2026-12-31, part of #3). Adds a choice to
-[0003](0003-hosted-models.md): the hosted model stays the default.
+[0003](0003-hosted-models.md): a new user chooses, with no default
+(#184). Who used the app before keeps the hosted model.
 
 ## Context
 Personal documents are sent to Nebius today. A small model that fits on a laptop can now do the

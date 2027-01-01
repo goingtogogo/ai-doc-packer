@@ -161,10 +161,15 @@ Principles: minimal chrome, keyboard-first, instant. No branding work in MVP bey
   button leads to the cards. "Use Qwen" starts labelling at once, or says under the cards which
   files are missing. "Use DeepSeek" shows the key field, if no key is stored yet, and "Agree and
   send my documents". That click, with the key in Keychain, is the yes to sending (§11), so the
-  question before sending does not come again. "Not now" opens the documents without labels, and
-  "Choose an AI" in the top bar leads back. After the choice every file that is there gets a label.
+  question before sending does not come again. A key so short that it may be cut off is saved with
+  a warning first, and the yes is then a second click. An info icon on the DeepSeek card says what
+  Nebius does with the documents. "Not now" opens the documents without labels, and
+  "Choose an AI" in the top bar leads back. After a choice here, or of Qwen in
+  Settings, every file that is there gets a label. After Cloud in Settings that waits until the
+  user saves a key or sends a chat message.
 - **Labelling progress:** a bar at the top of the file list, with the count and Cancel. While the
-  question before sending is open it says so.
+  question before sending is open it says so. In a small window with no room for the list, the
+  status bar shows the progress and Cancel instead.
 - **File list:** virtualised; columns name, detected type, key date (issue/expiry/period),
   confidence dot, folder. Type-to-filter.
 - **Preview column** ([`specs/preview.md`](specs/preview.md)): closed at start. `Space` opens or
@@ -212,8 +217,7 @@ Principles: minimal chrome, keyboard-first, instant. No branding work in MVP bey
   folder go into the agent input), Open in Quick Look `⌘Y`, Reveal in Finder `⌥⌘R`, Copy/Cut/Paste,
   Copy Path `⌥⌘C`, Rename. ⌘C also puts the files on the macOS pasteboard.
 - **Settings:** owner name, AI ("On this Mac" is Qwen, "Cloud" is DeepSeek at Nebius, ADR 0011), API key
-  (stored in macOS Keychain; not shown for Qwen), telemetry upload on/off (off by default), and a note that zero
-  data retention must be on for the user's own key (§11).
+  (stored in macOS Keychain; not shown for Qwen), and telemetry upload on/off (off by default).
 
 Performance budgets: cold start < 500 ms to first frame; file list scroll 120 fps on 10k rows;
 index of 1,000 text PDFs (excluding model calls) < 10 s.
@@ -503,11 +507,13 @@ direct image classify; small vs large model for classify).
   `docpack` shows no notice and does not ask: `--provider live` sends at once.
 - **Retention:** Nebius keeps inputs and outputs by default (for speculative decoding);
   zero data retention (ZDR) is an opt-in account setting. The owner turns ZDR on before any
-  real document is sent. Settings tells users who bring their own key to turn it on too.
+  real document is sent. The info icon on the DeepSeek card in step 3 tells users: "Nebius may
+  process your documents in another country, and keeps them unless you turn on zero data retention
+  in your Nebius account." Settings does not say it.
 - A new user agrees to sending with "Agree and send my documents", under the card that says "Your
   documents are sent to Nebius." Who has not clicked that gets the first-run notice, also after
   changing from Qwen to Cloud in Settings.
-- The first-run notice and status bar say: "Sent to Nebius (processing location may vary;
+- The first-run notice says: "Sent to Nebius (processing location may vary;
   not retained when zero data retention is on)".
 - **Region:** public Nebius endpoints are "Global", not pinned to the EU; only dedicated
   endpoints are. Accepted risk (ADR 0003); revisit if EU-only processing becomes a requirement.
