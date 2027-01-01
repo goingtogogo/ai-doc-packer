@@ -157,7 +157,8 @@ flowchart TD
 
 ## In the app
 
-- Adding a folder starts indexing and labelling in the background (see above).
+- Adding a folder starts indexing and labelling in the background (see above). For your first
+  folder, labelling starts once you have been asked for your name.
 - Click a file's type tag to pick another type. Labelling never replaces a type you picked.
 - Space or a double-click shows the selected file (all pages of a PDF, or an image) in a column
   next to the list. `↑/↓` moves to the next file, ⤢ makes it fill the window. You can select and

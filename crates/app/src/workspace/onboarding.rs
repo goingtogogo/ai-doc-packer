@@ -1,6 +1,8 @@
 //! The steps a new user sees instead of the documents (spec §6): a folder, then a name.
 //! Nothing is labelled until they are done, so no question can come up behind them.
 
+use std::collections::HashSet;
+
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{AppContext as _, Context, Entity, FocusHandle, Subscription, Window};
 
@@ -17,8 +19,10 @@ pub(super) struct Onboarding {
     /// The step on screen and the one before it, so the papers know where they come from.
     shown: Option<OnboardingStep>,
     came_from: Option<OnboardingStep>,
-    /// The steps are done, but something else still uses the index.
+    /// The steps are done, and the labelling that waited for them has not started yet.
     label_next: bool,
+    /// The app was quit after the first step, so it has to look up which files the user added.
+    resumed: bool,
     /// Has the keyboard in the folder step, so the menu bar finds the window's actions.
     focus: FocusHandle,
     _name_events: Subscription,
@@ -45,6 +49,7 @@ impl Onboarding {
             shown: step,
             came_from: None,
             label_next: false,
+            resumed: step == Some(OnboardingStep::Name),
             focus: cx.focus_handle(),
             _name_events: events,
         }
@@ -113,9 +118,19 @@ impl Workspace {
         self.label_after_onboarding(cx);
     }
 
-    /// Starts the labelling that waited for the steps, as soon as the index is free.
+    /// The files with no label, from a look at the folders: the user added them in the first step.
+    pub(super) fn agree_to_added_files(&mut self, files: &HashSet<String>, cx: &Context<Self>) {
+        if self.onboarding.resumed || self.onboarding_step(cx).is_some() {
+            self.onboarding.resumed = false;
+            self.follower.agree(files.clone());
+        }
+    }
+
+    /// Starts the labelling that waited for the steps, as soon as the index is free and it is
+    /// known which files the user added.
     pub(super) fn label_after_onboarding(&mut self, cx: &mut Context<Self>) {
-        if self.onboarding.label_next && !self.index_in_use(cx) {
+        let waits = self.onboarding.resumed || self.index_in_use(cx);
+        if self.onboarding.label_next && !waits {
             self.onboarding.label_next = false;
             let library = self.library.clone();
             self.classify_within_limit(&library, cx);

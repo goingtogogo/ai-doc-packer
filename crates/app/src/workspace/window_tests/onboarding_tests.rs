@@ -1,5 +1,6 @@
 //! The steps before the documents: a folder, then a name.
 
+use std::collections::HashSet;
 use std::os::unix::fs::PermissionsExt as _;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -8,6 +9,7 @@ use doc_packer_core::provider::{ChatRequest, MockProvider, MockStep, Provider};
 
 use super::*;
 use crate::consent::notice_gate;
+use crate::indexer::check_disk;
 use crate::settings::OnboardingStep;
 
 const NORMAL: f32 = 1040.0;
@@ -88,6 +90,17 @@ impl TestWindow {
             let library = self.workspace.read(cx).library.read(cx);
             library.job().is_some_and(|job| job.classifying)
         })
+    }
+
+    /// The files the user agreed to by adding their folder.
+    fn agreed(&mut self) -> HashSet<String> {
+        let files = self
+            .cx
+            .update(|_, cx| self.workspace.read(cx).follower.within_limit());
+        match files {
+            FilesToLabel::WithinLimit { agreed, .. } => agreed,
+            FilesToLabel::Only(_) => panic!("a batch"),
+        }
     }
 
     /// Long enough for the folder watcher and the wait before new files are labelled.
@@ -172,11 +185,32 @@ fn a_quit_half_way_goes_on_at_the_name(cx: &mut TestAppContext) {
     // The user added this folder, so its files are not "new files" to ask about one by one.
     window.wait_for("the check of the folder", |window| {
         window.time_passes();
-        let files = window
-            .cx
-            .update(|_, cx| window.workspace.read(cx).follower.within_limit());
-        matches!(files, FilesToLabel::WithinLimit { agreed, .. } if agreed.len() == 25)
+        window.agreed().len() == 25
     });
+}
+
+/// Continue can come before the first look at the folders, which tells what the user added.
+#[gpui_kit::test]
+fn a_quick_continue_after_a_restart_still_labels_everything(cx: &mut TestAppContext) {
+    let names: Vec<String> = (0..25).map(|n| format!("{n}.pdf")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let settings = Settings {
+        model: ModelChoice::ThisMac,
+        ..no_folder()
+    };
+    let mut window = TestWindow::first_start(cx, &settings, &names);
+    let folder = window.path_of("");
+    window.choose_folder(folder);
+
+    let mut window = window.restart(cx);
+    window.click("onboarding-continue");
+    assert!(!window.is_labelling() && window.agreed().is_empty());
+    // Without the model on this Mac labelling ends at once, and the footer says so.
+    window.wait_for("labelling", |window| {
+        window.time_passes();
+        !window.status().is_empty()
+    });
+    assert_eq!(window.agreed().len(), 25);
 }
 
 #[gpui_kit::test]
@@ -366,6 +400,54 @@ fn going_back_lets_the_user_choose_again(cx: &mut TestAppContext) {
     window.cx.simulate_path_prompt_response(|_| None);
     window.cx.run_until_parked();
     assert_eq!(window.step(), Some(OnboardingStep::Folder));
+}
+
+/// The user took the first folder back, so none of its files may be labelled.
+#[gpui_kit::test]
+fn the_files_of_a_folder_taken_back_are_forgotten(cx: &mut TestAppContext) {
+    let mut window = TestWindow::first_start(cx, &no_folder(), &["a.pdf"]);
+    let folder = window.path_of("");
+    window.choose_folder(folder);
+    window.click("onboarding-back");
+
+    let other = TempDir::new().unwrap();
+    fs::write(other.path().join("b.pdf"), "b").unwrap();
+    window.choose_folder(other.path().to_path_buf());
+    let library = window
+        .cx
+        .update(|_, cx| window.workspace.read(cx).library.clone());
+    let names: Vec<String> = window.cx.update(|_, cx| {
+        let rows = library.read(cx).rows();
+        rows.iter().map(|row| row.name.clone()).collect()
+    });
+    assert_eq!(names, ["b.pdf"]);
+    let folders = window.saved().folders;
+    let check = check_disk(&db_path(window._dirs[1].path()), &folders).unwrap();
+    assert!(check.matches);
+    assert_eq!(check.unlabelled.len(), 1);
+}
+
+/// The form is not on screen then, but closing the window still asks about it.
+#[gpui_kit::test]
+fn a_form_not_saved_is_asked_about_after_the_last_folder_goes(cx: &mut TestAppContext) {
+    let mut window = TestWindow::with_form(cx, WIDE);
+    window.click_middle(form_tests::NAME);
+    window.type_text("Jordan");
+    let folder = window.path_of("").canonicalize().unwrap();
+    window.cx.update(|_, cx| {
+        let library = window.workspace.read(cx).library.clone();
+        library.update(cx, |library, cx| library.remove_folder(folder, cx));
+    });
+    window.wait_for("the empty list", |window| window.index_is_free());
+    assert_eq!(window.step(), Some(OnboardingStep::Folder));
+    assert!(window.is_unsaved());
+
+    if !window.cx.has_pending_prompt() {
+        assert!(!window.cx.simulate_close());
+    }
+    window.cx.simulate_prompt_answer("Discard");
+    window.cx.run_until_parked();
+    assert!(!window.is_unsaved() && window.cx.simulate_close());
 }
 
 #[gpui_kit::test]
