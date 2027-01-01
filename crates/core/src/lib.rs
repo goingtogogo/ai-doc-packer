@@ -16,6 +16,7 @@ pub mod planner;
 pub mod preview;
 pub mod pricing;
 pub mod provider;
+pub mod qwen_files;
 pub mod rules;
 pub mod telemetry;
 pub mod types;
