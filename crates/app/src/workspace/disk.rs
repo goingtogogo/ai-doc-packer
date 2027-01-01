@@ -161,7 +161,8 @@ impl Workspace {
 
     /// Labels the new files, or lets the footer ask first when there are many.
     fn label_batch(&mut self, unlabelled: HashSet<String>, cx: &mut Context<Self>) {
-        // Not agreed to sending yet: a file dropped in Finder must not open the notice.
+        // No AI chosen, or not agreed to sending yet: a file dropped in Finder must not open
+        // the notice.
         if !self.may_send(cx) {
             return self.follower.drop_batch();
         }
@@ -172,9 +173,12 @@ impl Workspace {
 
     pub(super) fn may_send(&self, cx: &Context<Self>) -> bool {
         let settings = self.library.read(cx).settings();
+        let Some(model) = settings.chosen_model() else {
+            return false;
+        };
         // Offline, or with the model on this Mac, nothing leaves it: nothing to agree to.
         settings.provider_notice_acknowledged
-            || settings.model == ModelChoice::ThisMac
+            || model == ModelChoice::ThisMac
             || self.panel.read(cx).offline_note().is_some()
     }
 

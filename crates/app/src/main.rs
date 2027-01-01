@@ -20,6 +20,7 @@ mod folders;
 mod follow;
 mod footer;
 mod indexer;
+mod key_field;
 mod keymap;
 mod library;
 mod local_model;

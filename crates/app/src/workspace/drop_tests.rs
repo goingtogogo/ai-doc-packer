@@ -10,7 +10,7 @@ use tempfile::TempDir;
 
 use crate::file_list::FileListEvent;
 use crate::library::Library;
-use crate::settings::{Settings, db_path, settings_path};
+use crate::settings::{ModelChoice, ModelSetting, Settings, db_path, settings_path};
 use crate::user_actions::FileAction;
 use crate::workspace::Workspace;
 
@@ -43,6 +43,7 @@ impl Setup {
         let app_data = self.dir.path().join("app-data");
         let settings = Settings {
             folders: vec![self.docs.clone()],
+            model: ModelSetting::Chosen(ModelChoice::Hosted),
             ..Settings::default()
         };
         settings.save(&settings_path(&app_data)).unwrap();

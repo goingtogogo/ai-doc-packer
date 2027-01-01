@@ -17,7 +17,7 @@ use crate::indexer::{IndexJob, run_index};
 use crate::keymap::Quit;
 use crate::preview::OnScreen;
 use crate::preview::test_pdf::{A4, blank_pdf};
-use crate::settings::{Settings, db_path, settings_path};
+use crate::settings::{ModelSetting, Settings, db_path, settings_path};
 
 mod chat_button_tests;
 mod chat_tests;
@@ -88,6 +88,7 @@ impl TestWindow {
         run_index(&db_path(&app_dir), &folders, &IndexJob::default(), None).unwrap();
         let settings = Settings {
             folders,
+            model: ModelSetting::Chosen(ModelChoice::Hosted),
             ..Settings::default()
         };
         settings.save(&settings_path(&app_dir)).unwrap();

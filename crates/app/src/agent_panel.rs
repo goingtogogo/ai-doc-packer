@@ -275,6 +275,17 @@ impl AgentPanel {
     }
 
     #[cfg(test)]
+    pub fn typed(&self, cx: &gpui_kit::App) -> String {
+        self.input.read(cx).value().to_string()
+    }
+
+    /// Every model call is answered by `mock`, which also counts them.
+    #[cfg(test)]
+    pub fn use_mock(&mut self, mock: &doc_packer_core::provider::MockProvider) {
+        self.backend = Backend::Mock(mock.clone());
+    }
+
+    #[cfg(test)]
     pub fn pretend_setup_error(&mut self) {
         self.setup_error = Some("The packs could not be read".to_string());
     }

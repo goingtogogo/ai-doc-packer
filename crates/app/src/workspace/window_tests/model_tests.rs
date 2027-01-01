@@ -8,14 +8,16 @@ impl TestWindow {
         self.cx.run_until_parked();
     }
 
-    fn model(&mut self) -> ModelChoice {
-        self.cx
-            .update(|_, cx| self.workspace.read(cx).library.read(cx).settings().model)
+    fn model(&mut self) -> Option<ModelChoice> {
+        self.cx.update(|_, cx| {
+            let library = self.workspace.read(cx).library.read(cx);
+            library.settings().chosen_model()
+        })
     }
 
-    fn saved_model(&self) -> ModelChoice {
+    fn saved_model(&self) -> Option<ModelChoice> {
         let path = settings_path(self._dirs[1].path());
-        Settings::load(&path).unwrap().model
+        Settings::load(&path).unwrap().chosen_model()
     }
 
     fn chat_remembers(&mut self) -> bool {
@@ -50,19 +52,19 @@ impl TestWindow {
 fn each_change_of_model_is_kept_and_starts_a_new_chat(cx: &mut TestAppContext) {
     let mut window = TestWindow::open(cx, WIDE);
     window.press("cmd-,");
-    assert_eq!(window.model(), ModelChoice::Hosted);
+    assert_eq!(window.model(), Some(ModelChoice::Hosted));
 
     window.talk();
     window.choose("model-this-mac");
-    assert_eq!(window.model(), ModelChoice::ThisMac);
-    assert_eq!(window.saved_model(), ModelChoice::ThisMac);
+    assert_eq!(window.model(), Some(ModelChoice::ThisMac));
+    assert_eq!(window.saved_model(), Some(ModelChoice::ThisMac));
     assert!(!window.chat_remembers());
     window.wait_for("labelling", |window| window.is_free());
 
     // What was said to the model on this Mac must not go to Nebius.
     window.talk();
     window.choose("model-hosted");
-    assert_eq!(window.saved_model(), ModelChoice::Hosted);
+    assert_eq!(window.saved_model(), Some(ModelChoice::Hosted));
     assert!(!window.chat_remembers());
 }
 
@@ -75,12 +77,12 @@ fn the_model_and_the_chat_stay_while_the_app_is_busy(cx: &mut TestAppContext) {
 
     window.choose("model-this-mac");
 
-    assert_eq!(window.model(), ModelChoice::Hosted);
+    assert_eq!(window.model(), Some(ModelChoice::Hosted));
     assert!(window.chat_remembers());
 
     window.pretend_job(None);
     window.choose("model-this-mac");
-    assert_eq!(window.model(), ModelChoice::ThisMac);
+    assert_eq!(window.model(), Some(ModelChoice::ThisMac));
 }
 
 #[gpui_kit::test]

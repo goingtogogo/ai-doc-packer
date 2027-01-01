@@ -1,4 +1,4 @@
-//! The steps before the documents: a folder, then a name.
+//! The steps before the documents: a folder, then a name. The AI is in `ai_step`.
 
 use std::collections::HashSet;
 use std::os::unix::fs::PermissionsExt as _;
@@ -13,11 +13,17 @@ use crate::consent::notice_gate;
 use crate::indexer::check_disk;
 use crate::settings::OnboardingStep;
 
+mod ai_step;
+
 const NORMAL: f32 = 1040.0;
 const SMALLEST: f32 = 700.0;
 
+/// The AI is chosen already, so the name is the last step.
 fn no_folder() -> Settings {
-    Settings::default()
+    Settings {
+        model: ModelSetting::Chosen(ModelChoice::Hosted),
+        ..Settings::default()
+    }
 }
 
 impl TestWindow {
@@ -210,7 +216,7 @@ fn a_quick_continue_after_a_restart_still_labels_everything(cx: &mut TestAppCont
     let names: Vec<String> = (0..25).map(|n| format!("{n}.pdf")).collect();
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
     let settings = Settings {
-        model: ModelChoice::ThisMac,
+        model: ModelSetting::Chosen(ModelChoice::ThisMac),
         ..no_folder()
     };
     let mut window = TestWindow::first_start(cx, &settings, &names);
@@ -254,7 +260,7 @@ fn without_a_name_the_chat_asks_for_it_later(cx: &mut TestAppContext) {
 fn nothing_is_labelled_before_the_last_step(cx: &mut TestAppContext) {
     for model in [ModelChoice::Hosted, ModelChoice::ThisMac] {
         let settings = Settings {
-            model,
+            model: ModelSetting::Chosen(model),
             // Even then: no question would stop it.
             provider_notice_acknowledged: true,
             ..no_folder()
@@ -272,7 +278,7 @@ fn nothing_is_labelled_before_the_last_step(cx: &mut TestAppContext) {
             let (workspace, mut labelling) = (window.workspace.clone(), false);
             window.cx.update(|window, cx| {
                 workspace.update(cx, |workspace, cx| {
-                    workspace.finish_onboarding(window, cx);
+                    workspace.finish_name_step(window, cx);
                     let library = workspace.library.read(cx);
                     labelling = library.job().is_some_and(|job| job.classifying);
                 })
@@ -286,7 +292,7 @@ fn nothing_is_labelled_before_the_last_step(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn labelling_waits_for_the_index_after_the_last_step(cx: &mut TestAppContext) {
     let settings = Settings {
-        model: ModelChoice::ThisMac,
+        model: ModelSetting::Chosen(ModelChoice::ThisMac),
         ..no_folder()
     };
     let mut window = TestWindow::first_start(cx, &settings, &["a.pdf"]);
@@ -391,7 +397,7 @@ fn a_setup_error_shows_after_the_steps(cx: &mut TestAppContext) {
 
     let workspace = window.workspace.clone();
     window.cx.update(|window, cx| {
-        workspace.update(cx, |workspace, cx| workspace.finish_onboarding(window, cx))
+        workspace.update(cx, |workspace, cx| workspace.finish_name_step(window, cx))
     });
     assert!(window.chat_is_on_screen());
 }
@@ -504,7 +510,7 @@ fn back_works_while_the_index_is_in_use(cx: &mut TestAppContext) {
 fn a_locked_folder_does_not_refuse_the_others_later(cx: &mut TestAppContext) {
     let settings = Settings {
         owner_name: "Jordan Sample".into(),
-        model: ModelChoice::ThisMac,
+        model: ModelSetting::Chosen(ModelChoice::ThisMac),
         ..no_folder()
     };
     let mut window = TestWindow::first_start(cx, &settings, &[]);
@@ -530,7 +536,7 @@ fn a_locked_folder_does_not_refuse_the_others_later(cx: &mut TestAppContext) {
 fn a_folder_added_after_the_last_one_went_is_labelled_in_time(cx: &mut TestAppContext) {
     for name in ["", "Jordan Sample"] {
         let settings = Settings {
-            model: ModelChoice::ThisMac,
+            model: ModelSetting::Chosen(ModelChoice::ThisMac),
             ..no_folder()
         };
         let mut window = TestWindow::first_start(cx, &settings, &["a.pdf"]);

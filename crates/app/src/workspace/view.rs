@@ -187,6 +187,7 @@ impl Render for Workspace {
                             .border_color(cx.theme().border)
                             .rounded(cx.theme().radius_lg)
                             .overflow_hidden()
+                            .children(self.labelling_bar(cx))
                             .child(self.file_list.clone())
                     }))
                     .children(preview)
@@ -303,6 +304,13 @@ impl Workspace {
             self.panel
                 .update(cx, |panel, cx| panel.render_new_chat(cx).into_any_element())
         });
+        let no_ai = self.library.read(cx).settings().chosen_model().is_none();
+        let choose_ai = no_ai.then(|| {
+            Button::new("choose-ai")
+                .custom(bar_button_look(cx).foreground(muted))
+                .label("Choose an AI")
+                .on_click(cx.listener(|this, _, window, cx| this.choose_ai(window, cx)))
+        });
 
         // Two parts with the same widths as the columns below, so search ends where the
         // list does while the chat is open.
@@ -356,6 +364,7 @@ impl Workspace {
                     .gap_1()
                     // Ends where the file card does with the chat closed, and stays there.
                     .pr(px(tokens().layout.panel_gap))
+                    .children(choose_ai)
                     .children(new_chat)
                     .child(self.render_chat_button(cx)),
             );
@@ -451,13 +460,12 @@ fn tiles_to_cover(length: f32, tile: f32) -> usize {
 const HOVER_WIDTH: f32 = 600.0;
 const HOVER_WRAPS_AT: usize = 50;
 
-/// The line under the list: progress and Cancel while indexing or classifying, otherwise
-/// the app's last message (if any) and the cost.
+/// The line under the list: progress and Cancel while indexing, otherwise the app's last message
+/// (if any) and the cost.
 #[derive(IntoElement)]
 struct StatusLine {
     library: Entity<Library>,
     file_list: Entity<FileList>,
-    /// Holds the first-run notice a classify run may wait for.
     panel: Entity<AgentPanel>,
     workspace: Entity<Workspace>,
     /// More new files than are labelled without asking.
@@ -503,10 +511,10 @@ impl StatusLine {
         let row = h_flex().w_full().min_h_5().gap_2();
         let library = self.library.read(cx);
         let is_busy = library.footer().is_busy();
-        if let Some(job) = library.job().filter(|job| job.shows_progress()) {
-            let waiting = self.panel.read(cx).notice_waiting();
-            let text = with_busy_answer(job_text(job, waiting), is_busy);
-            // The run stops before its next file, which can take a moment on a large one.
+        // Labelling has a bar over the list.
+        let indexing = library.job().filter(|job| !job.classifying);
+        if let Some(job) = indexing.filter(|job| job.shows_progress()) {
+            let text = with_busy_answer(job_text(job), is_busy);
             let cancel = (!job.stop_requested()).then(|| cancel_button(self.library.clone()));
             return row.child(working_label(text)).children(cancel);
         }
@@ -521,12 +529,10 @@ impl StatusLine {
     }
 }
 
-pub(super) fn job_text(job: &IndexJob, notice_waiting: bool) -> String {
+pub(super) fn job_text(job: &IndexJob) -> String {
     let (walking, done, total) = job.progress();
     if job.stop_requested() {
         "Cancelling".to_string()
-    } else if job.classifying {
-        classify_progress_text(notice_waiting, done, total)
     } else {
         progress_text(walking, done, total)
     }
@@ -664,27 +670,17 @@ fn progress_text(walking: bool, done: usize, total: usize) -> String {
     }
 }
 
-fn classify_progress_text(waiting: bool, done: usize, total: usize) -> String {
-    if waiting {
-        "Waiting for your OK in the chat".to_string()
-    } else if total == 0 {
-        "Looking for new documents".to_string()
-    } else {
-        format!("Labelling {done} of {total}")
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn progress_answers_a_click_that_came_too_early() {
-        let job = IndexJob::classifying();
+        let job = IndexJob::default();
         job.total.store(5, std::sync::atomic::Ordering::Relaxed);
-        let text = |is_busy| with_busy_answer(job_text(&job, false), is_busy);
-        assert_eq!(text(false), "Labelling 0 of 5");
-        assert_eq!(text(true), "Labelling 0 of 5; try again after that");
+        let text = |is_busy| with_busy_answer(job_text(&job), is_busy);
+        assert_eq!(text(false), "Reading 0 of 5 files");
+        assert_eq!(text(true), "Reading 0 of 5 files; try again after that");
         job.request_stop();
         assert_eq!(text(true), "Cancelling; try again after that");
     }
@@ -711,22 +707,5 @@ mod tests {
             "Looking for documents (0 found)"
         );
         assert_eq!(progress_text(false, 3, 7), "Reading 3 of 7 files");
-    }
-
-    #[test]
-    fn classify_progress_asks_for_the_notice_while_it_waits() {
-        assert_eq!(
-            classify_progress_text(true, 0, 5),
-            "Waiting for your OK in the chat"
-        );
-    }
-
-    #[test]
-    fn classify_progress_counts_documents_once_it_knows_how_many() {
-        assert_eq!(
-            classify_progress_text(false, 0, 0),
-            "Looking for new documents"
-        );
-        assert_eq!(classify_progress_text(false, 2, 5), "Labelling 2 of 5");
     }
 }
