@@ -100,7 +100,7 @@ between the rename and saving the log.
   [`filled_slot`](../crates/core/src/agent/tools.rs) calls the rules' own [`pick`](../crates/core/src/picker.rs).
   The AI cannot fill a slot itself: `the_old_forms_are_refused_with_the_right_one`.
 - **The finished plan is checked again.** [`verify`](../crates/core/src/verify.rs) runs every rule and
-  sets each status from the results alone. The AI's reason is kept in a separate field and clears nothing:
+  sets each status from the results alone. The reason shown for a slot is a fixed sentence and clears nothing:
   [`an_expired_passport_is_a_problem_whatever_the_model_says`](../crates/core/src/verify/tests.rs).
 - **An exact file is the user's choice, so it goes in even if a check fails,** with the warning:
   [`an_expired_passport_goes_in_with_its_warning_only_as_an_exact_file`](../crates/core/src/agent/tests.rs).
