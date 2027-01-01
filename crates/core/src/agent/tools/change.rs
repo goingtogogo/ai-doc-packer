@@ -64,7 +64,7 @@ impl Session {
             self.put_in_type(&mut after, *asked, packs, &documents)?;
         }
         for doc in &asked {
-            self.put_in_file(&mut after, doc, packs)?;
+            self.put_in_file(&mut after, doc, packs, &documents)?;
         }
         let changed = differences(&before.items, &after.items, &documents);
         if changed.is_empty() {
@@ -127,16 +127,47 @@ impl Session {
             Some(added) if !known => added,
             _ => &slot,
         };
-        let item = plan_item(slot, &chosen, "The type you asked for.");
         let mut items = plan.items.iter_mut();
         match items.find(|item| item.requirement_id == slot.id) {
-            Some(before) => *before = item,
-            None => plan.items.push(item),
+            Some(before) => {
+                let docs = self.with_kept(before, &chosen, documents);
+                *before = plan_item(slot, &docs, "The type you asked for.");
+            }
+            None => plan
+                .items
+                .push(plan_item(slot, &chosen, "The type you asked for.")),
         }
         Ok(())
     }
 
-    fn put_in_file(&self, plan: &mut Proposal, doc: &PlanDoc, packs: &Packs) -> Result<(), Value> {
+    /// What a slot holds after `new` goes in: only `new`, or next to what `before` had if the
+    /// user is adding. A scan and its PDF are one document, so only the new one stays.
+    fn with_kept<'a>(
+        &self,
+        before: &PlanItem,
+        new: &[&'a PlanDoc],
+        documents: &'a [PlanDoc],
+    ) -> Vec<&'a PlanDoc> {
+        let mut docs: Vec<&PlanDoc> = Vec::new();
+        if adds_to_plan(&self.message) {
+            docs = before
+                .hashes
+                .iter()
+                .filter_map(|hash| documents.iter().find(|doc| &doc.hash == hash))
+                .filter(|old| !new.iter().any(|new| self.same_document(old, new)))
+                .collect();
+        }
+        docs.extend(new);
+        docs
+    }
+
+    fn put_in_file(
+        &self,
+        plan: &mut Proposal,
+        doc: &PlanDoc,
+        packs: &Packs,
+        documents: &[PlanDoc],
+    ) -> Result<(), Value> {
         if plan
             .items
             .iter()
@@ -157,7 +188,8 @@ impl Session {
                 .find(|item| item.requirement_id == slot.id)
             && item.hashes.len() <= 1
         {
-            *item = plan_item(slot, &[doc], "The file you asked for.");
+            let docs = self.with_kept(item, &[doc], documents);
+            *item = plan_item(slot, &docs, "The file you asked for.");
             return Ok(());
         }
         let pack = packs
@@ -170,6 +202,20 @@ impl Session {
         plan.pack = pack;
         Ok(())
     }
+}
+
+/// True for "add my council tax bill too", false for "use my council tax bill instead". Read
+/// from the user's words: `put_in` is the same for both.
+fn adds_to_plan(message: &str) -> bool {
+    let words = plain_words(message);
+    let wrote = |options: &[&str]| words.iter().any(|word| options.contains(&word.as_str()));
+    if wrote(&["instead", "replace", "swap"]) {
+        return false;
+    }
+    let wrote_pair = |pair: [&str; 2]| words.windows(2).any(|words| words == pair);
+    // "The electricity bill is too old" adds nothing.
+    let too = wrote(&["too"]) && !wrote_pair(["too", "old"]);
+    wrote(&["add", "also"]) || wrote_pair(["as", "well"]) || too
 }
 
 /// Repeats what to leave out: told only to build a plan first, the model forgot it, and

@@ -56,6 +56,7 @@ fn session_with(documents: Vec<PlanDoc>, db: Option<IndexDb>, provider: Provider
         as_of: as_of(),
         owner: owner(),
         asked: "Use my old passport".into(),
+        message: "Use my old passport".into(),
         current: None,
         offered_before: Vec::new(),
         db,
@@ -418,6 +419,7 @@ fn session_with_files(files: &[(&str, DocType, &str)]) -> Session {
         as_of: as_of(),
         owner: owner(),
         asked: String::new(),
+        message: String::new(),
         current: None,
         offered_before: Vec::new(),
         db: None,
@@ -1661,6 +1663,224 @@ fn a_change_that_cannot_be_made_leaves_the_plan_alone() {
     assert_eq!(session.proposal(), before);
 }
 
+/// The fixtures plus an electricity bill (d5) and a council tax bill (d6), both new enough.
+fn with_bills() -> Vec<PlanDoc> {
+    let mut documents = documents();
+    for (id, doc_type, issued) in [
+        ("d5", DocType::UtilityBill, "2026-03-01"),
+        ("d6", DocType::CouncilTaxBill, "2026-03-09"),
+    ] {
+        let mut bill = fields(doc_type);
+        bill.issue_date = date(issued);
+        bill.period_end = date("2026-03-31");
+        documents.push(PlanDoc {
+            id: id.into(),
+            hash: format!("hash-{id}"),
+            fields: bill,
+            text: format!("The text of bill {id}"),
+            transcribed: false,
+        });
+    }
+    documents
+}
+
+/// The user writes `asked` while a rental plan shows only the electricity bill.
+fn electricity_session(documents: Vec<PlanDoc>, asked: &str) -> Session {
+    let session = session_asked(documents, asked, &[]);
+    answer(&session, PROPOSE_PACK, json!({"pack_id": "rental"}));
+    if files_of(&session).contains(&"d6".to_string()) {
+        answer(&session, CHANGE_PACK, json!({"take_out": ["d6"]}));
+    }
+    assert_eq!(proof_of_address(&session), ["d5"]);
+    session
+}
+
+fn proof_of_address(session: &Session) -> Vec<String> {
+    let items = session.proposal().unwrap().items;
+    let slot = items
+        .into_iter()
+        .find(|item| item.requirement_id == "proof_of_address");
+    slot.unwrap().doc_ids
+}
+
+#[test]
+fn a_bill_added_too_goes_next_to_the_first_one() {
+    let by_type = json!({"put_in": ["council_tax_bill"]});
+    let by_file = json!({"files": [{"id": "d6", "user_words": "my council tax bill"}]});
+    for call in [by_type, by_file] {
+        for asked in [
+            "add my council tax bill too",
+            "add my council tax bill",
+            "I need my council tax bill as well",
+            "my council tax bill too, please",
+        ] {
+            let session = electricity_session(with_bills(), asked);
+            let changed = answer(&session, CHANGE_PACK, call.clone());
+            assert_eq!(proof_of_address(&session), ["d5", "d6"], "{asked}");
+            assert_eq!(
+                changed["changed"],
+                json!(["put in the council tax bill [d6]"])
+            );
+            assert_eq!(changed["files"]["Proof of address"], json!(["d5", "d6"]));
+            let problems = changed["problems"].to_string();
+            assert!(!problems.contains("Proof of address"), "{problems}");
+        }
+    }
+}
+
+#[test]
+fn a_bill_used_instead_takes_the_place_of_the_first_one() {
+    let by_type = json!({"put_in": ["council_tax_bill"]});
+    let with_take_out = json!({"put_in": ["council_tax_bill"], "take_out": ["utility_bill"]});
+    let by_file = json!({"files": [{"id": "d6", "user_words": "my council tax bill"}]});
+    for call in [by_type, with_take_out, by_file] {
+        for asked in [
+            "use my council tax bill instead",
+            "add my council tax bill instead",
+            "the electricity bill is too old, use my council tax bill",
+        ] {
+            let session = electricity_session(with_bills(), asked);
+            let changed = answer(&session, CHANGE_PACK, call.clone());
+            assert_eq!(proof_of_address(&session), ["d6"], "{asked}");
+            assert_eq!(
+                changed["changed"],
+                json!([
+                    "took out the utility bill [d5]",
+                    "put in the council tax bill [d6]"
+                ])
+            );
+        }
+    }
+}
+
+#[test]
+fn a_bill_added_too_gets_the_same_checks() {
+    let change_bill = |change: fn(&mut DocumentFields)| {
+        let mut documents = with_bills();
+        change(&mut documents.last_mut().unwrap().fields);
+        let session = electricity_session(documents, "add my council tax bill too");
+        let before = session.proposal();
+        let call = json!({"put_in": ["council_tax_bill"]});
+        let refused = answer(&session, CHANGE_PACK, call);
+        assert_eq!(refused["done"], false, "{refused}");
+        assert_eq!(session.proposal(), before);
+        refused["why"].to_string()
+    };
+    let old = change_bill(|bill| bill.issue_date = date("2025-04-01"));
+    assert!(old.contains("1 April 2025"), "{old}");
+    let other_person = change_bill(|bill| bill.person_name = Some("Sam Sample".into()));
+    assert!(
+        other_person.contains("the user has no council tax bill"),
+        "{other_person}"
+    );
+}
+
+#[test]
+fn a_scan_of_the_bill_in_the_plan_is_not_kept_next_to_it() {
+    let mut documents = with_bills();
+    let mut scan = documents[5].clone();
+    scan.id = "d7".into();
+    scan.hash = "hash-d7".into();
+    scan.transcribed = true;
+    documents.push(scan);
+    let session = electricity_session(documents, "add the scan, and my council tax bill too");
+    let scan = json!({"files": [{"id": "d7", "user_words": "the scan"}]});
+    answer(&session, CHANGE_PACK, scan);
+    assert_eq!(proof_of_address(&session), ["d5", "d7"]);
+
+    answer(
+        &session,
+        CHANGE_PACK,
+        json!({"put_in": ["council_tax_bill"]}),
+    );
+    assert_eq!(proof_of_address(&session), ["d5", "d6"]);
+}
+
+/// Indexes one file per bill, with its type and date. The ids follow the file names.
+fn index_bills(db: &IndexDb) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.pdf"), "electricity bytes").unwrap();
+    std::fs::write(dir.path().join("b.pdf"), "council bytes").unwrap();
+    let mut writable = db.reopen().unwrap();
+    writable.reindex(&[dir.path()]).unwrap();
+    for file in writable.current_files().unwrap() {
+        let is_electricity = file.path.ends_with("a.pdf");
+        let bill = &with_bills()[if is_electricity { 4 } else { 5 }];
+        let classification = crate::classify::Classification {
+            fields: bill.fields.clone(),
+            fallback_level: 0,
+            model: "m".into(),
+            prompt_version: None,
+            by_hand: false,
+        };
+        writable
+            .store_classification(&file.hash, &classification)
+            .unwrap();
+    }
+    dir
+}
+
+#[test]
+fn only_the_last_message_says_whether_a_bill_is_added_or_swapped() {
+    let only_electricity = r#"{"take_out": ["council_tax_bill"]}"#;
+    let put_in_council = r#"{"put_in": ["council_tax_bill"]}"#;
+    let put_in_electricity = r#"{"put_in": ["utility_bill"]}"#;
+    let mock = MockProvider::new(vec![
+        turn(
+            "",
+            vec![call("a", PROPOSE_PACK, r#"{"pack_id": "rental"}"#)],
+        ),
+        turn("", vec![call("b", CHANGE_PACK, only_electricity)]),
+        turn("Done.", Vec::new()),
+        turn("", vec![call("c", CHANGE_PACK, put_in_council)]),
+        turn("Done.", Vec::new()),
+        turn("", vec![call("d", CHANGE_PACK, put_in_electricity)]),
+        turn("Done.", Vec::new()),
+        turn("", vec![call("e", CHANGE_PACK, put_in_council)]),
+        turn("Done.", Vec::new()),
+    ]);
+    let (plans, _db) = agent_run(&mock, |agent, db, context| {
+        let _dir = index_bills(db);
+        let mut history = Vec::new();
+        let mut plan: Option<ProposedPack> = None;
+        let mut plans = Vec::new();
+        for message in [
+            "make my rental pack without the council tax bill",
+            "use my council tax bill instead",
+            "add my electricity bill too",
+            "use my council tax bill instead",
+        ] {
+            let trace = TraceContext::new_run(Step::Agent);
+            let chat = Chat {
+                history: &history,
+                plan: plan.as_ref(),
+            };
+            let answer = agent
+                .ask_about_plan(db, context, &chat, message, &trace, &mut |_| {
+                    ControlFlow::Continue(())
+                })
+                .unwrap();
+            history.push(ChatTurn {
+                user: message.into(),
+                assistant: answer.text,
+            });
+            let proposed = answer.proposal.unwrap();
+            let items = proposed.plan.items.iter();
+            plans.push(
+                items
+                    .flat_map(|item| item.doc_ids.clone())
+                    .collect::<Vec<_>>(),
+            );
+            plan = Some(proposed);
+        }
+        plans
+    });
+    assert_eq!(
+        plans,
+        [vec!["d1"], vec!["d2"], vec!["d2", "d1"], vec!["d2"]]
+    );
+}
+
 /// A chat session for what the user wrote.
 fn session_asked(documents: Vec<PlanDoc>, asked: &str, offered_before: &[&str]) -> Session {
     Session::new(SessionInput {
@@ -1671,6 +1891,7 @@ fn session_asked(documents: Vec<PlanDoc>, asked: &str, offered_before: &[&str]) 
         as_of: as_of(),
         owner: owner(),
         asked: asked.into(),
+        message: asked.into(),
         current: None,
         offered_before: offered_before.iter().map(|id| id.to_string()).collect(),
         db: None,
