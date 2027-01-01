@@ -325,6 +325,14 @@ pub fn canonical_folders(chosen: &[PathBuf]) -> anyhow::Result<Vec<PathBuf>> {
         .collect()
 }
 
+/// The same folders, or an error naming the first one that can't be opened.
+pub fn readable_folders(folders: Vec<PathBuf>) -> anyhow::Result<Vec<PathBuf>> {
+    for folder in &folders {
+        std::fs::read_dir(folder).with_context(|| format!("cannot read {}", folder.display()))?;
+    }
+    Ok(folders)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

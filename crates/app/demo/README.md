@@ -16,7 +16,7 @@ cargo build -p doc-packer --release    # with your normal HOME: cargo needs it
 
 DOCS=$(mktemp -d)
 cp fixtures/corpus/v1/jordan/{evisa-status,p60-2025-26,passport}.pdf "$DOCS"
-echo "$DOCS"                           # the folder to add in step 2
+echo "$DOCS"                           # the folder to add in step 1
 
 # A fresh HOME gives the app an empty data folder (index, app.toml).
 DEMO_HOME=$(mktemp -d)
@@ -24,8 +24,8 @@ HOME=$DEMO_HOME AIDM_MOCK_SCRIPT=$PWD/crates/app/demo/mock-chat.json \
   AIDM_AS_OF=2026-12-10 ./target/release/doc-packer
 ```
 
-1. Settings (⌘,): owner name **Jordan Fixture**.
-2. Add the folder printed above (⌘O). In the Open dialog, press ⇧⌘G and paste the path.
+1. **Choose a folder**: in the Open dialog, press ⇧⌘G and paste the path printed above.
+2. Type the name **Jordan Fixture** and press **Continue**.
 3. Ask **When does my passport expire?** The reply gives 1 May 2031 and links to
    `passport.pdf` (Open / Show in Finder). The first message also classifies the 3 files.
 4. Ask **Make a pack with my passport and eVisa**. The reply ends with a Plan card for a

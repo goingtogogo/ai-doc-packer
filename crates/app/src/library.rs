@@ -16,7 +16,7 @@ use crate::folders::{AddedFolder, added_messages, plan_add, skipped_messages, wi
 use crate::footer::{Cause, Footer, FooterMessage};
 use crate::indexer::{
     ClassifyOutcome, ClassifyRun, IndexJob, IndexOutcome, canonical_folders, files_of_added,
-    hashes, read_rows, run_classify, run_sync,
+    hashes, read_rows, readable_folders, run_classify, run_sync,
 };
 use crate::rows::{ListGeneration, Row};
 use crate::settings::{self, ModelChoice, Settings};
@@ -488,7 +488,14 @@ impl Library {
             return self.show_no_data_folder(cx);
         }
         self.footer.start(Cause::FolderList);
-        let new = match canonical_folders(chosen) {
+        let first = self.settings.folders.is_empty();
+        // The first step waits for a folder whose files it can read; later the footer counts
+        // what can't be read.
+        let new = canonical_folders(chosen).and_then(|new| match first {
+            true => readable_folders(new),
+            false => Ok(new),
+        });
+        let new = match new {
             Ok(new) => new,
             Err(err) => {
                 return self.show(folder_not_added(&err), cx);
@@ -517,6 +524,22 @@ impl Library {
         }
         let folders = without(&self.settings.folders, &folder);
         self.start_index(folders, Change::Removed, cx);
+    }
+
+    /// Back from the name step: the folder leaves the list at once, so quitting now can't bring
+    /// it back. Its rows leave the index at the next look at the folders.
+    pub fn take_back_folders(&mut self, cx: &mut Context<Self>) {
+        self.settings.folders.clear();
+        self.settings.onboarding = false;
+        self.save_settings();
+        for cause in [
+            Cause::FolderList,
+            Cause::FoldersRead,
+            Cause::UnreadableItems,
+        ] {
+            self.footer.end(cause);
+        }
+        cx.notify();
     }
 
     /// Re-indexes `folders` (the whole new list) on a background thread. The list is saved
@@ -643,6 +666,10 @@ impl Library {
                 if let Some(message) = FooterMessage::join(messages) {
                     self.footer.add(message);
                 }
+                // The first folder: the name is asked next, unless it is known.
+                if self.settings.folders.is_empty() && !folders.is_empty() {
+                    self.settings.onboarding = self.settings.owner_name.trim().is_empty();
+                }
                 // Before `set_rows`: the file list builds its tree from these folders.
                 self.settings.folders = folders;
                 // ⌘Z must never reach into a folder that was just taken off the list.
@@ -730,6 +757,14 @@ impl Library {
     pub fn save_model(&mut self, model: ModelChoice, cx: &mut Context<Self>) {
         self.footer.end(Cause::Labelling);
         self.settings.model = model;
+        self.save_settings();
+        cx.notify();
+    }
+
+    /// The name step is done. Without a name the chat asks for it later.
+    pub fn finish_onboarding(&mut self, name: String, cx: &mut Context<Self>) {
+        self.settings.owner_name = name;
+        self.settings.onboarding = false;
         self.save_settings();
         cx.notify();
     }
@@ -881,9 +916,8 @@ fn settings_not_read(err: &anyhow::Error) -> FooterMessage {
         Cause::Settings,
         "Your settings can't be read. Point here to see the file.",
         format!(
-            "Your settings can't be read, so your folders and your name are missing. Add them \
-             again (⌘O, and your name in Settings), or correct the file and restart the app. The \
-             reason: {err:#}"
+            "Your settings can't be read, so your folders and your name are missing. Choose your \
+             folders again, or correct the file and restart the app. The reason: {err:#}"
         ),
     )
 }
@@ -906,7 +940,7 @@ fn no_folder_window(err: &str) -> FooterMessage {
 }
 
 fn folder_not_added(err: &anyhow::Error) -> FooterMessage {
-    let next = "check in Finder that it is still there";
+    let next = "check in Finder that it opens";
     failure(Cause::FolderList, "Folder not added", next, err)
 }
 
@@ -1375,7 +1409,7 @@ mod tests {
         let raw = anyhow::anyhow!("raw");
         for (message, next) in [
             (settings_not_saved(&raw), "try again"),
-            (settings_not_read(&raw), "Add them again"),
+            (settings_not_read(&raw), "Choose your folders again"),
             (labelling_not_ready("raw"), "send a message in the chat"),
             (labelling_failure(&raw), "Send a message in the chat"),
             (folder_not_added(&raw), "check in Finder"),

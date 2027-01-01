@@ -378,14 +378,15 @@ fn a_drop_undone_at_once_is_forgotten(cx: &mut TestAppContext) {
     assert_eq!(window.selected(), window.paths(&["a.pdf"]));
 }
 
+/// The onboarding shows then, and asks for a folder itself.
 #[gpui_kit::test]
-fn with_no_folder_the_footer_says_to_add_one(cx: &mut TestAppContext) {
+fn with_no_folder_a_drop_does_nothing(cx: &mut TestAppContext) {
     let mut window = TestWindow::open(cx, WIDE);
     window.remove_the_folder();
     let before = window.files_in_folder();
     let empty = window.empty_space();
     window.drop_at(&Finder::with(&["new.pdf"]), empty);
-    assert_eq!(window.status(), "Add a folder first (⌘O)");
+    assert_eq!(window.status(), "");
     assert_eq!(window.files_in_folder(), before);
 }
 
@@ -599,44 +600,6 @@ fn the_marked_folder_stays_while_the_pointer_is_still(cx: &mut TestAppContext) {
     assert_eq!(window.marked(), window.paths(&["visa"]));
     window.let_go(visa);
     assert!(window.path_of("visa/new.pdf").exists());
-}
-
-#[gpui_kit::test]
-fn a_drop_while_the_first_folder_is_read_says_to_drop_again(cx: &mut TestAppContext) {
-    let mut window = TestWindow::open(cx, WIDE);
-    window.remove_the_folder();
-    let folder = window.path_of("");
-    let empty = window.empty_space();
-    let finder = Finder::with(&["new.pdf"]);
-    let library = window
-        .cx
-        .update(|_, cx| window.workspace.read(cx).library.clone());
-    window
-        .cx
-        .simulate_mouse_move(empty, None, Modifiers::default());
-    // In one step, so the run can't end meanwhile.
-    window.cx.update(|window, cx| {
-        library.update(cx, |library, cx| library.add_chosen(&[folder], cx));
-        window.render_frame(cx);
-        let paths = finder.files();
-        let entered = FileDropEvent::Entered {
-            position: empty,
-            paths,
-        };
-        window.dispatch_event(gpui_kit::PlatformInput::FileDrop(entered), cx);
-        let submit = FileDropEvent::Submit { position: empty };
-        window.dispatch_event(gpui_kit::PlatformInput::FileDrop(submit), cx);
-        window.render_frame(cx);
-        assert!(library.read(cx).is_indexing());
-    });
-    assert!(window.cx.debug_bounds("dropped-too-early").is_some());
-    // Reading to the end would start labelling, which waits for the first-run notice.
-    window.cx.update(|_, cx| {
-        library.update(cx, |library, cx| library.cancel_index(cx));
-    });
-    window.cx.run_until_parked();
-    window.cx.update(|window, cx| window.render_frame(cx));
-    assert!(window.cx.debug_bounds("dropped-too-early").is_none());
 }
 
 /// Whether the index run or the check before it is what sees that the copy is gone.

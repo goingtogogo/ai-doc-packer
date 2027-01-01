@@ -20,6 +20,13 @@ pub enum ModelChoice {
     ThisMac,
 }
 
+/// The steps before the documents show (spec §6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OnboardingStep {
+    Folder,
+    Name,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 // A field missing from the file (an older version wrote it) takes its default.
 #[serde(default)]
@@ -28,6 +35,10 @@ pub struct Settings {
     /// removes rows outside the roots it is given.
     pub folders: Vec<PathBuf>,
     pub owner_name: String,
+    /// The name step is not done yet. In the file only until then, so a file from before the
+    /// onboarding never starts it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub onboarding: bool,
     pub model: ModelChoice,
     /// The user has seen and accepted the first-run notice that documents are sent to the
     /// model provider (spec §11), so it is not shown again.
@@ -47,6 +58,17 @@ impl Settings {
             Err(err) => {
                 Err(err).with_context(|| format!("cannot read settings {}", path.display()))
             }
+        }
+    }
+
+    /// The first step the user has not done; `None` once the onboarding is over.
+    pub fn onboarding_step(&self) -> Option<OnboardingStep> {
+        if self.folders.is_empty() {
+            Some(OnboardingStep::Folder)
+        } else if self.onboarding {
+            Some(OnboardingStep::Name)
+        } else {
+            None
         }
     }
 
@@ -94,6 +116,7 @@ mod tests {
         let settings = Settings {
             folders: vec![PathBuf::from("/tmp/a"), PathBuf::from("/tmp/b")],
             owner_name: "Alex Example".into(),
+            onboarding: true,
             model: ModelChoice::ThisMac,
             provider_notice_acknowledged: true,
             background_colour: Some(62),
@@ -122,6 +145,20 @@ mod tests {
         assert_eq!(settings.model, ModelChoice::Hosted);
         // An older file has no answer stored: the notice shows.
         assert!(!settings.provider_notice_acknowledged);
+    }
+
+    #[test]
+    fn a_file_from_before_the_onboarding_never_starts_it() {
+        let dir = TempDir::new().unwrap();
+        let path = settings_path(dir.path());
+        std::fs::write(&path, "folders = [\"/docs\"]\nowner_name = \"\"\n").unwrap();
+
+        let settings = Settings::load(&path).unwrap();
+
+        assert_eq!(settings.onboarding_step(), None);
+        settings.save(&path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("onboarding"), "{text}");
     }
 
     #[test]
