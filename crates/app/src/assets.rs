@@ -35,7 +35,10 @@ gpui_kit::assets::icon_assets!(
         Sparkles,
         ScanSearch,
         ShieldCheck,
-        Box
+        Box,
+        Cloud,
+        LaptopMinimal,
+        Info
     ]
 );
 

@@ -98,6 +98,9 @@ pub struct AgentPanel {
     /// Why the packs or the backend could not be set up; no message runs then.
     setup_error: Option<String>,
     backend: Backend,
+    /// A mock that asks before sending, as live does.
+    #[cfg(test)]
+    asks_before_mock: bool,
     /// Qwen on this Mac; not started until a run needs it.
     local_model: LocalModel,
     /// The answer to the first-run notice that documents are sent to the provider.
@@ -188,6 +191,8 @@ impl AgentPanel {
             packs,
             setup_error,
             backend,
+            #[cfg(test)]
+            asks_before_mock: false,
             local_model: LocalModel::default(),
             consent: Arc::new(Consent::default()),
             transcript: Transcript::default(),
@@ -218,7 +223,7 @@ impl AgentPanel {
     }
 
     #[cfg(test)]
-    pub fn consent(&self) -> &Consent {
+    pub fn consent(&self) -> &Arc<Consent> {
         &self.consent
     }
 
@@ -275,6 +280,19 @@ impl AgentPanel {
     }
 
     #[cfg(test)]
+    pub fn typed(&self, cx: &gpui_kit::App) -> String {
+        self.input.read(cx).value().to_string()
+    }
+
+    /// Every model call is answered by `mock`, which also counts them. With `asks`, as live with
+    /// the hosted model: the user must agree to sending first.
+    #[cfg(test)]
+    pub fn use_mock(&mut self, mock: &doc_packer_core::provider::MockProvider, asks: bool) {
+        self.backend = Backend::Mock(mock.clone());
+        self.asks_before_mock = asks;
+    }
+
+    #[cfg(test)]
     pub fn pretend_setup_error(&mut self) {
         self.setup_error = Some("The packs could not be read".to_string());
     }
@@ -318,6 +336,10 @@ impl AgentPanel {
     /// Replies come from recordings or a script: what the footer says on hover, or `None`
     /// when live.
     pub fn offline_note(&self) -> Option<&'static str> {
+        #[cfg(test)]
+        if self.asks_before_mock {
+            return None;
+        }
         self.backend.offline_note()
     }
 

@@ -183,9 +183,9 @@ flowchart TD
 | What | Where it goes |
 |---|---|
 | File list, fingerprints, labels, plans, the apply log | A local database on your Mac only, in the data folder above |
-| Document text and pictures | With "On this Mac" chosen in Settings: nowhere, they stay on your Mac. With "Cloud": sent to the AI provider (Nebius) when extracting, classifying and chatting. The app sends nothing until you agree to the first-run notice; the `docpack` command does not ask. Not kept by Nebius only if zero data retention is turned on for your account. The chat panel notes this |
+| Document text and pictures | With "On this Mac" chosen: nowhere, they stay on your Mac. With "Cloud": sent to the AI provider (Nebius) when extracting, classifying and chatting. The app sends nothing until you choose an AI, and nothing to the cloud until you agree to it; the `docpack` command does not ask. Not kept by Nebius only if zero data retention is turned on for your account. The info icon next to "Your documents are sent to Nebius." says this when you choose the AI, and so does the question before sending, if you chose "Cloud" in Settings |
 | Your name from Settings | Used by the rules on your Mac, and told to the chat model so it knows whose documents "my" means |
-| Your API key | macOS Keychain only, set in Settings → API key. Never in a file, a log or an environment variable |
+| Your API key | macOS Keychain only, set when you choose DeepSeek or in Settings → API key. Never in a file, a log or an environment variable |
 | Traces (timings, cost, errors) | Local. They never hold document text, names or file paths |
 | The chat | Kept only while the app is open |
 

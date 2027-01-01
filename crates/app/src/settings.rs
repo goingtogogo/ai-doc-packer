@@ -10,14 +10,26 @@ const SETTINGS_FILE_NAME: &str = "app.toml";
 const DB_FILE_NAME: &str = "index.sqlite";
 
 /// Which AI model reads the documents and answers in the chat.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ModelChoice {
     /// DeepSeek at Nebius, or what `provider.toml` says.
-    #[default]
     Hosted,
     /// Qwen, started by the app (`local_model`).
     ThisMac,
+}
+
+/// The `model` line of the settings file. Until the user has chosen, no model is ever called.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelSetting {
+    /// The onboarding's last step asks.
+    #[default]
+    NotChosen,
+    /// The user said "Not now" there.
+    Later,
+    #[serde(untagged)]
+    Chosen(ModelChoice),
 }
 
 /// The steps before the documents show (spec §6).
@@ -25,6 +37,7 @@ pub enum ModelChoice {
 pub enum OnboardingStep {
     Folder,
     Name,
+    Ai,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -39,7 +52,7 @@ pub struct Settings {
     /// onboarding never starts it.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub onboarding: bool,
-    pub model: ModelChoice,
+    pub model: ModelSetting,
     /// The user has seen and accepted the first-run notice that documents are sent to the
     /// model provider (spec §11), so it is not shown again.
     pub provider_notice_acknowledged: bool,
@@ -52,12 +65,30 @@ impl Settings {
     /// Reads the settings file. A missing file gives empty settings: a fresh install has none.
     pub fn load(path: &Path) -> anyhow::Result<Settings> {
         match std::fs::read_to_string(path) {
-            Ok(text) => toml::from_str(&text)
+            Ok(text) => Settings::from_text(&text)
                 .with_context(|| format!("cannot read settings {}", path.display())),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Settings::default()),
             Err(err) => {
                 Err(err).with_context(|| format!("cannot read settings {}", path.display()))
             }
+        }
+    }
+
+    fn from_text(text: &str) -> anyhow::Result<Settings> {
+        let mut settings: Settings = toml::from_str(text)?;
+        let file: toml::Table = toml::from_str(text)?;
+        // From before the app had a choice of models: DeepSeek is what this user has.
+        if !file.contains_key("model") && !settings.folders.is_empty() {
+            settings.model = ModelSetting::Chosen(ModelChoice::Hosted);
+        }
+        Ok(settings)
+    }
+
+    /// The model the user chose. `None`: nothing may be sent to any model.
+    pub fn chosen_model(&self) -> Option<ModelChoice> {
+        match self.model {
+            ModelSetting::Chosen(model) => Some(model),
+            ModelSetting::NotChosen | ModelSetting::Later => None,
         }
     }
 
@@ -67,6 +98,8 @@ impl Settings {
             Some(OnboardingStep::Folder)
         } else if self.onboarding {
             Some(OnboardingStep::Name)
+        } else if self.model == ModelSetting::NotChosen {
+            Some(OnboardingStep::Ai)
         } else {
             None
         }
@@ -117,7 +150,7 @@ mod tests {
             folders: vec![PathBuf::from("/tmp/a"), PathBuf::from("/tmp/b")],
             owner_name: "Alex Example".into(),
             onboarding: true,
-            model: ModelChoice::ThisMac,
+            model: ModelSetting::Chosen(ModelChoice::ThisMac),
             provider_notice_acknowledged: true,
             background_colour: Some(62),
             background_grain: Some(0),
@@ -142,7 +175,8 @@ mod tests {
         assert_eq!(settings.owner_name, "Alex Example");
         assert!(settings.folders.is_empty());
         assert_eq!(settings.background_colour, None);
-        assert_eq!(settings.model, ModelChoice::Hosted);
+        // No folder, so this user never had anything read.
+        assert_eq!(settings.model, ModelSetting::NotChosen);
         // An older file has no answer stored: the notice shows.
         assert!(!settings.provider_notice_acknowledged);
     }
@@ -159,6 +193,65 @@ mod tests {
         settings.save(&path).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(!text.contains("onboarding"), "{text}");
+    }
+
+    #[test]
+    fn an_older_file_keeps_its_model_and_everything_else() {
+        let dir = TempDir::new().unwrap();
+        let path = settings_path(dir.path());
+        let rest = "folders = [\"/docs\", \"/more\"]\nowner_name = \"Alex Example\"\n\
+                    background_colour = 40\n";
+        let models = [
+            ("", ModelChoice::Hosted),
+            ("model = \"hosted\"\n", ModelChoice::Hosted),
+            ("model = \"this_mac\"\n", ModelChoice::ThisMac),
+        ];
+        let answers = [
+            ("", false),
+            ("provider_notice_acknowledged = false\n", false),
+            ("provider_notice_acknowledged = true\n", true),
+        ];
+        for (model_line, model) in models {
+            for (answer_line, agreed) in answers {
+                let text = format!("{rest}{model_line}{answer_line}");
+                std::fs::write(&path, &text).unwrap();
+                let settings = Settings::load(&path).unwrap();
+                let expected = Settings {
+                    folders: vec![PathBuf::from("/docs"), PathBuf::from("/more")],
+                    owner_name: "Alex Example".into(),
+                    model: ModelSetting::Chosen(model),
+                    provider_notice_acknowledged: agreed,
+                    background_colour: Some(40),
+                    ..Settings::default()
+                };
+                assert_eq!(settings, expected, "{text}");
+                assert_eq!(settings.onboarding_step(), None, "{text}");
+                settings.save(&path).unwrap();
+                assert_eq!(Settings::load(&path).unwrap(), expected, "{text}");
+            }
+        }
+    }
+
+    /// Or a user who has not chosen would get DeepSeek after a restart.
+    #[test]
+    fn no_choice_yet_is_still_no_choice_after_a_restart() {
+        let dir = TempDir::new().unwrap();
+        let path = settings_path(dir.path());
+        for (model, step) in [
+            (ModelSetting::NotChosen, Some(OnboardingStep::Ai)),
+            (ModelSetting::Later, None),
+        ] {
+            let settings = Settings {
+                folders: vec![PathBuf::from("/docs")],
+                model,
+                ..Settings::default()
+            };
+            settings.save(&path).unwrap();
+            let loaded = Settings::load(&path).unwrap();
+            assert_eq!(loaded, settings);
+            assert_eq!(loaded.chosen_model(), None);
+            assert_eq!(loaded.onboarding_step(), step);
+        }
     }
 
     #[test]

@@ -32,6 +32,14 @@ const fn pose(x: f32, y: f32, turn: f32) -> Pose {
     Pose { x, y, turn }
 }
 
+/// The folder is a little lower in the last step, so the papers show over it.
+fn folder_top(step: OnboardingStep) -> f32 {
+    match step {
+        OnboardingStep::Folder | OnboardingStep::Name => 42.0,
+        OnboardingStep::Ai => 58.0,
+    }
+}
+
 /// The papers in the order they are drawn: the last one is in front and gets the name.
 fn poses(step: OnboardingStep) -> [Pose; 4] {
     match step {
@@ -48,6 +56,13 @@ fn poses(step: OnboardingStep) -> [Pose; 4] {
             pose(34.0, -2.0, 8.0),
             pose(14.0, -8.0, 3.0),
             pose(-8.0, -26.0, 0.0),
+        ],
+        // Fanned out over the folder.
+        OnboardingStep::Ai => [
+            pose(-105.0, 6.0, -12.0),
+            pose(-37.0, -12.0, -4.0),
+            pose(37.0, -12.0, 4.0),
+            pose(105.0, 6.0, 12.0),
         ],
     }
 }
@@ -69,55 +84,62 @@ pub(super) fn drawing(
     came_from: Option<OnboardingStep>,
     name: SharedString,
 ) -> Div {
-    let to = poses(step);
-    let papers = div().absolute().inset_0();
-    let papers = match came_from {
+    let all = div().absolute().inset_0();
+    let all = match came_from {
         Some(from) => {
-            let from = poses(from);
             let animation = Animation::new(MOVE).with_easing(cubic_bezier(0.2, 0.8, 0.2, 1.0));
             // Its own id for each step, so every change of step moves them.
             let id = ("papers", step as usize);
-            papers
-                .with_animation(id, animation, move |papers, done| {
-                    with_papers(papers, from, to, done, &name)
-                })
-                .into_any_element()
+            all.with_animation(id, animation, move |all, done| {
+                folder_and_papers(all, from, step, done, &name)
+            })
+            .into_any_element()
         }
-        None => with_papers(papers, to, to, 1.0, &name).into_any_element(),
+        None => folder_and_papers(all, step, step, 1.0, &name).into_any_element(),
     };
     div()
         .relative()
         .flex_shrink_0()
         .w(px(420.0))
         .h(px(178.0))
-        .child(folder(FOLDER_BACK))
-        .child(papers)
-        .child(folder(FOLDER_FRONT))
+        .child(all)
 }
 
-fn folder(picture: &'static str) -> impl IntoElement {
+fn folder(picture: &'static str, top: f32) -> impl IntoElement {
     img(picture)
         .absolute()
         .left(px(130.0))
-        .top(px(42.0))
+        .top(px(top))
         .w(px(160.0))
         .h(px(126.0))
 }
 
-fn with_papers(papers: Div, from: [Pose; 4], to: [Pose; 4], done: f32, name: &SharedString) -> Div {
+fn folder_and_papers(
+    all: Div,
+    from: OnboardingStep,
+    step: OnboardingStep,
+    done: f32,
+    name: &SharedString,
+) -> Div {
+    let top = folder_top(from) + (folder_top(step) - folder_top(from)) * done;
+    let (from, to) = (poses(from), poses(step));
     let last = to.len() - 1;
-    papers.children((0..to.len()).map(|ix| {
+    let papers = (0..to.len()).map(|ix| {
         let paper = paper(between(from[ix], to[ix], done));
         let paper = paper.when(ix == last, |paper| {
             paper.debug_selector(|| "front-paper".into())
         });
-        // GPUI can't turn text, so the name waits until the paper is straight.
-        if ix == last && done >= 1.0 && !name.is_empty() {
+        // GPUI can't turn text, so the name shows only on a straight paper.
+        let is_straight = done >= 1.0 && to[ix].turn == 0.0;
+        if ix == last && is_straight && !name.is_empty() {
             paper.child(name_on_paper(name.clone()))
         } else {
             paper
         }
-    }))
+    });
+    all.child(folder(FOLDER_BACK, top))
+        .children(papers)
+        .child(folder(FOLDER_FRONT, top))
 }
 
 fn paper(pose: Pose) -> Div {

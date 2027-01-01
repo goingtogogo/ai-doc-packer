@@ -24,19 +24,24 @@ CLI indexed from other folders are dropped on the app's next run.
   type), filtering and selection.
 - `src/preview.rs` and `src/preview/`: the preview column, its drawing threads and the cache of
   drawn pages. Core's `preview` module does the drawing.
-- `src/workspace/onboarding.rs`: the steps before the documents (folder, name), and the labelling
-  that waits for them. `onboarding/view.rs` draws a step, `onboarding/drawing.rs` the folder and
-  its moving papers.
+- `src/workspace/onboarding.rs`: the steps before the documents (folder, name, AI), and the
+  labelling that waits for them. `onboarding/view.rs` draws a step, `onboarding/ai_step.rs` the two
+  AI cards, `onboarding/drawing.rs` the folder and its moving papers.
+- `src/workspace/labelling_bar.rs`: the labelling progress over the file list.
+- `src/key_field.rs`: the API key's text box and its Keychain calls, for Settings and the AI step.
+  Tests get a Keychain in memory.
 - `src/workspace/unsaved_form.rs`: saving a filled form, and the question before leaving one.
   `src/quit_event.rs`: Quit from the Dock and logging out ask too.
-- `src/settings.rs`: `app.toml` (folders, owner name and aliases), and which onboarding step is next.
+- `src/settings.rs`: `app.toml` (folders, owner name and aliases, the AI), and which onboarding
+  step is next. No AI chosen is a state of its own (`ModelSetting`): then no model is called.
 - `src/agent_panel.rs`: step indicators, streamed text, the image notice and the Plan
   card. Its pack buttons are drawn in the top bar.
 - `src/pipeline.rs`: index → classify → plan → verify on a background thread, using
   core directly. Only unclassified files are sent to the model. In live mode, the first
   model call waits for the first-run notice (`notice_gate`, a `Provider::with_before_send`
   hook); accepting it is stored in
-  `app.toml` (`provider_notice_acknowledged`), so it shows once.
+  `app.toml` (`provider_notice_acknowledged`), so it shows once. "Agree and send my documents" in
+  the AI step stores the same.
   A model on this Mac gets no notice and no key: nothing is sent out. `local_model.rs` starts
   Qwen when a run needs it and stops it with the app (ADR 0011).
   The last plan shown goes with the next message, so the user can change it by chat.

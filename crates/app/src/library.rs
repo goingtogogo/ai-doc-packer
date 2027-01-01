@@ -19,7 +19,7 @@ use crate::indexer::{
     hashes, read_rows, readable_folders, run_classify, run_sync,
 };
 use crate::rows::{ListGeneration, Row};
-use crate::settings::{self, ModelChoice, Settings};
+use crate::settings::{self, ModelChoice, ModelSetting, Settings};
 use crate::user_actions::{
     FileAction, Moved, action_failure, clean_up, count_text, failure, is_busy, new_path,
     run_action, undo, undo_failure,
@@ -30,6 +30,8 @@ use crate::user_actions::{
 pub enum NotReady {
     Wait(String),
     Broken(String),
+    /// No AI chosen yet: the window shows the choice.
+    NeedsAi,
     /// No owner name yet: the chat asks for it in place.
     NeedsOwner,
 }
@@ -39,7 +41,7 @@ impl NotReady {
     fn text(&self) -> &str {
         match self {
             NotReady::Wait(text) | NotReady::Broken(text) => text,
-            NotReady::NeedsOwner => "",
+            NotReady::NeedsAi | NotReady::NeedsOwner => "",
         }
     }
 }
@@ -230,12 +232,12 @@ impl Library {
     }
 
     /// The app data folder, the chosen model and whether the first-run notice was accepted: what
-    /// the panel needs to build a [`ClassifyRun`].
+    /// the panel needs to build a [`ClassifyRun`]. `None` until the user has chosen a model.
     pub fn classify_settings(&self) -> Option<(PathBuf, ModelChoice, bool)> {
         let paths = self.paths.as_ref()?;
         Some((
             paths.dir.clone(),
-            self.settings.model,
+            self.settings.chosen_model()?,
             self.settings.provider_notice_acknowledged,
         ))
     }
@@ -756,15 +758,36 @@ impl Library {
     /// The old model's labelling problem says nothing about the new one, so it goes.
     pub fn save_model(&mut self, model: ModelChoice, cx: &mut Context<Self>) {
         self.footer.end(Cause::Labelling);
-        self.settings.model = model;
+        self.settings.model = ModelSetting::Chosen(model);
+        self.save_settings();
+        cx.notify();
+    }
+
+    /// "Agree and send my documents", with a key stored: the yes of the first-run notice and the
+    /// hosted model, saved together.
+    pub fn agree_to_cloud(&mut self, cx: &mut Context<Self>) {
+        self.settings.provider_notice_acknowledged = true;
+        self.save_model(ModelChoice::Hosted, cx);
+    }
+
+    /// "Not now" in the AI step.
+    pub fn choose_later(&mut self, cx: &mut Context<Self>) {
+        self.settings.model = ModelSetting::Later;
         self.save_settings();
         cx.notify();
     }
 
     /// The name step is done. Without a name the chat asks for it later.
-    pub fn finish_onboarding(&mut self, name: String, cx: &mut Context<Self>) {
+    pub fn finish_name_step(&mut self, name: String, cx: &mut Context<Self>) {
         self.settings.owner_name = name;
         self.settings.onboarding = false;
+        self.save_settings();
+        cx.notify();
+    }
+
+    /// Back from the AI step.
+    pub fn back_to_name(&mut self, cx: &mut Context<Self>) {
+        self.settings.onboarding = true;
         self.save_settings();
         cx.notify();
     }
@@ -823,6 +846,9 @@ impl Library {
                 "The app data folder is not available; see the status line.".into(),
             ));
         };
+        let Some(model) = self.settings.chosen_model() else {
+            return Err(NotReady::NeedsAi);
+        };
         // One writer at a time: the run re-indexes the same database.
         if let Some(job) = &self.job {
             let step = if job.classifying {
@@ -854,7 +880,7 @@ impl Library {
                 aliases: Vec::new(),
             },
             app_dir: paths.dir.clone(),
-            model: self.settings.model,
+            model,
             notice_acknowledged: self.settings.provider_notice_acknowledged,
         })
     }
@@ -1146,6 +1172,7 @@ mod tests {
         Settings {
             folders: vec![PathBuf::from("/docs")],
             owner_name: "Alex Example".into(),
+            model: ModelSetting::Chosen(ModelChoice::Hosted),
             ..Settings::default()
         }
     }
@@ -1471,9 +1498,34 @@ mod tests {
         });
         assert_eq!(no_owner.run_settings().unwrap_err(), NotReady::NeedsOwner);
 
+        for model in [ModelSetting::NotChosen, ModelSetting::Later] {
+            let no_ai = library(Settings {
+                owner_name: String::new(),
+                model,
+                provider_notice_acknowledged: true,
+                ..ready_settings()
+            });
+            // Before the name, as the name is of no use without an AI.
+            assert_eq!(no_ai.run_settings().unwrap_err(), NotReady::NeedsAi);
+            assert!(no_ai.classify_settings().is_none());
+        }
+
         let ready = library(ready_settings()).run_settings().unwrap();
         assert_eq!(ready.db_path, PathBuf::from("/data/index.sqlite"));
         assert_eq!(ready.owner.name, "Alex Example");
+    }
+
+    /// The runs ask before sending only if this says so.
+    #[test]
+    fn the_runs_get_the_saved_yes_or_no() {
+        for agreed in [true, false] {
+            let library = library(Settings {
+                provider_notice_acknowledged: agreed,
+                ..ready_settings()
+            });
+            assert_eq!(library.classify_settings().unwrap().2, agreed);
+            assert_eq!(library.run_settings().unwrap().notice_acknowledged, agreed);
+        }
     }
 
     #[test]

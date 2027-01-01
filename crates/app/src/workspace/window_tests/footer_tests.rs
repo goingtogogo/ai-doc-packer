@@ -329,7 +329,7 @@ fn the_question_stays_where_it_is(cx: &mut TestAppContext) {
         .update(|_, cx| window.workspace.read(cx).library.clone());
     let during = window.cx.update(|window, cx| {
         library.update(cx, |library, cx| {
-            library.pretend_job(Some(IndexJob::classifying()), cx)
+            library.pretend_job(Some(IndexJob::default()), cx)
         });
         assert!(library.read(cx).shows_progress());
         window.render_frame(cx);
@@ -338,7 +338,7 @@ fn the_question_stays_where_it_is(cx: &mut TestAppContext) {
     assert_eq!(during, quiet, "with progress");
 }
 
-/// While progress shows, there is no other place for the answer.
+/// The footer shows the answer, also while the bar over the list shows progress.
 #[gpui_kit::test]
 fn a_click_during_progress_is_answered_until_it_ends(cx: &mut TestAppContext) {
     let mut window = TestWindow::open(cx, WIDE);
@@ -390,4 +390,77 @@ fn a_click_during_another_file_action_is_answered(cx: &mut TestAppContext) {
     });
     window.wait_for("the rename", |window| !window.is_acting());
     assert_eq!(window.footer(), "Renamed");
+}
+
+/// Labelling has its own bar over the list, so the footer still has room for messages.
+#[gpui_kit::test]
+fn labelling_shows_over_the_list_and_can_be_cancelled(cx: &mut TestAppContext) {
+    let mut window = TestWindow::open(cx, WIDE);
+    window.show(not_copied());
+    let library = window
+        .cx
+        .update(|_, cx| window.workspace.read(cx).library.clone());
+    let labels = |window: &mut TestWindow, done: usize, total: usize| {
+        let job = IndexJob::classifying();
+        job.done.store(done, std::sync::atomic::Ordering::Relaxed);
+        job.total.store(total, std::sync::atomic::Ordering::Relaxed);
+        window.cx.update(|window, cx| {
+            library.update(cx, |library, cx| library.pretend_job(Some(job), cx));
+            window.render_frame(cx);
+        });
+    };
+    // No file needs a label, so the list must not move.
+    labels(&mut window, 0, 0);
+    assert!(window.cx.debug_bounds("labelling-bar").is_none());
+
+    labels(&mut window, 3, 12);
+    let bar = window.bounds("labelling-bar");
+    let card = window.bounds("file-card");
+    assert!(bar.top() - card.top() <= px(1.0) && bar.right() <= card.right());
+    let done = window.bounds("labelling-done");
+    assert!((done.size.width * 4.0 - (bar.size.width - px(36.0))).abs() < px(1.0));
+    assert!(window.bounds("footer-text").size.width > px(0.0));
+    assert_eq!(window.footer(), "Not copied");
+    let in_footer = |window: &mut TestWindow| {
+        window.cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.try_find("cancel-index").is_some()
+        })
+    };
+    assert!(!in_footer(&mut window));
+
+    window.click("cancel-labelling");
+    let stops = window.cx.update(|window, cx| {
+        window.render_frame(cx);
+        let stops = library
+            .read(cx)
+            .job()
+            .is_some_and(|job| job.stop_requested());
+        stops && window.try_find("cancel-labelling").is_none()
+    });
+    assert!(stops);
+}
+
+/// With the chat and the preview open, a narrow window has no room for the list and its bar.
+#[gpui_kit::test]
+fn labelling_can_be_cancelled_while_the_list_is_hidden(cx: &mut TestAppContext) {
+    let mut window = TestWindow::open_with_chat(cx, SMALL);
+    assert_eq!(window.columns().list, None);
+    let library = window
+        .cx
+        .update(|_, cx| window.workspace.read(cx).library.clone());
+    window.cx.update(|window, cx| {
+        let job = IndexJob::classifying();
+        job.total.store(12, std::sync::atomic::Ordering::Relaxed);
+        library.update(cx, |library, cx| library.pretend_job(Some(job), cx));
+        window.render_frame(cx);
+    });
+    window.click("cancel-index");
+    let stops = window.cx.update(|_, cx| {
+        library
+            .read(cx)
+            .job()
+            .is_some_and(|job| job.stop_requested())
+    });
+    assert!(stops);
 }

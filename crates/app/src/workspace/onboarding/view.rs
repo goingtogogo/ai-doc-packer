@@ -18,9 +18,9 @@ use crate::ui::{bar_button_look, dark_button};
 use crate::workspace::Workspace;
 use crate::workspace::view::{background, cancel_button, footer_text, job_text, working_label};
 
-/// The height of the buttons and the text box.
-const CONTROL: f32 = 38.0;
-const WIDEST: f32 = 672.0;
+/// The height of the buttons and the text boxes.
+pub(super) const CONTROL: f32 = 38.0;
+pub(super) const WIDEST: f32 = 672.0;
 
 const NEXT: [(AssetIcon, &str); 3] = [
     (
@@ -59,10 +59,16 @@ impl Workspace {
                 "Each document is checked against it, so nobody else's ends up in your pack.",
                 self.name_controls(cx),
             ),
+            OnboardingStep::Ai => (
+                3,
+                "Choose how Doc Packer thinks",
+                "It reads your documents to label them and find the right ones. You can change this later.",
+                self.ai_controls(window, cx),
+            ),
         };
         let name = match step {
             OnboardingStep::Folder => SharedString::default(),
-            OnboardingStep::Name => self.onboarding.name.read(cx).value(),
+            OnboardingStep::Name | OnboardingStep::Ai => self.onboarding.name.read(cx).value(),
         };
         let muted = cx.theme().muted_foreground;
         let content = v_flex()
@@ -99,8 +105,10 @@ impl Workspace {
                     .w_full()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .track_scroll(&self.onboarding.scroll)
                     .child(content),
             )
+            .children((step == OnboardingStep::Ai).then(|| self.not_now(cx)))
             .child(
                 h_flex()
                     .debug_selector(|| "onboarding-step".into())
@@ -124,7 +132,10 @@ impl Workspace {
                 .accessibility_label("Back")
                 .tooltip("Back")
                 .ml(px(10.0))
-                .on_click(cx.listener(|this, _, _, cx| this.back_to_folder(cx)))
+                .on_click(cx.listener(move |this, _, window, cx| match step {
+                    OnboardingStep::Ai => this.back_from_ai(window, cx),
+                    _ => this.back_to_folder(cx),
+                }))
         });
         TitleBar::new()
             .h(px(tokens().layout.top_bar_height))
@@ -185,9 +196,7 @@ impl Workspace {
                     .h(px(CONTROL))
                     .px(px(15.0))
                     .label("Continue")
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.finish_onboarding(window, cx)),
-                    ),
+                    .on_click(cx.listener(|this, _, window, cx| this.finish_name_step(window, cx))),
             )
             .into_any_element()
     }

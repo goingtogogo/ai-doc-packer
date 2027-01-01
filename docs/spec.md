@@ -145,15 +145,29 @@ Principles: minimal chrome, keyboard-first, instant. No branding work in MVP bey
 
 - **Single window:** the file list, with a preview column and the chat to its right when they
   are open. The list and the preview take the space of a closed chat.
-- **Onboarding:** with no folder added, the window shows only this, step by step: the folder, then
-  the name on the documents (saved as the owner name; it can be left empty, and the chat asks
-  later). One drawing runs through the steps, and its papers move between them, unless macOS is set
-  to reduce motion. "Step 1 of 3" is at the bottom; from step 2 an arrow goes back and takes the
-  folder off the app's list (nothing on disk changes). Choosing the AI will be step 3; until then step 2 opens the
-  documents. Someone who quits half-way goes on at the first step not done (`onboarding` in
-  `app.toml`), a saved name skips step 2, and someone who has a folder never sees it. Nothing is
-  labelled or sent before the last step, so the question before sending comes right after it. Only
-  Full Screen and, in step 1, `⌘O` work meanwhile. Removing the last folder brings step 1 back.
+- **Onboarding:** with no folder added, the window shows only this, step by step: the folder, the
+  name on the documents (saved as the owner name; it can be left empty, and the chat asks
+  later), then the AI. One drawing runs through the steps, and its papers move between them, unless macOS is set
+  to reduce motion. "Step 1 of 3" is at the bottom, and from step 2 an arrow goes back; from step 2
+  to 1 it takes the folder off the app's list (nothing on disk changes). Someone who quits half-way
+  goes on at the first step not done (`onboarding` and `model` in `app.toml`), a saved name skips
+  step 2, and an AI chosen before skips step 3. An `app.toml` with a folder and no `model` is from
+  before step 3 and means Cloud. Only Full Screen and, in step 1, `⌘O` work meanwhile. Removing the
+  last folder brings step 1 back.
+- **Choosing the AI (step 3):** two cards, Qwen on this Mac (recommended) and DeepSeek in the
+  cloud. Until one is chosen no model is called: nothing is labelled, and a chat message or a pack
+  button leads to the cards. "Use Qwen" starts labelling at once, or says under the cards which
+  files are missing. "Use DeepSeek" shows the key field, if no key is stored yet, and "Agree and
+  send my documents". That click, with the key in Keychain, is the yes to sending (§11), so the
+  question before sending does not come again. A key so short that it may be cut off is saved with
+  a warning first, and the yes is then a second click. An info icon on the DeepSeek card says what
+  Nebius does with the documents. "Not now" opens the documents without labels, and
+  "Choose an AI" in the top bar leads back. After a choice here, or of Qwen in
+  Settings, every file that is there gets a label. After Cloud in Settings that waits until the
+  user saves a key or sends a chat message.
+- **Labelling progress:** a bar at the top of the file list, with the count and Cancel. While the
+  question before sending is open it says so. In a small window with no room for the list, the
+  status bar shows the progress and Cancel instead.
 - **File list:** virtualised; columns name, detected type, key date (issue/expiry/period),
   confidence dot, folder. Type-to-filter.
 - **Preview column** ([`specs/preview.md`](specs/preview.md)): closed at start. `Space` opens or
@@ -179,7 +193,7 @@ Principles: minimal chrome, keyboard-first, instant. No branding work in MVP bey
   includes our estimates for stopped calls), with a dot when a fallback answered; model in
   use, fallback and last request latency on hover.
   Mock or replay: a grey "Offline", with the mode on hover, as nothing is sent or spent.
-  Progress (with Cancel) while indexing or classifying, and one short message worth reading
+  Progress (with Cancel) while indexing, and one short message worth reading
   (an empty folder, an error); names, reasons and what to do are on hover in full. A problem
   shows before a success and stays until it is over or the user tries again. Where a kept
   file is stays on hover until they quit, and shows again when there is nothing else to say.
@@ -201,8 +215,7 @@ Principles: minimal chrome, keyboard-first, instant. No branding work in MVP bey
   folder go into the agent input), Open in Quick Look `⌘Y`, Reveal in Finder `⌥⌘R`, Copy/Cut/Paste,
   Copy Path `⌥⌘C`, Rename. ⌘C also puts the files on the macOS pasteboard.
 - **Settings:** owner name, AI ("On this Mac" is Qwen, "Cloud" is DeepSeek at Nebius, ADR 0011), API key
-  (stored in macOS Keychain; not shown for Qwen), telemetry upload on/off (off by default), and a note that zero
-  data retention must be on for the user's own key (§11).
+  (stored in macOS Keychain; not shown for Qwen), and telemetry upload on/off (off by default).
 
 Performance budgets: cold start < 500 ms to first frame; file list scroll 120 fps on 10k rows;
 index of 1,000 text PDFs (excluding model calls) < 10 s.
@@ -484,16 +497,21 @@ direct image classify; small vs large model for classify).
 
 - Only folders the user adds are read, and files the user drags in from Finder. The folders
   are watched for changes only while the app is open.
-- New files found this way are sent for labelling only if the user has accepted the first-run
-  notice. For more than 20 at once, the app asks first.
+- New files found this way are sent for labelling only if the user has chosen an AI and, for
+  the cloud, agreed to sending. For more than 20 at once, the app asks first.
 - With the model on this Mac (ADR 0011) document content never leaves the computer.
 - Otherwise document content goes to the configured model provider; the app says so on first run and
   shows the provider in the status bar. Text is preferred over images where a text layer exists.
   `docpack` shows no notice and does not ask: `--provider live` sends at once.
 - **Retention:** Nebius keeps inputs and outputs by default (for speculative decoding);
   zero data retention (ZDR) is an opt-in account setting. The owner turns ZDR on before any
-  real document is sent. Settings tells users who bring their own key to turn it on too.
-- The first-run notice and status bar say: "Sent to Nebius (processing location may vary;
+  real document is sent. The info icon on the DeepSeek card in step 3 tells users: "Nebius may
+  process your documents in another country, and keeps them unless you turn on zero data retention
+  in your Nebius account." Settings does not say it.
+- A new user agrees to sending with "Agree and send my documents", under the card that says "Your
+  documents are sent to Nebius." Who has not clicked that gets the first-run notice, also after
+  changing from Qwen to Cloud in Settings.
+- The first-run notice says: "Sent to Nebius (processing location may vary;
   not retained when zero data retention is on)".
 - **Region:** public Nebius endpoints are "Global", not pinned to the EU; only dedicated
   endpoints are. Accepted risk (ADR 0003); revisit if EU-only processing becomes a requirement.

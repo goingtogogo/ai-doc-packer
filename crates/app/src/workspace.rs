@@ -26,6 +26,7 @@ use crate::watch;
 
 mod columns;
 mod disk;
+mod labelling_bar;
 mod onboarding;
 mod unsaved_form;
 mod view;
@@ -127,6 +128,7 @@ impl Workspace {
     ) -> Self {
         let saved = library.read(cx).settings();
         let first_step = saved.onboarding_step();
+        let saved_name = saved.owner_name.clone();
         let appearance = cx
             .global::<Appearance>()
             .with_saved(saved.background_colour, saved.background_grain);
@@ -175,7 +177,7 @@ impl Workspace {
                 }
             }),
         ];
-        let onboarding = Onboarding::new(first_step, window, cx);
+        let onboarding = Onboarding::new(first_step, saved_name, window, cx);
         let (changed, on_change) = watch::signal();
         // Closed at start, unless it has to say why no message can run.
         let chat_open = panel.read(cx).has_setup_error();
@@ -275,6 +277,8 @@ impl Workspace {
             Err(NotReady::Broken(text)) => {
                 panel.update(cx, |panel, cx| panel.show_message(&text, cx))
             }
+            // What they typed stays in the message box.
+            Err(NotReady::NeedsAi) => self.choose_ai(window, cx),
             Err(NotReady::NeedsOwner) => panel.update(cx, |panel, cx| panel.ask_owner(message, cx)),
         }
     }
@@ -668,7 +672,8 @@ impl Workspace {
 
     /// Refused while anything runs, so no run changes its model half-way.
     fn choose_model(&mut self, model: ModelChoice, cx: &mut Context<Self>) {
-        if self.library.read(cx).settings().model == model || self.index_busy(cx) {
+        let before = self.library.read(cx).settings().chosen_model();
+        if before == Some(model) || self.index_busy(cx) {
             return;
         }
         self.library
@@ -677,7 +682,13 @@ impl Workspace {
             .update(cx, |panel, cx| panel.model_changed(model, cx));
         // Nothing leaves the Mac, so what has no label yet can get one now. The hosted model
         // waits for the user's next step.
-        if model == ModelChoice::ThisMac {
+        let label_now = model == ModelChoice::ThisMac;
+        if before.is_none() {
+            self.agree_to_every_file(label_now, cx);
+        } else if !label_now {
+            // The labelling may still wait for a look at the folders, for Qwen.
+            self.onboarding.label_next = false;
+        } else {
             let library = self.library.clone();
             self.classify_within_limit(&library, cx);
         }

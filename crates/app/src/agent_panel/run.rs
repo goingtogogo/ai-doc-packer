@@ -190,7 +190,7 @@ impl AgentPanel {
     /// The notice is about live sends: offline nothing is sent, and an accepted notice is
     /// stored, so neither asks. The same `Consent` is kept, as a folder run may hold it.
     fn prepare_consent(&self, notice_acknowledged: bool) {
-        if self.backend.is_offline() || notice_acknowledged {
+        if self.offline_note().is_some() || notice_acknowledged {
             self.consent.answer(true);
         } else {
             self.consent.start_run();

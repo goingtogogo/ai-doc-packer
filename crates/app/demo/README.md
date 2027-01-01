@@ -18,8 +18,11 @@ DOCS=$(mktemp -d)
 cp fixtures/corpus/v1/jordan/{evisa-status,p60-2025-26,passport}.pdf "$DOCS"
 echo "$DOCS"                           # the folder to add in step 1
 
-# A fresh HOME gives the app an empty data folder (index, app.toml).
+# A fresh HOME gives the app its own data folder (index, app.toml).
 DEMO_HOME=$(mktemp -d)
+# With the AI chosen already, the app does not ask for a key. The script answers in its place.
+mkdir -p "$DEMO_HOME/Library/Application Support/ai-doc-packer"
+echo 'model = "hosted"' > "$DEMO_HOME/Library/Application Support/ai-doc-packer/app.toml"
 HOME=$DEMO_HOME AIDM_MOCK_SCRIPT=$PWD/crates/app/demo/mock-chat.json \
   AIDM_AS_OF=2026-12-10 ./target/release/doc-packer
 ```
