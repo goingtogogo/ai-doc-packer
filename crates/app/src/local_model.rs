@@ -87,8 +87,9 @@ impl LocalModel {
         let mut slot = self.server.lock().unwrap_or_else(PoisonError::into_inner);
         *slot = None;
         let files = [&parts.program, &parts.model, &parts.vision].map(ModelFile::clone);
-        qwen_files::remove(&files, &parts.folders)
-            .map_err(|err| anyhow!("Could not remove the AI from this Mac: {err}"))
+        qwen_files::remove(&files, &parts.folders).map_err(|_| {
+            anyhow!("The AI's files could not be deleted. Restart the app and try again")
+        })
     }
 }
 
@@ -189,7 +190,13 @@ fn cannot_start(err: ModelFileError) -> anyhow::Error {
         ModelFileError::DiskFull => anyhow!(
             "The AI on this Mac can't start: the disk is full. Free up some space and try again"
         ),
-        err => anyhow!("The AI on this Mac can't start: {err}"),
+        // Homebrew's program comes first, so this helps also if the archive stays broken.
+        ModelFileError::Damaged | ModelFileError::BadArchive => anyhow!(
+            "The downloaded program llama.cpp can't be used. To install it another way, run this in Terminal: brew install llama.cpp"
+        ),
+        _ => anyhow!(
+            "The AI on this Mac can't start: the app can't open its files. Restart the app and try again"
+        ),
     }
 }
 
@@ -595,6 +602,25 @@ while (my $client = $server->accept) {
         assert!(text.contains("not the ones this app needs"), "{text}");
         assert!(text.contains("model.gguf from"), "{text}");
         assert_eq!(made_up.parts.missing(), Some(text));
+    }
+
+    #[test]
+    fn a_problem_with_the_files_is_said_in_plain_words() {
+        let denied = std::io::Error::from_raw_os_error(13);
+        for (err, next_step) in [
+            (ModelFileError::Damaged, "brew install llama.cpp"),
+            (ModelFileError::BadArchive, "brew install llama.cpp"),
+            (ModelFileError::DiskFull, "Free up some space"),
+            (ModelFileError::NotOwnFolder, "Restart the app"),
+            (ModelFileError::Io(denied), "Restart the app"),
+        ] {
+            let internal = err.to_string();
+            let text = cannot_start(err).to_string();
+            assert!(text.contains(next_step), "{text}");
+            assert!(!text.contains("os error"), "{text}");
+            // Core's own words are for logs. "the disk is full" is plain enough for both.
+            assert!(!text.contains(&internal) || internal == "the disk is full");
+        }
     }
 
     #[test]
