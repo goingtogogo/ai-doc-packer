@@ -13,9 +13,7 @@ mod drawing;
 mod view;
 
 pub(super) struct Onboarding {
-    name: Entity<InputState>,
-    /// The user went back to choose another folder.
-    went_back: bool,
+    pub(super) name: Entity<InputState>,
     /// The step on screen and the one before it, so the papers know where they come from.
     shown: Option<OnboardingStep>,
     came_from: Option<OnboardingStep>,
@@ -45,7 +43,6 @@ impl Onboarding {
         });
         Onboarding {
             name,
-            went_back: false,
             shown: step,
             came_from: None,
             label_next: false,
@@ -54,20 +51,12 @@ impl Onboarding {
             _name_events: events,
         }
     }
-
-    pub(super) fn folder_added(&mut self) {
-        self.went_back = false;
-    }
 }
 
 impl Workspace {
     /// The step that shows instead of the documents, if any.
     pub(super) fn onboarding_step(&self, cx: &Context<Self>) -> Option<OnboardingStep> {
-        let step = self.library.read(cx).settings().onboarding_step()?;
-        if self.onboarding.went_back {
-            return Some(OnboardingStep::Folder);
-        }
-        Some(step)
+        self.library.read(cx).settings().onboarding_step()
     }
 
     /// Called when the settings or the step may have changed.
@@ -103,9 +92,11 @@ impl Workspace {
         }
     }
 
-    fn back_to_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.onboarding.went_back = true;
-        self.follow_onboarding(window, cx);
+    fn back_to_folder(&mut self, cx: &mut Context<Self>) {
+        self.library
+            .update(cx, |library, cx| library.take_back_folders(cx));
+        // Also looks at the folders, which clears the index of the one taken back.
+        self.watch_folders(cx);
     }
 
     /// Continue in the name step.
@@ -120,7 +111,8 @@ impl Workspace {
 
     /// The files with no label, from a look at the folders: the user added them in the first step.
     pub(super) fn agree_to_added_files(&mut self, files: &HashSet<String>, cx: &Context<Self>) {
-        if self.onboarding.resumed || self.onboarding_step(cx).is_some() {
+        let asks_name = self.onboarding_step(cx) == Some(OnboardingStep::Name);
+        if self.onboarding.resumed || asks_name {
             self.onboarding.resumed = false;
             self.follower.agree(files.clone());
         }

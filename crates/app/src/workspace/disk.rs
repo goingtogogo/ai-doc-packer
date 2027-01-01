@@ -54,6 +54,8 @@ impl Workspace {
         let folders = library.settings().folders.clone();
         if folders.is_empty() {
             self.watcher = None;
+            // One that is still starting would watch a folder that was taken off the list.
+            self._watch = Task::ready(());
             self.end_message(Cause::Watching, cx);
             // The last folder may have just been removed, with a question about its files.
             let _ = self.changed.try_send(());

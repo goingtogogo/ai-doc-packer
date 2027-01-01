@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use doc_packer_core::provider::{ChatRequest, MockProvider, MockStep, Provider};
+use gpui_kit::Focusable as _;
 
 use super::*;
 use crate::consent::notice_gate;
@@ -89,6 +90,20 @@ impl TestWindow {
         self.cx.update(|_, cx| {
             let library = self.workspace.read(cx).library.read(cx);
             library.job().is_some_and(|job| job.classifying)
+        })
+    }
+
+    fn name_has_keyboard(&mut self) -> bool {
+        self.cx.update(|window, cx| {
+            let name = &self.workspace.read(cx).onboarding.name;
+            name.read(cx).focus_handle(cx).is_focused(window)
+        })
+    }
+
+    fn listed_files(&mut self) -> Vec<String> {
+        self.cx.update(|_, cx| {
+            let rows = self.workspace.read(cx).library.read(cx).rows();
+            rows.iter().map(|row| row.name.clone()).collect()
         })
     }
 
@@ -388,13 +403,22 @@ fn going_back_lets_the_user_choose_again(cx: &mut TestAppContext) {
     let other = TempDir::new().unwrap();
     let other = other.path().canonicalize().unwrap();
     for choice in [folder.clone(), folder, other.clone()] {
+        let outside = window.paper_left();
         window.choose_folder(choice);
         assert_eq!(window.step(), Some(OnboardingStep::Name));
+        assert!(window.name_has_keyboard());
+        // The papers start from where they were, not from inside the folder.
+        let first = window.paper_left();
+        window.time_passes();
+        assert!(window.paper_left() < first && first <= outside);
+        assert_eq!(window.saved().folders.len(), 1);
+
         window.click("onboarding-back");
         assert_eq!(window.step(), Some(OnboardingStep::Folder));
+        assert!(window.saved().folders.is_empty() && !window.saved().onboarding);
+        window.time_passes();
+        window.wait_for("the index", |window| window.index_is_free());
     }
-    // Only the last choice counts.
-    assert_eq!(window.saved().folders, [other]);
 
     window.click("choose-folder");
     window.cx.simulate_path_prompt_response(|_| None);
@@ -409,22 +433,153 @@ fn the_files_of_a_folder_taken_back_are_forgotten(cx: &mut TestAppContext) {
     let folder = window.path_of("");
     window.choose_folder(folder);
     window.click("onboarding-back");
+    window.wait_for("the index without it", |window| {
+        window.time_passes();
+        window.index_is_free() && window.listed_files().is_empty()
+    });
 
     let other = TempDir::new().unwrap();
     fs::write(other.path().join("b.pdf"), "b").unwrap();
     window.choose_folder(other.path().to_path_buf());
-    let library = window
-        .cx
-        .update(|_, cx| window.workspace.read(cx).library.clone());
-    let names: Vec<String> = window.cx.update(|_, cx| {
-        let rows = library.read(cx).rows();
-        rows.iter().map(|row| row.name.clone()).collect()
-    });
-    assert_eq!(names, ["b.pdf"]);
+    assert_eq!(window.listed_files(), ["b.pdf"]);
     let folders = window.saved().folders;
     let check = check_disk(&db_path(window._dirs[1].path()), &folders).unwrap();
     assert!(check.matches);
     assert_eq!(check.unlabelled.len(), 1);
+    // Only the app's list changed, nothing on disk.
+    assert!(window.path_of("a.pdf").exists());
+}
+
+/// Otherwise the next start would go on with the folder the user did not want.
+#[gpui_kit::test]
+fn a_quit_right_after_back_starts_at_the_folder(cx: &mut TestAppContext) {
+    let mut window = TestWindow::first_start(cx, &no_folder(), &["a.pdf"]);
+    let folder = window.path_of("");
+    window.choose_folder(folder.clone());
+
+    // Back also works in a later session.
+    let mut window = window.restart(cx);
+    assert_eq!(window.step(), Some(OnboardingStep::Name));
+    window.click("onboarding-back");
+
+    let mut window = window.restart(cx);
+    assert_eq!(window.step(), Some(OnboardingStep::Folder));
+    let other = TempDir::new().unwrap();
+    fs::write(other.path().join("b.pdf"), "b").unwrap();
+    window.choose_folder(other.path().to_path_buf());
+    assert_eq!(window.step(), Some(OnboardingStep::Name));
+    assert_eq!(window.listed_files(), ["b.pdf"]);
+    assert!(folder.join("a.pdf").exists());
+}
+
+/// A change on disk can keep the index busy just then.
+#[gpui_kit::test]
+fn back_works_while_the_index_is_in_use(cx: &mut TestAppContext) {
+    let mut window = TestWindow::first_start(cx, &no_folder(), &["a.pdf"]);
+    let folder = window.path_of("");
+    window.choose_folder(folder);
+    let library = window
+        .cx
+        .update(|_, cx| window.workspace.read(cx).library.clone());
+    window.cx.update(|_, cx| {
+        library.update(cx, |library, cx| {
+            library.pretend_job(Some(IndexJob::quiet()), cx)
+        })
+    });
+    window.click("onboarding-back");
+    assert_eq!(window.step(), Some(OnboardingStep::Folder));
+    assert!(window.saved().folders.is_empty());
+
+    window.cx.update(|_, cx| {
+        library.update(cx, |library, cx| library.pretend_job(None, cx));
+    });
+    window.wait_for("the index without it", |window| {
+        window.time_passes();
+        window.index_is_free() && window.listed_files().is_empty()
+    });
+}
+
+/// Later the footer counts what can't be read, and the other folders are added.
+#[gpui_kit::test]
+fn a_locked_folder_does_not_refuse_the_others_later(cx: &mut TestAppContext) {
+    let settings = Settings {
+        owner_name: "Jordan Sample".into(),
+        model: ModelChoice::ThisMac,
+        ..no_folder()
+    };
+    let mut window = TestWindow::first_start(cx, &settings, &[]);
+    let folder = window.path_of("");
+    window.choose_folder(folder);
+    let other = TempDir::new().unwrap();
+    let folders = ["locked", "open"].map(|name| other.path().join(name));
+    for folder in &folders {
+        fs::create_dir(folder).unwrap();
+    }
+    fs::set_permissions(&folders[0], fs::Permissions::from_mode(0o000)).unwrap();
+    window.cx.update(|_, cx| {
+        let library = window.workspace.read(cx).library.clone();
+        library.update(cx, |library, cx| library.add_chosen(&folders, cx));
+    });
+    window.wait_for("the folders", |window| window.index_is_free());
+    fs::set_permissions(&folders[0], fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(window.saved().folders.len(), 3);
+}
+
+/// Labelling waits for the name again, or starts at once if the name is known.
+#[gpui_kit::test]
+fn a_folder_added_after_the_last_one_went_is_labelled_in_time(cx: &mut TestAppContext) {
+    for name in ["", "Jordan Sample"] {
+        let settings = Settings {
+            model: ModelChoice::ThisMac,
+            ..no_folder()
+        };
+        let mut window = TestWindow::first_start(cx, &settings, &["a.pdf"]);
+        let folder = window.path_of("");
+        window.choose_folder(folder.clone());
+        window.type_in_step(name);
+        window.click("onboarding-continue");
+        window.wait_for("labelling", |window| !window.status().is_empty());
+        window.wait_for("the index", |window| window.index_is_free());
+
+        let library = window
+            .cx
+            .update(|_, cx| window.workspace.read(cx).library.clone());
+        let added = folder.canonicalize().unwrap();
+        window.cx.update(|_, cx| {
+            library.update(cx, |library, cx| {
+                library.end_message(Cause::Labelling, cx);
+                library.remove_folder(added, cx)
+            })
+        });
+        window.wait_for("the empty list", |window| window.index_is_free());
+        window.choose_folder(folder);
+        if name.is_empty() {
+            window.time_passes();
+            assert_eq!(window.step(), Some(OnboardingStep::Name));
+            assert!(!window.is_labelling() && window.status().is_empty());
+        } else {
+            assert_eq!(window.step(), None);
+            // Without the model on this Mac it ends at once, and the footer says so.
+            window.wait_for("labelling", |window| !window.status().is_empty());
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn a_name_takes_one_or_two_lines_of_the_paper(cx: &mut TestAppContext) {
+    for (name, lines) in [
+        ("Jo", 1.0),
+        ("Alexandra Montgomery", 2.0),
+        ("Alexandra Maria Montgomery-Fitzgerald", 2.0),
+    ] {
+        let mut window = TestWindow::first_start(cx, &no_folder(), &[]);
+        let folder = window.path_of("");
+        window.choose_folder(folder);
+        window.time_passes();
+        window.type_in_step(name);
+        let place = window.bounds("name-on-paper");
+        assert_eq!(place.size.height, px(lines * 11.0), "{name}");
+    }
 }
 
 /// The form is not on screen then, but closing the window still asks about it.
@@ -481,6 +636,8 @@ fn settings_that_cannot_be_read_are_left_alone(cx: &mut TestAppContext) {
     let mut window = TestWindow::start(cx, NORMAL, [docs, data]);
     assert_eq!(window.step(), Some(OnboardingStep::Folder));
     assert!(window.status().starts_with("Your settings can't be read"));
+    // Settings can't be opened in this step.
+    assert!(!window.status().contains("in Settings"));
     assert!(window.shows("footer-text"));
     assert_eq!(fs::read_to_string(&path).unwrap(), "folders = 3");
 }

@@ -16,7 +16,7 @@ use crate::folders::{AddedFolder, added_messages, plan_add, skipped_messages, wi
 use crate::footer::{Cause, Footer, FooterMessage};
 use crate::indexer::{
     ClassifyOutcome, ClassifyRun, IndexJob, IndexOutcome, canonical_folders, files_of_added,
-    hashes, read_rows, run_classify, run_sync,
+    hashes, read_rows, readable_folders, run_classify, run_sync,
 };
 use crate::rows::{ListGeneration, Row};
 use crate::settings::{self, ModelChoice, Settings};
@@ -488,19 +488,20 @@ impl Library {
             return self.show_no_data_folder(cx);
         }
         self.footer.start(Cause::FolderList);
-        let new = match canonical_folders(chosen) {
+        let first = self.settings.folders.is_empty();
+        // The first step waits for a folder whose files it can read; later the footer counts
+        // what can't be read.
+        let new = canonical_folders(chosen).and_then(|new| match first {
+            true => readable_folders(new),
+            false => Ok(new),
+        });
+        let new = match new {
             Ok(new) => new,
             Err(err) => {
                 return self.show(folder_not_added(&err), cx);
             }
         };
-        // Back from the name step: the user chooses again, so this takes the first choice's place.
-        let current: &[PathBuf] = if self.settings.onboarding {
-            &[]
-        } else {
-            &self.settings.folders
-        };
-        let plan = plan_add(current, &new);
+        let plan = plan_add(&self.settings.folders, &new);
         if plan.added.is_empty() {
             // Nothing new to index: re-running would change nothing the user can see.
             if let Some(message) = FooterMessage::join(skipped_messages(&plan.skipped)) {
@@ -523,6 +524,22 @@ impl Library {
         }
         let folders = without(&self.settings.folders, &folder);
         self.start_index(folders, Change::Removed, cx);
+    }
+
+    /// Back from the name step: the folder leaves the list at once, so quitting now can't bring
+    /// it back. Its rows leave the index at the next look at the folders.
+    pub fn take_back_folders(&mut self, cx: &mut Context<Self>) {
+        self.settings.folders.clear();
+        self.settings.onboarding = false;
+        self.save_settings();
+        for cause in [
+            Cause::FolderList,
+            Cause::FoldersRead,
+            Cause::UnreadableItems,
+        ] {
+            self.footer.end(cause);
+        }
+        cx.notify();
     }
 
     /// Re-indexes `folders` (the whole new list) on a background thread. The list is saved
@@ -899,9 +916,8 @@ fn settings_not_read(err: &anyhow::Error) -> FooterMessage {
         Cause::Settings,
         "Your settings can't be read. Point here to see the file.",
         format!(
-            "Your settings can't be read, so your folders and your name are missing. Add them \
-             again (⌘O, and your name in Settings), or correct the file and restart the app. The \
-             reason: {err:#}"
+            "Your settings can't be read, so your folders and your name are missing. Choose your \
+             folders again, or correct the file and restart the app. The reason: {err:#}"
         ),
     )
 }
@@ -1393,7 +1409,7 @@ mod tests {
         let raw = anyhow::anyhow!("raw");
         for (message, next) in [
             (settings_not_saved(&raw), "try again"),
-            (settings_not_read(&raw), "Add them again"),
+            (settings_not_read(&raw), "Choose your folders again"),
             (labelling_not_ready("raw"), "send a message in the chat"),
             (labelling_failure(&raw), "Send a message in the chat"),
             (folder_not_added(&raw), "check in Finder"),

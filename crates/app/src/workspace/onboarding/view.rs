@@ -124,7 +124,7 @@ impl Workspace {
                 .accessibility_label("Back")
                 .tooltip("Back")
                 .ml(px(10.0))
-                .on_click(cx.listener(|this, _, window, cx| this.back_to_folder(window, cx)))
+                .on_click(cx.listener(|this, _, _, cx| this.back_to_folder(cx)))
         });
         TitleBar::new()
             .h(px(tokens().layout.top_bar_height))

@@ -291,7 +291,6 @@ impl Workspace {
         match event {
             LibraryEvent::Indexed { agreed } => {
                 self.follower.agree(agreed.clone());
-                self.onboarding.folder_added();
                 self.classify_within_limit(library, cx);
                 self.watch_folders(cx);
             }
