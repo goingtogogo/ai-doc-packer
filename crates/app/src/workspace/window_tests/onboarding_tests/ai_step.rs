@@ -250,7 +250,21 @@ fn a_question_without_an_ai_leads_to_the_choice(cx: &mut TestAppContext) {
     assert!(window.chat_is_on_screen());
     assert_eq!(window.typed_message(), "When does my passport expire?");
 
-    // A pack button does the same.
+    // Also once there is an AI to send it to.
+    window.press("cmd-k");
+    window.press("enter");
+    window.put_qwen_here();
+    window.click("use-qwen");
+    assert_eq!(window.step(), None);
+    assert_eq!(window.typed_message(), "When does my passport expire?");
+}
+
+#[gpui_kit::test]
+fn a_pack_button_without_an_ai_leads_to_the_choice(cx: &mut TestAppContext) {
+    let mut window = TestWindow::at_ai_step(cx, 1);
+    window.click("ai-later");
+    let mock = window.use_mock();
+    window.press("cmd-k");
     window
         .cx
         .update(|window, cx| window.click(("pack", 0u64), cx));
@@ -309,6 +323,21 @@ fn the_first_ai_labels_every_file_also_after_a_restart(cx: &mut TestAppContext) 
         // Qwen can't start in tests, and the footer says so: it was started.
         window.wait_for("labelling", |window| !window.status().is_empty());
     }
+}
+
+/// In Settings the notice still asks, and its yes is for every file too.
+#[gpui_kit::test]
+fn the_cloud_chosen_first_in_settings_asks_and_then_labels_every_file(cx: &mut TestAppContext) {
+    let mut window = TestWindow::at_ai_step(cx, MANY);
+    window.click("ai-later");
+    let mut window = window.restart(cx);
+    window.time_passes();
+    window.press("cmd-,");
+    window.click("model-hosted");
+    window.time_passes();
+    assert_eq!(window.saved().chosen_model(), Some(ModelChoice::Hosted));
+    assert_eq!(window.agreed().len(), MANY);
+    assert!(!window.is_labelling() && !window.has_agreed());
 }
 
 #[gpui_kit::test]

@@ -245,12 +245,13 @@ impl Workspace {
             .update(cx, |panel, cx| panel.model_changed(model, cx));
         self.onboarding.reopened = false;
         self.follow_onboarding(window, cx);
-        self.label_everything(cx);
+        self.agree_to_every_file(true, cx);
     }
 
     /// The user's first AI: every file there is gets a label, also those found before a restart.
-    pub(super) fn label_everything(&mut self, cx: &mut Context<Self>) {
-        self.onboarding.label_next = true;
+    /// Without `label_now` the labelling waits for the user's next step.
+    pub(super) fn agree_to_every_file(&mut self, label_now: bool, cx: &mut Context<Self>) {
+        self.onboarding.label_next = label_now;
         self.onboarding.agree_to_all = true;
         let _ = self.changed.try_send(());
         cx.notify();

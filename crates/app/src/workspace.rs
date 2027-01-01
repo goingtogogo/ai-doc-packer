@@ -682,9 +682,10 @@ impl Workspace {
             .update(cx, |panel, cx| panel.model_changed(model, cx));
         // Nothing leaves the Mac, so what has no label yet can get one now. The hosted model
         // waits for the user's next step.
-        if model == ModelChoice::ThisMac && before.is_none() {
-            self.label_everything(cx);
-        } else if model == ModelChoice::ThisMac {
+        let label_now = model == ModelChoice::ThisMac;
+        if before.is_none() {
+            self.agree_to_every_file(label_now, cx);
+        } else if label_now {
             let library = self.library.clone();
             self.classify_within_limit(&library, cx);
         }
