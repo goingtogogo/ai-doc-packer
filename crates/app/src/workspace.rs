@@ -685,7 +685,10 @@ impl Workspace {
         let label_now = model == ModelChoice::ThisMac;
         if before.is_none() {
             self.agree_to_every_file(label_now, cx);
-        } else if label_now {
+        } else if !label_now {
+            // The labelling may still wait for a look at the folders, for Qwen.
+            self.onboarding.label_next = false;
+        } else {
             let library = self.library.clone();
             self.classify_within_limit(&library, cx);
         }

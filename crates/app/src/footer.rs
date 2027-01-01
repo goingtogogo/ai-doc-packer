@@ -154,9 +154,11 @@ impl Footer {
 
     /// A click is waiting for an answer that the app is busy.
     pub fn is_busy(&self) -> bool {
-        self.messages
-            .iter()
-            .any(|message| message.cause == Cause::Busy)
+        self.has(Cause::Busy)
+    }
+
+    pub fn has(&self, cause: Cause) -> bool {
+        self.messages.iter().any(|message| message.cause == cause)
     }
 
     /// The answer to a click that came too early, else the newest problem, else the newest

@@ -19,6 +19,8 @@ enum KeyState {
     /// A Keychain call is running; the next one waits for it.
     Asking,
     Stored(String),
+    /// Just saved, but so short that it may have been cut off when copied.
+    StoredShort(String),
     NotStored(&'static str),
     Problem(String),
 }
@@ -52,7 +54,19 @@ impl KeyField {
     }
 
     pub fn is_stored(&self) -> bool {
-        matches!(self.state, KeyState::Stored(_))
+        matches!(self.state, KeyState::Stored(_) | KeyState::StoredShort(_))
+    }
+
+    /// The key just saved may not be whole.
+    pub fn warning(&self) -> Option<&str> {
+        match &self.state {
+            KeyState::StoredShort(text) => Some(text),
+            _ => None,
+        }
+    }
+
+    pub fn is_empty(&self, cx: &App) -> bool {
+        self.input.read(cx).value().is_empty()
     }
 
     /// Why the last paste or Keychain call did not work.
@@ -68,14 +82,15 @@ impl KeyField {
         match &self.state {
             KeyState::Asking => "Asking Keychain…".to_string(),
             KeyState::NotStored(text) => text.to_string(),
-            KeyState::Stored(text) | KeyState::Problem(text) => text.clone(),
+            KeyState::Stored(text) | KeyState::StoredShort(text) | KeyState::Problem(text) => {
+                text.clone()
+            }
         }
     }
 
     /// The box has the keyboard and holds something not saved yet.
     pub fn is_typing(&self, window: &Window, cx: &App) -> bool {
-        let input = self.input.read(cx);
-        !input.value().is_empty() && input.focus_handle(cx).is_focused(window)
+        !self.is_empty(cx) && self.input.read(cx).focus_handle(cx).is_focused(window)
     }
 
     pub fn clear(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -108,7 +123,11 @@ impl KeyField {
         self.clear(window, cx);
         self.run(true, cx, move |keychain| {
             keychain.store(&key)?;
-            Ok(KeyState::Stored(saved_text(&key)))
+            let text = saved_text(&key);
+            Ok(match key.warning() {
+                Some(_) => KeyState::StoredShort(text),
+                None => KeyState::Stored(text),
+            })
         });
     }
 
@@ -138,7 +157,8 @@ impl KeyField {
                 if is_save && result.is_ok() {
                     cx.emit(KeySaved);
                 }
-                this.state = result.unwrap_or_else(|err| KeyState::Problem(keychain_problem(&err)));
+                this.state =
+                    result.unwrap_or_else(|err| KeyState::Problem(keychain_problem(&err, is_save)));
                 cx.notify();
             });
         });
@@ -182,10 +202,16 @@ fn paste_problem(err: &KeyError) -> &'static str {
     }
 }
 
-fn keychain_problem(err: &KeyError) -> String {
-    match err {
-        KeyError::AccessDenied => err.to_string(),
-        _ => format!("Keychain didn't do it: {err}"),
+/// The box is empty after a save, so trying again starts with pasting.
+fn keychain_problem(err: &KeyError, is_save: bool) -> String {
+    match (err, is_save) {
+        (KeyError::AccessDenied, true) => {
+            "macOS didn't allow access to the key. Paste it again and choose Always Allow."
+                .to_string()
+        }
+        (KeyError::AccessDenied, false) => err.to_string(),
+        (_, true) => format!("Paste the key again. Keychain didn't save it: {err}"),
+        (_, false) => format!("Keychain didn't do it: {err}"),
     }
 }
 
@@ -257,8 +283,13 @@ mod tests {
     #[test]
     fn a_cancelled_prompt_is_said_plainly() {
         assert_eq!(
-            keychain_problem(&KeyError::AccessDenied),
+            keychain_problem(&KeyError::AccessDenied, false),
             "macOS didn't allow access to the key. Try again and choose Always Allow"
+        );
+        // Or the next click would only say "Paste a key first."
+        assert_eq!(
+            keychain_problem(&KeyError::AccessDenied, true),
+            "macOS didn't allow access to the key. Paste it again and choose Always Allow."
         );
     }
 }

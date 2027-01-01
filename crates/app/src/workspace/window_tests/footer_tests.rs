@@ -329,7 +329,7 @@ fn the_question_stays_where_it_is(cx: &mut TestAppContext) {
         .update(|_, cx| window.workspace.read(cx).library.clone());
     let during = window.cx.update(|window, cx| {
         library.update(cx, |library, cx| {
-            library.pretend_job(Some(IndexJob::classifying()), cx)
+            library.pretend_job(Some(IndexJob::default()), cx)
         });
         assert!(library.read(cx).shows_progress());
         window.render_frame(cx);
@@ -421,6 +421,13 @@ fn labelling_shows_over_the_list_and_can_be_cancelled(cx: &mut TestAppContext) {
     assert!((done.size.width * 4.0 - (bar.size.width - px(36.0))).abs() < px(1.0));
     assert!(window.bounds("footer-text").size.width > px(0.0));
     assert_eq!(window.footer(), "Not copied");
+    let in_footer = |window: &mut TestWindow| {
+        window.cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.try_find("cancel-index").is_some()
+        })
+    };
+    assert!(!in_footer(&mut window));
 
     window.click("cancel-labelling");
     let stops = window.cx.update(|window, cx| {
@@ -430,6 +437,30 @@ fn labelling_shows_over_the_list_and_can_be_cancelled(cx: &mut TestAppContext) {
             .job()
             .is_some_and(|job| job.stop_requested());
         stops && window.try_find("cancel-labelling").is_none()
+    });
+    assert!(stops);
+}
+
+/// With the chat and the preview open, a narrow window has no room for the list and its bar.
+#[gpui_kit::test]
+fn labelling_can_be_cancelled_while_the_list_is_hidden(cx: &mut TestAppContext) {
+    let mut window = TestWindow::open_with_chat(cx, SMALL);
+    assert_eq!(window.columns().list, None);
+    let library = window
+        .cx
+        .update(|_, cx| window.workspace.read(cx).library.clone());
+    window.cx.update(|window, cx| {
+        let job = IndexJob::classifying();
+        job.total.store(12, std::sync::atomic::Ordering::Relaxed);
+        library.update(cx, |library, cx| library.pretend_job(Some(job), cx));
+        window.render_frame(cx);
+    });
+    window.click("cancel-index");
+    let stops = window.cx.update(|_, cx| {
+        library
+            .read(cx)
+            .job()
+            .is_some_and(|job| job.stop_requested())
     });
     assert!(stops);
 }

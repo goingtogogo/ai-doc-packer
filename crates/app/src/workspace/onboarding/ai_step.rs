@@ -3,18 +3,26 @@
 use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, h_flex, v_flex};
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, BoxShadow, Context, Div, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, Styled as _, div, point, px,
+    AnyElement, AppContext as _, BoxShadow, ClickEvent, Context, Div, FontWeight,
+    InteractiveElement as _, IntoElement, ParentElement as _, StatefulInteractiveElement as _,
+    Styled as _, Window, anchored, deferred, div, point, px,
 };
 
 use super::view::{CONTROL, WIDEST};
+use crate::footer::Cause;
 use crate::settings::ModelChoice;
 use crate::theme::{color, tokens};
 use crate::ui::{bar_button_look, dark_button, wrapping_line};
 use crate::workspace::Workspace;
+use crate::workspace::view::footer_text;
+
+/// The owner's words.
+pub(in crate::workspace) const NEBIUS_INFO: &str = "Nebius may process your documents in another country, \
+    and keeps them unless you turn on zero data retention in your Nebius account.";
 
 /// What a card says about its AI.
 struct Card {
@@ -48,7 +56,7 @@ const DEEPSEEK: Card = Card {
 };
 
 impl Workspace {
-    pub(super) fn ai_controls(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn ai_controls(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let picked = self.onboarding.picked;
         // Asked again at each draw, so the button is back once the files are there.
         let missing = (picked == Some(ModelChoice::ThisMac))
@@ -73,6 +81,15 @@ impl Workspace {
                     .child(wrapping_line(text, cx.theme().foreground))
             }),
         };
+        // The step before may not have been saved, and the footer does not show here.
+        let footer = self.library.read(cx).footer();
+        let not_saved = footer.has(Cause::Settings).then(|| {
+            h_flex()
+                .w_full()
+                .justify_center()
+                .text_color(cx.theme().muted_foreground)
+                .child(footer_text(footer).flex_none().max_w_full())
+        });
         v_flex()
             .w_full()
             .max_w(px(WIDEST))
@@ -83,18 +100,53 @@ impl Workspace {
                     .w_full()
                     .items_stretch()
                     .gap(px(12.0))
-                    .child(card(QWEN, picked, use_qwen, cx))
-                    .child(card(DEEPSEEK, picked, use_deepseek, cx)),
+                    .child(card(QWEN, picked, None, use_qwen, cx))
+                    .child(card(
+                        DEEPSEEK,
+                        picked,
+                        Some(self.nebius_info(window, cx)),
+                        use_deepseek,
+                        cx,
+                    )),
             )
             .children(needs)
+            .children(not_saved)
+            .into_any_element()
+    }
+
+    /// The info icon. Its text shows under the mouse, or under the icon when Tab gets there.
+    fn nebius_info(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let has_keyboard = self.onboarding.info_focus.is_focused(window);
+        let icon = Button::new("nebius-info")
+            .custom(bar_button_look(cx).foreground(cx.theme().muted_foreground))
+            .xsmall()
+            .icon(AssetIcon::Info)
+            .accessibility_label(NEBIUS_INFO)
+            .track_focus(&self.onboarding.info_focus);
+        div()
+            .id("nebius-info-place")
+            .child(icon)
+            .map(|place| match has_keyboard {
+                true => place.child(deferred(
+                    anchored()
+                        .snap_to_window()
+                        .child(cx.new(|_| info_tooltip())),
+                )),
+                false => place.tooltip(|window, cx| info_tooltip().build(window, cx)),
+            })
             .into_any_element()
     }
 
     /// The key, unless one is stored already, and the one click after which documents are sent.
     fn cloud_needs(&self, cx: &mut Context<Self>) -> Div {
         let key = self.onboarding.key.read(cx);
-        let problem = key.problem().map(str::to_string);
-        let input = (!key.is_stored()).then(|| {
+        let colors = cx.theme();
+        let problem = key.problem().map(|text| (text, colors.danger));
+        let warning = key.warning().map(|text| (text, colors.foreground));
+        let message = problem
+            .or(warning)
+            .map(|(text, color)| wrapping_line(text.to_string(), color));
+        let input = (!key.is_stored() || key.warning().is_some()).then(|| {
             div().debug_selector(|| "nebius-key".into()).flex_1().child(
                 Input::new(&key.input)
                     .aria_label("Nebius API key")
@@ -107,12 +159,17 @@ impl Workspace {
             .px(px(15.0))
             .label("Agree and send my documents")
             .disabled(key.is_busy())
-            .on_click(cx.listener(|this, _, window, cx| this.agree_to_cloud(window, cx)));
+            .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
+                // A double click must not agree before the user could read a warning.
+                if event.click_count() < 2 {
+                    this.agree_to_cloud(window, cx);
+                }
+            }));
         under_cards()
             .debug_selector(|| "cloud-needs".into())
             .gap_2()
             .child(h_flex().w_full().gap_2().children(input).child(agree))
-            .children(problem.map(|text| wrapping_line(text, cx.theme().danger)))
+            .children(message)
     }
 
     /// In a fixed place over the step's number, whatever scrolls above it.
@@ -133,6 +190,7 @@ impl Workspace {
 fn card(
     card: Card,
     picked: Option<ModelChoice>,
+    info: Option<AnyElement>,
     button: Option<Button>,
     cx: &Context<Workspace>,
 ) -> Div {
@@ -201,7 +259,13 @@ fn card(
                 .child(card.name),
         )
         .child(h_flex().gap(px(6.0)).mb(px(10.0)).children(tags))
-        .child(div().text_color(muted).child(card.documents))
+        .child(
+            h_flex()
+                .gap_1()
+                .text_color(muted)
+                .child(card.documents)
+                .children(info),
+        )
         // Its place stays, so the card keeps its height without the button.
         .child(
             h_flex()
@@ -209,6 +273,16 @@ fn card(
                 .h(px(CONTROL))
                 .children(button.map(|button| button.h(px(CONTROL)).px(px(15.0)))),
         )
+}
+
+/// As wide as its text can be read: a tooltip does not wrap a long text by itself.
+fn info_tooltip() -> Tooltip {
+    Tooltip::element(|_, _| {
+        div()
+            .debug_selector(|| "nebius-info-text".into())
+            .w(px(300.0))
+            .child(NEBIUS_INFO)
+    })
 }
 
 /// The white box under the cards.

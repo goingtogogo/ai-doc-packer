@@ -37,7 +37,8 @@ gpui_kit::assets::icon_assets!(
         ShieldCheck,
         Box,
         Cloud,
-        LaptopMinimal
+        LaptopMinimal,
+        Info
     ]
 );
 

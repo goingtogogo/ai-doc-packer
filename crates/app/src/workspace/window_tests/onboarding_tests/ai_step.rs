@@ -1,16 +1,25 @@
 //! The last step, the choice of the AI: nothing is read or sent before it, or after "Not now".
 //! The Keychain here is in memory, and a mock provider counts what would be sent.
 
+use std::sync::Mutex;
+
 use doc_packer_core::provider::ApiKey;
 use gpui_kit::component::input::InputState;
-use gpui_kit::{ScrollDelta, ScrollEvent};
+use gpui_kit::{MouseDownEvent, MouseUpEvent, ScrollDelta, ScrollEvent};
 
 use super::*;
 use crate::key_field::KeyField;
 use crate::preview::test_pdf::text_pdf;
 use crate::settings::ModelSetting;
+use crate::workspace::onboarding::ai_step::NEBIUS_INFO;
 
-const FAKE_KEY: &str = "fake-key-not-real";
+/// As long as a real one: a shorter one gets a warning.
+const FAKE_KEY: &str = concat!(
+    "fake-key-not-real-fake-key-not-real-fake-key-not-real-fake-key-not-real-",
+    "fake-key-not-real-fake-key-not-real-fake-key-not-real-fake-key-not-real-",
+);
+/// As if it was cut off when copied.
+const SHORT_KEY: &str = "fake-key-not-real";
 
 /// More than the app labels without asking when nobody agreed to them.
 const MANY: usize = 25;
@@ -32,10 +41,38 @@ impl TestWindow {
     }
 
     fn use_mock(&mut self) -> MockProvider {
+        self.put_mock(false)
+    }
+
+    /// For the hosted model: as live, the user is asked before anything is sent. The second part
+    /// says if that happened, and how much had been sent by then.
+    fn use_asking_mock(&mut self, answer: bool) -> (MockProvider, Arc<Mutex<Option<usize>>>) {
+        let mock = self.put_mock(true);
+        let consent = self.cx.update(|_, cx| {
+            let panel = self.workspace.read(cx).panel.read(cx);
+            Arc::downgrade(panel.consent())
+        });
+        let asked = Arc::new(Mutex::new(None));
+        let (sent, note) = (mock.clone(), asked.clone());
+        // A run waits for the answer on the test's own thread, so another one has to give it.
+        std::thread::spawn(move || {
+            while let Some(consent) = consent.upgrade() {
+                if consent.is_waiting() {
+                    *note.lock().unwrap() = Some(sent.requests().len());
+                    consent.answer(answer);
+                }
+                drop(consent);
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        });
+        (mock, asked)
+    }
+
+    fn put_mock(&mut self, asks: bool) -> MockProvider {
         let mock = MockProvider::default();
         self.cx.update(|_, cx| {
             let panel = self.workspace.read(cx).panel.clone();
-            panel.update(cx, |panel, _| panel.use_mock(&mock));
+            panel.update(cx, |panel, _| panel.use_mock(&mock, asks));
         });
         mock
     }
@@ -83,8 +120,22 @@ impl TestWindow {
     /// Nothing was sent, and nothing is being labelled, also after a while.
     fn check_nothing_sent(&mut self, mock: &MockProvider) {
         self.time_passes();
+        // New files wait for real time to pass, so what would stop them is asked directly.
+        assert!(!self.may_send());
         assert!(!self.is_labelling());
         assert!(mock.requests().is_empty());
+    }
+
+    fn may_send(&mut self) -> bool {
+        let workspace = self.workspace.clone();
+        self.cx
+            .update(|_, cx| workspace.update(cx, |workspace, cx| workspace.may_send(cx)))
+    }
+
+    fn paste_key(&mut self, key: &str) {
+        let key_box = self.key_box();
+        self.cx
+            .update(|window, cx| key_box.update(cx, |input, cx| input.set_value(key, window, cx)));
     }
 
     fn wait_for_requests(&mut self, mock: &MockProvider) {
@@ -325,25 +376,184 @@ fn the_first_ai_labels_every_file_also_after_a_restart(cx: &mut TestAppContext) 
     }
 }
 
-/// In Settings the notice still asks, and its yes is for every file too.
+/// In Settings the notice asks once the key is saved, and its yes is for every file.
 #[gpui_kit::test]
 fn the_cloud_chosen_first_in_settings_asks_and_then_labels_every_file(cx: &mut TestAppContext) {
     let mut window = TestWindow::at_ai_step(cx, MANY);
     window.click("ai-later");
     let mut window = window.restart(cx);
+    let (mock, asked) = window.use_asking_mock(true);
     window.time_passes();
     window.press("cmd-,");
     window.click("model-hosted");
     window.time_passes();
     assert_eq!(window.saved().chosen_model(), Some(ModelChoice::Hosted));
     assert_eq!(window.agreed().len(), MANY);
-    assert!(!window.is_labelling() && !window.has_agreed());
+    window.check_nothing_sent(&mock);
+
+    let key_box = window.cx.update(|_, cx| {
+        let settings = window.workspace.read(cx).settings.read(cx);
+        settings.key.read(cx).input.clone()
+    });
+    window
+        .cx
+        .update(|window, cx| key_box.update(cx, |input, cx| input.set_value(FAKE_KEY, window, cx)));
+    window.click("save-key");
+    window.wait_for_requests(&mock);
+    let asked = *asked.lock().unwrap();
+    assert_eq!(asked, Some(0), "the question comes before anything is sent");
+}
+
+/// The labelling for Qwen waits for a look at the folders. It must not start with Cloud.
+#[gpui_kit::test]
+fn a_quick_change_from_qwen_to_cloud_starts_nothing(cx: &mut TestAppContext) {
+    let mut window = TestWindow::at_ai_step(cx, 2);
+    window.click("ai-later");
+    let (mock, asked) = window.use_asking_mock(false);
+    window.press("cmd-,");
+    window.cx.update(|window, cx| {
+        window.click("model-this-mac", cx);
+        window.click("model-hosted", cx);
+    });
+    window.cx.run_until_parked();
+    assert_eq!(window.saved().chosen_model(), Some(ModelChoice::Hosted));
+    assert!(
+        !window
+            .cx
+            .update(|_, cx| window.workspace.read(cx).onboarding.label_next)
+    );
+    window.check_nothing_sent(&mock);
+    assert_eq!(*asked.lock().unwrap(), None);
+}
+
+/// A key that was cut off is found only when a run fails, so the step says so first.
+#[gpui_kit::test]
+fn a_short_key_is_a_yes_only_with_the_second_click(cx: &mut TestAppContext) {
+    for pastes_again in [false, true] {
+        let mut window = TestWindow::at_ai_step(cx, 2);
+        let (mock, asked) = window.use_asking_mock(false);
+        window.click("use-deepseek");
+        window.type_in_step(SHORT_KEY);
+        window.click("agree-and-send");
+
+        assert_eq!(window.step(), Some(OnboardingStep::Ai));
+        let key = window.key();
+        let warning = window
+            .cx
+            .update(|_, cx| key.read(cx).warning().map(str::to_string));
+        assert_eq!(
+            warning.as_deref(),
+            Some("Saved. The key is only 17 characters, so check it was copied whole.")
+        );
+        assert!(window.shows("nebius-key") && window.has("agree-and-send"));
+        assert_eq!(window.saved().model, ModelSetting::NotChosen);
+        assert!(!window.has_agreed());
+        window.check_nothing_sent(&mock);
+
+        // The second half of a double click is not a second answer.
+        let position = window.cx.update(|window, _| {
+            let agree = window.find("agree-and-send");
+            agree.bounds().center()
+        });
+        window.cx.simulate_event(MouseDownEvent {
+            position,
+            click_count: 2,
+            ..Default::default()
+        });
+        window.cx.simulate_event(MouseUpEvent {
+            position,
+            click_count: 2,
+            ..Default::default()
+        });
+        window.cx.run_until_parked();
+        assert!(!window.has_agreed());
+
+        if pastes_again {
+            window.paste_key(FAKE_KEY);
+        }
+        window.click("agree-and-send");
+        assert_eq!(window.step(), None);
+        assert!(window.has_agreed());
+        window.wait_for_requests(&mock);
+        assert_eq!(*asked.lock().unwrap(), None);
+    }
+}
+
+#[gpui_kit::test]
+fn the_info_icon_tells_where_documents_go_and_picks_nothing(cx: &mut TestAppContext) {
+    let sentence = "Nebius may process your documents in another country, and keeps them \
+                    unless you turn on zero data retention in your Nebius account.";
+    assert_eq!(NEBIUS_INFO, sentence);
+    let mut window = TestWindow::at_ai_step(cx, 0);
+    assert!(window.has("nebius-info") && !window.shows("nebius-info-text"));
+
+    window
+        .cx
+        .update(|window, cx| window.hover("nebius-info", cx));
+    window.cx.executor().advance_clock(Duration::from_secs(1));
+    window.cx.run_until_parked();
+    let text = window.bounds("nebius-info-text");
+    assert!(
+        text.size.height > px(20.0) && text.right() <= px(NORMAL),
+        "{text:?}"
+    );
+    window.click("nebius-info");
+    window.cx.update(|window, cx| window.hover("ai-later", cx));
+    window.cx.executor().advance_clock(Duration::from_secs(1));
+    window.cx.run_until_parked();
+    assert!(!window.shows("nebius-info-text"));
+
+    window.tab_to("nebius-info");
+    assert!(window.shows("nebius-info-text"));
+    window.press("enter");
+    window.press("tab");
+    assert!(!window.shows("nebius-info-text"));
+
+    window.cx.simulate_accessibility_activation();
+    window.cx.run_until_parked();
+    let tree = window.cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.debug_a11y_tree_json().unwrap()
+    });
+    assert!(tree.contains(sentence), "{tree}");
+
+    let picked = window
+        .cx
+        .update(|_, cx| window.workspace.read(cx).onboarding.picked);
+    assert_eq!(picked, None);
+    assert!(window.has("use-deepseek") && !window.shows("cloud-needs"));
+}
+
+#[gpui_kit::test]
+fn an_old_key_problem_goes_with_the_other_card(cx: &mut TestAppContext) {
+    let mut window = TestWindow::at_ai_step(cx, 0);
+    window.click("use-deepseek");
+    window.click("agree-and-send");
+    assert!(window.key_problem().is_some());
+    window.click("use-qwen");
+    window.click("use-deepseek");
+    assert_eq!(window.key_problem(), None);
+}
+
+#[gpui_kit::test]
+fn a_name_that_is_not_saved_is_said_in_the_last_step(cx: &mut TestAppContext) {
+    let mut window = TestWindow::at_ai_step(cx, 0);
+    assert!(!window.shows("footer-text"));
+    window.click("onboarding-back");
+    // A folder in its place, so the file can't be written.
+    let path = settings_path(window._dirs[1].path());
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    window.press("enter");
+    assert_eq!(window.step(), Some(OnboardingStep::Ai));
+    assert!(window.shows("footer-text"));
+    assert!(window.status().contains("ettings"), "{}", window.status());
 }
 
 #[gpui_kit::test]
 fn nothing_goes_to_the_cloud_before_the_click(cx: &mut TestAppContext) {
     let mut window = TestWindow::at_ai_step(cx, 2);
-    let mock = window.use_mock();
+    let (mock, asked) = window.use_asking_mock(false);
     window.click("use-deepseek");
     assert!(window.shows("nebius-key") && window.has("agree-and-send"));
     assert!(!window.has("use-deepseek") && window.has("use-qwen"));
@@ -360,7 +570,7 @@ fn nothing_goes_to_the_cloud_before_the_click(cx: &mut TestAppContext) {
     assert_eq!(window.saved().chosen_model(), Some(ModelChoice::Hosted));
     window.wait_for_requests(&mock);
     // The same yes as the notice's, so that never comes.
-    assert!(!window.chat_is_on_screen() && !window.has("notice-send"));
+    assert_eq!(*asked.lock().unwrap(), None);
 
     let key = window.key_box();
     let left = window.cx.update(|_, cx| key.read(cx).value().to_string());
@@ -381,20 +591,17 @@ fn nothing_goes_to_the_cloud_before_the_click(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_key_that_is_not_saved_is_no_yes(cx: &mut TestAppContext) {
     let mut window = TestWindow::at_ai_step(cx, 1);
-    let mock = window.use_mock();
+    let (mock, asked) = window.use_asking_mock(false);
     window.click("use-deepseek");
     window.click("agree-and-send");
     assert_eq!(window.key_problem().as_deref(), Some("Paste a key first."));
 
     window.deny_keychain(true);
-    let key_box = window.key_box();
     for (pasted, problem) in [
         ("two words", "That isn't a key"),
         (FAKE_KEY, "macOS didn't allow access"),
     ] {
-        window.cx.update(|window, cx| {
-            key_box.update(cx, |input, cx| input.set_value(pasted, window, cx))
-        });
+        window.paste_key(pasted);
         window.click("agree-and-send");
         let said = window.key_problem().unwrap();
         assert!(
@@ -408,18 +615,17 @@ fn a_key_that_is_not_saved_is_no_yes(cx: &mut TestAppContext) {
     }
 
     window.deny_keychain(false);
-    window
-        .cx
-        .update(|window, cx| key_box.update(cx, |input, cx| input.set_value(FAKE_KEY, window, cx)));
+    window.paste_key(FAKE_KEY);
     window.click("agree-and-send");
     assert_eq!(window.step(), None);
     window.wait_for_requests(&mock);
+    assert_eq!(*asked.lock().unwrap(), None);
 }
 
 #[gpui_kit::test]
 fn a_stored_key_is_not_asked_for_but_the_click_is(cx: &mut TestAppContext) {
     let mut window = TestWindow::at_ai_step(cx, 1);
-    let mock = window.use_mock();
+    let (mock, asked) = window.use_asking_mock(false);
     let key = window.key();
     window.cx.update(|_, cx| {
         let fake = ApiKey::new(FAKE_KEY).unwrap();
@@ -435,6 +641,7 @@ fn a_stored_key_is_not_asked_for_but_the_click_is(cx: &mut TestAppContext) {
     window.click("agree-and-send");
     assert!(window.has_agreed());
     window.wait_for_requests(&mock);
+    assert_eq!(*asked.lock().unwrap(), None);
 }
 
 /// Keychain can take a moment. What the user does meanwhile is their answer.

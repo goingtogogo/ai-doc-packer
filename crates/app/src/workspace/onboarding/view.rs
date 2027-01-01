@@ -63,7 +63,7 @@ impl Workspace {
                 3,
                 "Choose how Doc Packer thinks",
                 "It reads your documents to label them and find the right ones. You can change this later.",
-                self.ai_controls(cx),
+                self.ai_controls(window, cx),
             ),
         };
         let name = match step {
@@ -150,7 +150,7 @@ impl Workspace {
         let action = match library.job().filter(|job| job.shows_progress()) {
             Some(job) => h_flex()
                 .gap_3()
-                .child(working_label(job_text(job)).flex_none())
+                .child(working_label(job_text(job, false)).flex_none())
                 .children((!job.stop_requested()).then(|| cancel_button(self.library.clone())))
                 .into_any_element(),
             None => dark_button("choose-folder", cx)

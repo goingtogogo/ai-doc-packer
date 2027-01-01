@@ -200,26 +200,35 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let path = settings_path(dir.path());
         let rest = "folders = [\"/docs\", \"/more\"]\nowner_name = \"Alex Example\"\n\
-                    provider_notice_acknowledged = true\nbackground_colour = 40\n";
-        for (line, model) in [
+                    background_colour = 40\n";
+        let models = [
             ("", ModelChoice::Hosted),
             ("model = \"hosted\"\n", ModelChoice::Hosted),
             ("model = \"this_mac\"\n", ModelChoice::ThisMac),
-        ] {
-            std::fs::write(&path, format!("{rest}{line}")).unwrap();
-            let settings = Settings::load(&path).unwrap();
-            let expected = Settings {
-                folders: vec![PathBuf::from("/docs"), PathBuf::from("/more")],
-                owner_name: "Alex Example".into(),
-                model: ModelSetting::Chosen(model),
-                provider_notice_acknowledged: true,
-                background_colour: Some(40),
-                ..Settings::default()
-            };
-            assert_eq!(settings, expected, "{line}");
-            assert_eq!(settings.onboarding_step(), None, "{line}");
-            settings.save(&path).unwrap();
-            assert_eq!(Settings::load(&path).unwrap(), expected, "{line}");
+        ];
+        let answers = [
+            ("", false),
+            ("provider_notice_acknowledged = false\n", false),
+            ("provider_notice_acknowledged = true\n", true),
+        ];
+        for (model_line, model) in models {
+            for (answer_line, agreed) in answers {
+                let text = format!("{rest}{model_line}{answer_line}");
+                std::fs::write(&path, &text).unwrap();
+                let settings = Settings::load(&path).unwrap();
+                let expected = Settings {
+                    folders: vec![PathBuf::from("/docs"), PathBuf::from("/more")],
+                    owner_name: "Alex Example".into(),
+                    model: ModelSetting::Chosen(model),
+                    provider_notice_acknowledged: agreed,
+                    background_colour: Some(40),
+                    ..Settings::default()
+                };
+                assert_eq!(settings, expected, "{text}");
+                assert_eq!(settings.onboarding_step(), None, "{text}");
+                settings.save(&path).unwrap();
+                assert_eq!(Settings::load(&path).unwrap(), expected, "{text}");
+            }
         }
     }
 

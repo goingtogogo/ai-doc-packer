@@ -58,7 +58,7 @@ pub struct SettingsView {
     loaded_owner: String,
     colour_slider: Entity<SliderState>,
     grain_slider: Entity<SliderState>,
-    key: Entity<KeyField>,
+    pub(crate) key: Entity<KeyField>,
     _subscriptions: Vec<Subscription>,
 }
 

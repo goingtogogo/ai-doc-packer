@@ -1515,6 +1515,19 @@ mod tests {
         assert_eq!(ready.owner.name, "Alex Example");
     }
 
+    /// The runs ask before sending only if this says so.
+    #[test]
+    fn the_runs_get_the_saved_yes_or_no() {
+        for agreed in [true, false] {
+            let library = library(Settings {
+                provider_notice_acknowledged: agreed,
+                ..ready_settings()
+            });
+            assert_eq!(library.classify_settings().unwrap().2, agreed);
+            assert_eq!(library.run_settings().unwrap().notice_acknowledged, agreed);
+        }
+    }
+
     #[test]
     fn a_name_saved_from_the_chat_lets_the_run_start() {
         let mut library = library(Settings {

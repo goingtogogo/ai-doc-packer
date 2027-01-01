@@ -11,7 +11,7 @@ use crate::local_model::what_is_missing;
 use crate::settings::{ModelChoice, OnboardingStep};
 use crate::workspace::Workspace;
 
-mod ai_step;
+pub(super) mod ai_step;
 mod drawing;
 mod view;
 
@@ -21,15 +21,17 @@ pub(super) struct Onboarding {
     shown: Option<OnboardingStep>,
     came_from: Option<OnboardingStep>,
     /// The steps are done, and the labelling that waited for them has not started yet.
-    label_next: bool,
+    pub(super) label_next: bool,
     /// The user agreed to every file that has no label at the next look at the folders.
     agree_to_all: bool,
     /// "Choose an AI" opened the last step again, from the documents.
     reopened: bool,
     /// The card of the last step the user clicked. What belongs to it shows under the cards.
-    picked: Option<ModelChoice>,
+    pub(super) picked: Option<ModelChoice>,
     pub(super) key: Entity<KeyField>,
     scroll: ScrollHandle,
+    /// The info icon on the DeepSeek card.
+    pub(super) info_focus: FocusHandle,
     /// They clicked "Agree and send my documents", and the key is still being saved.
     agreed: bool,
     /// Tests can't have Qwen's files, so they replace this.
@@ -74,7 +76,13 @@ impl Onboarding {
             }),
             cx.subscribe_in(&key, window, |workspace, _, _: &KeySaved, window, cx| {
                 // Not if they left the step or changed their mind meanwhile.
-                if workspace.onboarding.agreed {
+                if !workspace.onboarding.agreed {
+                    return;
+                }
+                if workspace.onboarding.key.read(cx).warning().is_some() {
+                    // They read it first, and agree again or paste the whole key.
+                    workspace.onboarding.agreed = false;
+                } else {
                     workspace.use_cloud(window, cx);
                 }
             }),
@@ -90,6 +98,7 @@ impl Onboarding {
             picked: None,
             key,
             scroll: ScrollHandle::new(),
+            info_focus: cx.focus_handle(),
             agreed: false,
             qwen_missing: what_is_missing,
             focus: cx.focus_handle(),
@@ -192,9 +201,13 @@ impl Workspace {
     fn pick_ai(&mut self, model: Option<ModelChoice>, window: &mut Window, cx: &mut Context<Self>) {
         self.onboarding.picked = model;
         self.onboarding.agreed = false;
-        self.onboarding
-            .key
-            .update(cx, |key, cx| key.clear(window, cx));
+        self.onboarding.key.update(cx, |key, cx| {
+            key.clear(window, cx);
+            // An old problem goes too.
+            if key.problem().is_some() {
+                key.check(cx);
+            }
+        });
         if model.is_some() {
             // What the card needs shows under it, which a low window may not reach.
             self.onboarding.scroll.scroll_to_bottom();
@@ -223,9 +236,10 @@ impl Workspace {
         }
     }
 
-    /// "Agree and send my documents". Without a stored key it is not a yes yet.
+    /// "Agree and send my documents". It is not a yes yet if the key has to be saved first.
     fn agree_to_cloud(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.onboarding.key.read(cx).is_stored() {
+        let key = self.onboarding.key.read(cx);
+        if key.is_stored() && key.is_empty(cx) {
             return self.use_cloud(window, cx);
         }
         self.onboarding.agreed = true;
