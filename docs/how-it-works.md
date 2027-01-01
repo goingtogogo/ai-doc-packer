@@ -1,5 +1,8 @@
 # How the app works
 
+This page says what the app does, step by step. For who may do what, with links to the code that
+proves it, read [architecture.md](architecture.md).
+
 This page uses plain words. The full design is in [spec.md](spec.md). Why the app is built
 around one chat agent is in [ADR 0007](decisions/0007-agent-first-rig.md).
 
@@ -89,8 +92,9 @@ There is **no tool that copies files**. Copying always needs your click on Apply
 
 Limits, so one message can't run away:
 
-- At most 10 model turns per message. Then a question stops with a clear message, and a
-  pack falls back to the rules (see below).
+- At most 10 model turns per run. Then a typed message stops with a clear message, and a ready
+  pack falls back to the rules (see below). If an answer has a date the documents don't have,
+  the app asks once more: a second run, with 10 turns of its own.
 - At most 20 documents read per message, and only a short piece of each.
 - A search lists at most 50 documents.
 
@@ -105,13 +109,14 @@ sequenceDiagram
     You->>App: "Build my UK visa pack"
     App->>App: Index, and classify only files new since the folder was added
     App->>Model: Your message + the list of tools
-    loop at most 10 turns
+    loop at most 10 turns per run
         Model->>App: ask for tools: search / read / check
         App->>Tools: run each call
         Tools-->>App: short answers (ids, labels, a bit of text)
         App-->>Model: the answers
     end
-    Model->>App: propose_pack (a file + a reason per slot)
+    Model->>App: propose_pack (the pack, and any exact file you asked for)
+    App->>App: The rules pick the other files
     App->>App: Verify with the fixed rules
     App->>You: Plan card, and the model's own words
     You->>App: press Apply (or ask for a change)
@@ -126,9 +131,10 @@ which of its own words matched and whether they are a file's whole name. It is t
 from your settings, so it knows whose documents "my" means. The rules compare the names on
 your documents with your settings, in plain code.
 
-**When the agent fails.** If a pack request fails (an error, or it runs out of turns), the
-app falls back to a **rules-only picker**: plain code that picks files with the same rules.
-The Plan card then says the plan was not made by the model. If you pressed stop, or a test
+**When the agent fails** (an error, or it runs out of turns), a message you typed ends with an
+error and no plan, even if it asked for a pack. A ready pack (started with its button, or with
+`docpack pack`) falls back to a **rules-only picker**: plain code that picks files with the same
+rules. The Plan card then says the plan was not made by the model. If you pressed stop, or a test
 recording was missing, the run just ends with its own message, with no fallback.
 
 ## How it keeps your files safe
@@ -176,7 +182,7 @@ flowchart TD
 | What | Where it goes |
 |---|---|
 | File list, fingerprints, labels, plans, the apply log | A local database on your Mac only, in the data folder above |
-| Document text and pictures | With "On this Mac" chosen in Settings: nowhere, they stay on your Mac. With "Cloud": sent to the AI provider (Nebius) when extracting, classifying and chatting. Nothing is sent until you agree to the first-run notice. Not kept by Nebius only if zero data retention is turned on for your account. The chat panel notes this |
+| Document text and pictures | With "On this Mac" chosen in Settings: nowhere, they stay on your Mac. With "Cloud": sent to the AI provider (Nebius) when extracting, classifying and chatting. The app sends nothing until you agree to the first-run notice; the `docpack` command does not ask. Not kept by Nebius only if zero data retention is turned on for your account. The chat panel notes this |
 | Your name from Settings | Used by the rules on your Mac, and told to the chat model so it knows whose documents "my" means |
 | Your API key | macOS Keychain only, set in Settings → API key. Never in a file, a log or an environment variable |
 | Traces (timings, cost, errors) | Local. They never hold document text, names or file paths |
