@@ -24,7 +24,7 @@ Someone who picks "On this Mac" should not need Terminal. Qwen needs three thing
   we trust the checksum and not the site. Names are not enough: another copy on Hugging Face uses
   the same name for a different file.
 - **A file is used only after its checksum matches.** A wrong download is deleted and the user is told.
-- **Only the download goes online, and only after a click.** Hugging Face and GitHub see the Mac's
+- **Only the download goes online, and only once the user has clicked Download.** Hugging Face and GitHub see the Mac's
   internet address, as with any download. Nothing about the user or their documents is sent.
 
 ### 2. How the app gets `llama-server`
@@ -37,12 +37,13 @@ Someone who picks "On this Mac" should not need Terminal. Qwen needs three thing
 - **Download llama.cpp's own Mac build, [b10964](https://github.com/ggml-org/llama.cpp/releases/tag/b10964)**
   (11,149,739 bytes, SHA-256 `033c845c1df9bf945ff37bb193238b40910b2244be3e1e637b2ceb5878f1a6f5`).
   It has the same source as the Homebrew version the app was tested with. The checksum is checked
-  before unpacking. A newer build comes only with an app update, after we test it.
-- **Homebrew's `llama-server` is used if it is there,** as today, so nothing is downloaded twice. Its
-  version can be newer than the one we tested.
+  before unpacking, and the unpacked folder stays whole, as the program needs the files next to it.
+  A newer build comes only with an app update, after we test it.
+- **Homebrew's `llama-server` is used if it is there,** as today, so nothing is downloaded twice. The
+  app can't check it against our checksum, and it can be newer than the version we tested.
 - **Licence:** [MIT](https://github.com/ggml-org/llama.cpp/blob/b10964/LICENSE). We may ship or download
   it. The licence text comes with the program and stays next to it.
-- **Macs with Apple silicon only.**
+- **Apple silicon only, with macOS 13.3 or later,** as that is what this build is made for.
 - **When #195 makes a signed app,** look at building it in again.
 
 **What macOS says about an unsigned program**
@@ -52,9 +53,10 @@ Someone who picks "On this Mac" should not need Terminal. Qwen needs three thing
   [a registered developer and Apple's check](https://support.apple.com/guide/security/sec5599b66df/web).
 - Seen on the owner's Mac: Homebrew's `llama-server` is ad hoc signed and fails Apple's check
   (`spctl`), but it runs. It does not carry the "downloaded from the internet" mark that browsers add.
-- **Not proven:** that a program our app downloads runs without a warning too. We expect so, as
-  our app would not add that mark. This is the first thing to test. If macOS blocks it, this part is
-  decided again. The app never removes the mark or asks the user to turn off a macOS protection.
+- **Not proven:** that a program our app downloads runs without a warning too. Our app would not add
+  that mark, but Apple says macOS also keeps track of files written by downloaded software. So it may
+  matter how the app itself got onto the Mac. This is the first thing to test. If macOS blocks it,
+  this part is decided again. The app never removes the mark or asks the user to turn off a macOS protection.
 
 ### 3. Where the files live
 - **Files in `~/models/Qwen3.5-4B-GGUF` are used where they are:** never downloaded again, moved,
