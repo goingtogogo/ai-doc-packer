@@ -118,7 +118,7 @@
     {
      "id": "c0",
      "name": "propose_pack",
-     "arguments": "{\"doc_types\": [\"passport\", \"evisa\"], \"items\": [{\"requirement_id\": \"passport\", \"doc_ids\": [\"d3\"], \"rationale\": \"Your only passport; valid until 2031.\"}, {\"requirement_id\": \"evisa\", \"doc_ids\": [\"d1\"], \"rationale\": \"Your eVisa status page.\"}]}"
+     "arguments": "{\"doc_types\": [\"passport\", \"evisa\"]}"
     }
    ],
    "usage": {

@@ -3,9 +3,10 @@
 use std::fs;
 
 use doc_packer_core::db::IndexDb;
-use doc_packer_core::planner::load_documents;
-use doc_packer_core::rules::Outcome;
-use doc_packer_core::verify::{ItemStatus, VerifiedItem, VerifiedPlan, Warning};
+use doc_packer_core::packs::Packs;
+use doc_packer_core::planner::{Plan, PlanItem, load_documents};
+use doc_packer_core::rules::{Outcome, OwnerProfile};
+use doc_packer_core::verify::{ItemStatus, VerifiedItem, VerifiedPlan, Warning, verify};
 use serde_json::Value;
 
 mod common;
@@ -400,23 +401,50 @@ fn undo_of_an_unknown_operation_fails() {
 }
 
 #[test]
-fn apply_skips_files_the_model_put_in_missing_slots() {
-    // The owner's 12 vs 3: the model named the same three files for every slot.
+fn apply_skips_wrong_files_in_missing_slots() {
+    // The owner's 12 vs 3: a plan that names the same three files for every slot.
     let setup = Setup::new(true);
-    let every: &[&str] = &["d1", "d5", "d3"];
-    let (out, _) = setup.plan_json(serde_json::json!([
-        propose(&[
-            ("passport", &["d1"], "Passport."),
-            ("right_to_work", &["d5"], "eVisa."),
-            ("p60", &["d3"], "P60."),
-            ("payslips", every, "All I have."),
-            ("bank_statements", every, "All I have."),
-            ("proof_of_address", every, "All I have."),
-        ]),
-        done()
-    ]));
-    assert_eq!(req(&out, "payslips")["status"], "missing");
-    let plan_id = out["plan_id"].to_string();
+    let mut db = IndexDb::open(&setup.db).unwrap();
+    let documents = load_documents(&db).unwrap();
+    let hashes = |ids: &[&str]| -> Vec<String> {
+        ids.iter()
+            .map(|id| documents.iter().find(|d| d.id == *id).unwrap().hash.clone())
+            .collect()
+    };
+    let pack = Packs::open(&repo_packs())
+        .unwrap()
+        .named("uk-visa")
+        .unwrap();
+    let items = pack.requirements.iter().map(|req| {
+        let ids: &[&str] = match req.id.as_str() {
+            "passport" => &["d1"],
+            "right_to_work" => &["d5"],
+            "p60" => &["d3"],
+            _ => &["d1", "d5", "d3"],
+        };
+        PlanItem {
+            requirement_id: req.id.clone(),
+            doc_ids: ids.iter().map(|id| id.to_string()).collect(),
+            hashes: hashes(ids),
+            rationale: "All I have.".into(),
+        }
+    });
+    let plan = Plan {
+        items: items.collect(),
+        turns: 1,
+    };
+    let owner = OwnerProfile {
+        name: "Priya Example".into(),
+        aliases: Vec::new(),
+    };
+    let as_of = "2026-12-10".parse().unwrap();
+    let verified = verify(&pack, &plan, &documents, as_of, &owner).unwrap();
+    let payslips = verified
+        .items
+        .iter()
+        .find(|i| i.requirement_id == "payslips");
+    assert_eq!(payslips.unwrap().status, ItemStatus::Missing);
+    let plan_id = db.save_plan(&verified).unwrap().to_string();
 
     let applied = setup.apply_json(&plan_id, &setup.tmp.path().join("out"));
     assert_eq!(

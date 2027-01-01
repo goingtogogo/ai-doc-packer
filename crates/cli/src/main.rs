@@ -71,7 +71,7 @@ enum Command {
         json: bool,
     },
     /// Choose files for each requirement of a pack, check them with the rules and save
-    /// the result as a plan. The chat agent chooses unless `--no-planner` is given.
+    /// the result as a plan. The chat agent builds the plan unless `--no-planner` is given.
     Pack {
         /// Pack id: `uk-visa` or `rental`. Or leave it out and pass `--types`.
         #[arg(required_unless_present = "types", conflicts_with = "types")]

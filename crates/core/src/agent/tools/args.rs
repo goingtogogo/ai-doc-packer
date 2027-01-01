@@ -26,8 +26,6 @@ pub(super) struct CheckArgs {
     pub(super) doc_types: Option<Vec<DocType>>,
     #[serde(default)]
     pub(super) files: Vec<String>,
-    #[serde(default)]
-    pub(super) items: Option<Vec<ProposedItem>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -43,9 +41,6 @@ pub(super) struct ProposeArgs {
     /// Slots to leave empty because the user asked for it.
     #[serde(default)]
     pub(super) leave_out: Vec<String>,
-    /// Older prompts filled every slot themselves. No longer offered to the model.
-    #[serde(default)]
-    pub(super) items: Option<Vec<ProposedItem>>,
     #[serde(default)]
     pub(super) target: Option<String>,
 }
@@ -100,29 +95,12 @@ pub(super) enum PhotoId {
     PhotoId,
 }
 
-/// An exact file, with the user's own words for it. Older prompts sent the id alone.
+/// An exact file, with the user's own words for it.
 #[derive(Debug, Deserialize)]
-#[serde(untagged)]
-pub(super) enum AskedFile {
-    Id(String),
-    Quoted { id: String, user_words: String },
-}
-
-impl AskedFile {
-    pub(super) fn id(&self) -> &str {
-        match self {
-            AskedFile::Id(id) | AskedFile::Quoted { id, .. } => id,
-        }
-    }
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct ProposedItem {
-    pub(super) requirement_id: String,
-    pub(super) doc_ids: Vec<String>,
-    #[serde(default)]
-    pub(super) rationale: String,
+#[serde(expecting = "an object with `id` and `user_words`, the user's own words for that file")]
+pub(super) struct AskedFile {
+    pub(super) id: String,
+    pub(super) user_words: String,
 }
 
 /// `search_documents` arguments. Every filter is optional; no filter lists everything.
