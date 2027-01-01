@@ -1,7 +1,7 @@
 # 0012 — The app downloads Qwen itself
 
-Status: **Proposed** (#185, 2027-01-01). Adds to [0011](0011-model-on-this-mac.md), where the
-user installs everything by hand. No code starts before the owner accepts this.
+Status: **Accepted** (owner, 2027-01-01, #185). Adds to [0011](0011-model-on-this-mac.md), where the
+user installs everything by hand.
 
 ## Context
 Someone who picks "On this Mac" should not need Terminal. Qwen needs three things: two model files
