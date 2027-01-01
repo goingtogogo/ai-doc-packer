@@ -90,11 +90,7 @@ fn every_agent_turn_logs_inside_the_agent_step_with_no_content() {
     };
     let provider = MockProvider::new(vec![
         turn("call_1", "read_document", r#"{"id": "d1"}"#),
-        turn(
-            "call_2",
-            "propose_pack",
-            r#"{"pack_id": "test", "items": [{"requirement_id": "passport", "doc_ids": ["d1"], "rationale": "ok"}]}"#,
-        ),
+        turn("call_2", "propose_pack", r#"{"pack_id": "test"}"#),
         MockStep::Reply(ChatResponse {
             content: "Your pack is ready.".into(),
             tool_calls: Vec::new(),

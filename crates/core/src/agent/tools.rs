@@ -33,7 +33,7 @@ mod definitions;
 pub use definitions::definitions;
 
 mod args;
-use args::{AskedFile, CheckArgs, IdArgs, NoArgs, ProposeArgs, ProposedItem, SearchArgs};
+use args::{AskedFile, CheckArgs, IdArgs, NoArgs, ProposeArgs, SearchArgs};
 
 mod change;
 use change::split_types;
@@ -411,86 +411,39 @@ impl Session {
         }
     }
 
-    /// The pack a call names plus a slot for each of its `files`, and those slots' items.
-    /// Built here, not by the model, so each slot holds exactly the file asked for.
-    fn pack_with_files(
-        &self,
-        pack_id: &Option<String>,
-        doc_types: &Option<Vec<DocType>>,
-        files: &[String],
-        documents: &[PlanDoc],
-    ) -> Result<(Pack, Vec<PlanItem>), Value> {
-        let no_types = doc_types.as_ref().is_none_or(Vec::is_empty);
-        if files.is_empty() && pack_id.is_none() && no_types {
-            return Err(error(
-                "a pack needs pack_id, doc_types or files. If you found nothing the user asked \
-                 for, say so in your reply and stop",
-            ));
-        }
-        if files.is_empty() {
-            return Ok((self.pack(pack_id, doc_types)?, Vec::new()));
-        }
-        let base = if pack_id.is_none() && no_types {
-            None
-        } else {
-            Some(self.pack(pack_id, doc_types)?)
-        };
-        let mut docs = Vec::new();
-        for id in files {
-            let doc = find_document(documents, id)?;
-            if docs.iter().any(|known: &&PlanDoc| known.id == doc.id) {
-                return Err(error(format!("`{id}` is in files twice")));
-            }
-            docs.push(doc);
-        }
-        let Some(packs) = &self.packs else {
-            return Err(error("exact files are not available here"));
-        };
-        let types: Vec<DocType> = docs.iter().map(|doc| doc.fields.doc_type).collect();
-        let pack = packs
-            .with_files(base, &types)
-            .map_err(|e| error(e.to_string()))?;
-        let slots = pack.requirements.iter().filter(|req| req.by_file);
-        let items = slots
-            .zip(docs)
-            .map(|(req, doc)| PlanItem {
-                requirement_id: req.id.clone(),
-                doc_ids: vec![doc.id.clone()],
-                hashes: vec![doc.hash.clone()],
-                rationale: "Added as an exact file. Check that it is the right one.".to_string(),
-            })
-            .collect();
-        Ok((pack, items))
-    }
-
-    /// Without `items`: what the rules alone would pick for each slot. With `items`: the
-    /// rules run on that choice, as verify will run them.
+    /// What the rules alone would pick for each slot, and the checks on each exact file.
     fn check_pack(&self, args: &CheckArgs) -> Value {
         self.checked_slots(args).unwrap_or_else(|answer| answer)
     }
 
     fn checked_slots(&self, args: &CheckArgs) -> Result<Value, Value> {
         let documents = lock(&self.documents).clone();
-        let (pack, file_items) =
-            self.pack_with_files(&args.pack_id, &args.doc_types, &args.files, &documents)?;
-        let slots = match &args.items {
-            None => {
-                // The picker fills a slot by type, so a file slot is only verified.
-                let verified = self.verified_slots(&pack, file_items, &documents)?;
-                pack.requirements
-                    .iter()
-                    .zip(verified)
-                    .map(|(req, verified)| match req.by_file {
-                        true => verified,
-                        false => self.picked_slot(req, &documents),
-                    })
-                    .collect()
-            }
-            Some(items) => {
-                let items = self.plan_items(&pack, items, file_items, &documents)?;
-                self.verified_slots(&pack, items, &documents)?
-            }
+        let no_types = args.doc_types.as_ref().is_none_or(Vec::is_empty);
+        let base = if args.pack_id.is_none() && no_types {
+            None
+        } else {
+            Some(self.pack(&args.pack_id, &args.doc_types)?)
         };
+        let mut files = Vec::new();
+        for id in &args.files {
+            let doc = find_document(&documents, id)?;
+            if files.contains(doc) {
+                return Err(error(format!("`{id}` is in files twice")));
+            }
+            files.push(doc.clone());
+        }
+        let (pack, file_items) = self.with_file_slots(base, &files)?;
+        // The picker fills a slot by type, so a file slot is only verified.
+        let verified = self.verified_slots(&pack, file_items, &documents)?;
+        let slots: Vec<Value> = pack
+            .requirements
+            .iter()
+            .zip(verified)
+            .map(|(req, verified)| match req.by_file {
+                true => verified,
+                false => self.picked_slot(req, &documents),
+            })
+            .collect();
         Ok(json!({
             "next": "This is only a check: the user sees no plan yet. If they asked for the \
                      pack, call propose_pack now with the same pack_id or doc_types.",
@@ -562,70 +515,6 @@ impl Session {
             .collect())
     }
 
-    /// The model's items as plan items (known requirements, known ids, one item each), then
-    /// `file_items`.
-    fn plan_items(
-        &self,
-        pack: &Pack,
-        items: &[ProposedItem],
-        file_items: Vec<PlanItem>,
-        documents: &[PlanDoc],
-    ) -> Result<Vec<PlanItem>, Value> {
-        let mut seen = HashSet::new();
-        let mut plan = Vec::new();
-        for item in items {
-            if file_items
-                .iter()
-                .any(|file| file.requirement_id == item.requirement_id)
-            {
-                return Err(error(format!(
-                    "`{}` is filled from `files`; give it no item",
-                    item.requirement_id
-                )));
-            }
-            let Some(req) = pack
-                .requirements
-                .iter()
-                .find(|req| req.id == item.requirement_id)
-            else {
-                return Err(error(format!(
-                    "unknown requirement id `{}`; use an id from the pack",
-                    item.requirement_id
-                )));
-            };
-            if !seen.insert(item.requirement_id.clone()) {
-                return Err(error(format!(
-                    "requirement `{}` is listed twice; give one item per requirement",
-                    item.requirement_id
-                )));
-            }
-            let mut hashes = Vec::new();
-            for id in &item.doc_ids {
-                let doc = find_document(documents, id)?;
-                if file_items.iter().any(|file| file.doc_ids.contains(id)) {
-                    let fix = if self.fits(req, doc) {
-                        "keep it in the slot and take it out of `files`"
-                    } else {
-                        "it fails that slot's checks, so keep it in `files` and out of the slot"
-                    };
-                    return Err(error(format!(
-                        "`{id}` is in `files` and in `{}`: {fix}",
-                        item.requirement_id
-                    )));
-                }
-                hashes.push(doc.hash.clone());
-            }
-            plan.push(PlanItem {
-                requirement_id: item.requirement_id.clone(),
-                doc_ids: item.doc_ids.clone(),
-                hashes,
-                rationale: item.rationale.clone(),
-            });
-        }
-        plan.extend(file_items);
-        Ok(plan)
-    }
-
     /// The checks of `req` on this one document alone.
     fn own_checks(&self, req: &Requirement, doc: &PlanDoc) -> Vec<RuleResult> {
         let candidate = Candidate {
@@ -650,50 +539,9 @@ impl Session {
         self.proposed(args).unwrap_or_else(|answer| answer)
     }
 
+    /// The rules fill every slot; `files` holds the exact files the user asked for.
     fn proposed(&self, args: ProposeArgs) -> Result<Value, Value> {
         let documents = lock(&self.documents).clone();
-        let Some(chosen) = &args.items else {
-            return self.proposed_by_rules(args, &documents);
-        };
-        let files: Vec<String> = args
-            .files
-            .iter()
-            .map(|file| file.id().to_string())
-            .collect();
-        let doc_types = args
-            .doc_types
-            .as_deref()
-            .map(|types| split_types(&self.meant(types)).0);
-        let (pack, file_items) =
-            self.pack_with_files(&args.pack_id, &doc_types, &files, &documents)?;
-        let items = self.plan_items(&pack, chosen, file_items, &documents)?;
-        // Every required slot must be answered, even with an empty list, so a missing
-        // slot is a choice the model made and not one it forgot.
-        let missing: Vec<&str> = pack
-            .requirements
-            .iter()
-            .filter(|req| !req.optional && !items.iter().any(|i| i.requirement_id == req.id))
-            .map(|req| req.id.as_str())
-            .collect();
-        if !missing.is_empty() {
-            return Err(error(format!(
-                "the plan leaves out required requirement(s) {}; add an item for each, \
-                 with an empty doc_ids list if no document fits",
-                missing.join(", ")
-            )));
-        }
-        let slots = self.verified_slots(&pack, items.clone(), &documents)?;
-        *lock(&self.proposal) = Some(Proposal {
-            pack,
-            items,
-            target: args.target,
-            cites: None,
-        });
-        Ok(json!({ "accepted": true, "slots": slots }))
-    }
-
-    /// The rules fill every slot; `files` holds the exact files the user asked for.
-    fn proposed_by_rules(&self, args: ProposeArgs, documents: &[PlanDoc]) -> Result<Value, Value> {
         let (types, photo_id) =
             split_types(&self.meant(args.doc_types.as_deref().unwrap_or_default()));
         let no_types = types.is_empty();
@@ -735,18 +583,18 @@ impl Session {
             )));
         }
 
-        let mut extra = self.asked_files(&args.files, documents)?;
+        let mut extra = self.asked_files(&args.files, &documents)?;
         let mut items = Vec::new();
         for req in &slots {
             items.push(if args.leave_out.contains(&req.id) {
                 plan_item(req, &[], LEFT_OUT)
             } else {
-                self.filled_slot(req, custom, &mut extra, documents)
+                self.filled_slot(req, custom, &mut extra, &documents)
             });
         }
         let (pack, file_items) = self.with_file_slots(base, &extra)?;
         items.extend(file_items);
-        self.accept(pack, items, args.target, documents, &[])
+        self.accept(pack, items, args.target, &documents, &[])
     }
 
     /// The exact files the user asked for. An answer instead, if the user did not write the
@@ -758,17 +606,16 @@ impl Session {
     ) -> Result<Vec<PlanDoc>, Value> {
         let mut found = Vec::new();
         for file in files {
-            let doc = find_document(documents, file.id())?;
-            if let AskedFile::Quoted { id, user_words } = file {
-                if !self.user_said(user_words) {
-                    return Err(error(format!(
-                        "the user did not write \"{user_words}\", so they did not ask for `{id}`. \
-                         The rules already choose the pack's files: call again without `{id}`"
-                    )));
-                }
-                if let Some(question) = self.which_one(doc, user_words, documents) {
-                    return Err(question);
-                }
+            let AskedFile { id, user_words } = file;
+            let doc = find_document(documents, id)?;
+            if !self.user_said(user_words) {
+                return Err(error(format!(
+                    "the user did not write \"{user_words}\", so they did not ask for `{id}`. \
+                     The rules already choose the pack's files: call again without `{id}`"
+                )));
+            }
+            if let Some(question) = self.which_one(doc, user_words, documents) {
+                return Err(question);
             }
             // A small model lists the same file twice; it still goes in once.
             if !found.contains(doc) {

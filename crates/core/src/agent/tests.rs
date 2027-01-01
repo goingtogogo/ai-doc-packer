@@ -115,7 +115,7 @@ fn no_answer_holds_a_path_text_beyond_the_excerpt_or_the_owner_profile() {
         (SEARCH_DOCUMENTS, json!({"text": "secret_tail"})),
         (READ_DOCUMENT, json!({"id": "d1"})),
         (CHECK_PACK, json!({"pack_id": "test"})),
-        (PROPOSE_PACK, json!({"pack_id": "test", "items": []})),
+        (PROPOSE_PACK, json!({"pack_id": "test"})),
     ] {
         all.push_str(&session.run(name, &args));
     }
@@ -180,7 +180,7 @@ fn bad_arguments_and_unknown_ids_get_error_answers() {
 }
 
 #[test]
-fn check_pack_without_items_shows_what_the_rules_pick() {
+fn check_pack_shows_what_the_rules_pick() {
     let session = session();
     let checked = answer(&session, CHECK_PACK, json!({"pack_id": "test"}));
     assert_eq!(checked["pack_id"], "test");
@@ -273,89 +273,40 @@ fn a_warning_about_one_file_names_its_document_id() {
     assert_eq!(passport["chosen"], json!(["d1"]));
     assert_eq!(passport["rejected"][0]["id"], "d5", "{checked}");
 
-    let proposed = answer(
-        &session,
-        PROPOSE_PACK,
-        json!({"pack_id": "test", "items": [
-            {"requirement_id": "passport", "doc_ids": ["d1", "d5"], "rationale": "a"},
-            {"requirement_id": "payslips", "doc_ids": ["d2", "d3", "d4"], "rationale": "b"}
-        ]}),
-    );
-    let warnings = proposed["slots"][0]["warnings"].as_array().unwrap();
-    let on_d5: Vec<&Value> = warnings.iter().filter(|w| w["doc_id"] == "d5").collect();
-    assert!(!on_d5.is_empty(), "{proposed}");
-    assert!(on_d5.iter().all(|w| w["file"] == 2), "{proposed}");
-    assert!(on_d5.iter().any(|w| w["outcome"] == "fail"), "{proposed}");
+    let files = json!([{"id": "d5", "user_words": "my old passport"}]);
+    let call = json!({"pack_id": "test", "files": files});
+    let problems = answer(&session, PROPOSE_PACK, call)["problems"].to_string();
     assert!(
-        warnings
-            .iter()
-            .all(|w| w["doc_id"] != "d1" || w["outcome"] != "fail"),
-        "{proposed}"
+        problems.contains("the passport [d5] is in a different name"),
+        "{problems}"
     );
+    assert!(!problems.contains("[d1]"), "{problems}");
 }
 
-#[test]
-fn check_pack_with_items_runs_the_rules_on_that_choice() {
-    let mut documents = documents();
-    documents[0].fields.expiry_date = Some(as_of());
-    let session = session_with(
-        documents,
-        None,
-        Provider::mock(&MockProvider::new(Vec::new())),
-    );
-    let checked = answer(
-        &session,
-        CHECK_PACK,
-        json!({"pack_id": "test", "items": [
-            {"requirement_id": "passport", "doc_ids": ["d1"], "rationale": "a"}
-        ]}),
-    );
-    let passport = &checked["slots"][0];
-    assert_eq!(passport["status"], "problem");
-    assert_eq!(passport["warnings"][0]["check"], "not_expired");
-    // A slot not in the items is missing, as verify reports it.
-    assert_eq!(checked["slots"][1]["status"], "missing");
-}
-
-/// The model must be told which document is the copy: the warning's `doc_id` is the scan,
-/// listed first, not the PDF that is kept (#137).
+/// The model must be told which document is the copy: the scan, listed first, not the PDF
+/// that is kept (#137).
 #[test]
 fn check_pack_names_the_scan_as_the_copy_by_its_doc_id() {
-    let text = "Payslip Example Ltd Alex Example January 2026 net pay 2,100.00 tax code 1257L";
     let mut documents = documents();
+    documents[1].text =
+        "Payslip Example Ltd Alex Example January 2026 net pay 2,100.00 tax code 1257L".into();
     let mut pdf = documents[1].clone();
     pdf.id = "d5".into();
     pdf.hash = "hash-payslip-pdf".into();
-    pdf.text = text.into();
-    let mut scan = pdf.clone();
-    scan.id = "d6".into();
-    scan.hash = "hash-payslip-scan".into();
-    scan.transcribed = true;
+    documents[1].transcribed = true;
     documents.push(pdf);
-    documents.push(scan);
     let session = session_with(
         documents,
         None,
         Provider::mock(&MockProvider::new(Vec::new())),
     );
 
-    let checked = answer(
-        &session,
-        CHECK_PACK,
-        json!({"pack_id": "test", "items": [
-            {"requirement_id": "payslips", "doc_ids": ["d6", "d5"], "rationale": "a"}
-        ]}),
-    );
+    let checked = answer(&session, CHECK_PACK, json!({"pack_id": "test"}));
 
     let payslips = &checked["slots"][1];
-    let copy = payslips["warnings"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|w| w["check"] == "no_duplicate_files" && w["file"] == 1)
-        .unwrap_or_else(|| panic!("{payslips}"));
-    assert_eq!(copy["doc_id"], "d6");
-    assert_eq!(copy["outcome"], "fail");
+    assert_eq!(payslips["chosen"], json!(["d3", "d4", "d5"]));
+    assert_eq!(payslips["rejected"][0]["id"], "d2", "{payslips}");
+    assert_eq!(payslips["rejected"][0]["because"], "duplicate");
 }
 
 #[test]
@@ -417,7 +368,7 @@ fn session_with_files(files: &[(&str, DocType, &str)]) -> Session {
         packs: Some(shipped_packs()),
         as_of: as_of(),
         owner: owner(),
-        asked: String::new(),
+        asked: "a pack with my filled form and my gym contract".into(),
         current: None,
         offered_before: Vec::new(),
         db: None,
@@ -486,20 +437,33 @@ fn a_search_finds_file_names_with_accents_however_they_are_stored() {
     assert_eq!(search("мо\u{439} договор"), ["d2"]);
 }
 
+/// The plan on the user's screen, checked as the Plan card checks it.
+fn verified_items(session: &Session) -> Vec<VerifiedItem> {
+    let proposal = session.proposal().unwrap();
+    let plan = Plan {
+        items: proposal.items,
+        turns: 1,
+    };
+    let documents = session.documents();
+    verify(&proposal.pack, &plan, &documents, as_of(), &owner())
+        .unwrap()
+        .items
+}
+
+fn statuses(session: &Session) -> Vec<&'static str> {
+    let items = verified_items(session);
+    items.iter().map(|item| item.status.as_str()).collect()
+}
+
 #[test]
 fn an_exact_file_goes_in_as_that_file_only_and_not_checked() {
     let session = form_session();
-    let accepted = answer(
-        &session,
-        PROPOSE_PACK,
-        json!({"doc_types": ["right_to_rent"], "files": ["d1"], "items": [
-            {"requirement_id": "right_to_rent", "doc_ids": ["d5"], "rationale": "Valid."}
-        ]}),
-    );
+    let files = json!([{"id": "d1", "user_words": "my filled form"}]);
+    let call = json!({"doc_types": ["right_to_rent"], "files": files});
+    let accepted = answer(&session, PROPOSE_PACK, call);
 
-    assert_eq!(accepted["accepted"], true, "{accepted}");
-    assert_eq!(accepted["slots"][0]["status"], "ok");
-    assert_eq!(accepted["slots"][1]["status"], "not_checked");
+    assert_eq!(accepted["done"], true, "{accepted}");
+    assert_eq!(statuses(&session), ["ok", "not_checked"]);
     let proposal = session.proposal().unwrap();
     assert_eq!(proposal.pack.name, "Custom pack: right to rent, 1 file");
     let hashes: Vec<&[String]> = proposal.items.iter().map(|i| &i.hashes[..]).collect();
@@ -519,41 +483,53 @@ fn each_slot_names_its_documents_so_the_reply_blames_the_right_one() {
     let provider = Provider::mock(&MockProvider::new(Vec::new()));
     let session = session_with(documents, None, provider);
 
-    let call = json!({"files": ["d1", "d2"], "items": []});
-    for tool in [CHECK_PACK, PROPOSE_PACK] {
-        let slots = &answer(&session, tool, call.clone())["slots"];
-        assert_eq!(slots[0]["doc_ids"], json!(["d1"]), "{slots}");
-        assert_eq!(slots[0]["status"], "ok");
-        assert_eq!(slots[1]["doc_ids"], json!(["d2"]));
-        assert_eq!(slots[1]["warnings"][0]["check"], "not_expired");
-    }
+    let checked = answer(&session, CHECK_PACK, json!({"files": ["d1", "d2"]}));
+    let slots = &checked["slots"];
+    assert_eq!(slots[0]["doc_ids"], json!(["d1"]), "{slots}");
+    assert_eq!(slots[0]["status"], "ok");
+    assert_eq!(slots[1]["doc_ids"], json!(["d2"]));
+    assert_eq!(slots[1]["warnings"][0]["check"], "not_expired");
+
+    let files = ["d1", "d2"].map(|id| json!({"id": id, "user_words": "my old passport"}));
+    let proposed = answer(&session, PROPOSE_PACK, json!({"files": files}));
+    let problems = proposed["problems"].to_string();
+    assert!(problems.contains("the passport [d2] expired"), "{problems}");
+    assert!(!problems.contains("[d1]"), "{problems}");
 }
 
 #[test]
-fn a_file_in_a_slot_and_in_files_is_refused_by_what_its_checks_say() {
-    let refused = |session: &Session| {
-        let call = json!({"doc_types": ["passport"], "files": ["d1"], "items": [
-            {"requirement_id": "passport", "doc_ids": ["d1"], "rationale": "a"}
-        ]});
-        let answer = answer(session, PROPOSE_PACK, call);
-        answer["error"].as_str().unwrap().to_string()
-    };
-    let valid = refused(&session());
-    assert!(valid.contains("take it out of `files`"), "{valid}");
-
-    // An expired one goes in only as the exact file, never in a slot picked by type.
-    let expired = refused(&session_with_passport(|passport| {
-        passport.expiry_date = date("2021-04-01");
-    }));
-    assert!(expired.contains("keep it in `files`"), "{expired}");
+fn the_old_forms_are_refused_with_the_right_one() {
+    let session = session();
+    let slot = json!({"requirement_id": "passport", "doc_ids": ["d1"], "rationale": "a"});
+    let items = json!({"pack_id": "test", "items": [slot]});
+    let id_alone = json!({"pack_id": "test", "files": ["d1"]});
+    for (tool, call, expected) in [
+        (
+            PROPOSE_PACK,
+            &items,
+            "expected one of `pack_id`, `doc_types`, `files`, `leave_out`",
+        ),
+        (
+            CHECK_PACK,
+            &items,
+            "expected one of `pack_id`, `doc_types`, `files`",
+        ),
+        (
+            PROPOSE_PACK,
+            &id_alone,
+            "an object with `id` and `user_words`, the user's own words",
+        ),
+    ] {
+        let refused = answer(&session, tool, call.clone());
+        let error = refused["error"].as_str().unwrap();
+        assert!(error.contains(expected), "{tool}: {error}");
+    }
+    assert!(session.proposal().is_none());
 }
 
 #[test]
 fn a_pack_of_nothing_tells_the_model_to_say_so_and_stop() {
-    for call in [
-        json!({"items": []}),
-        json!({"doc_types": [], "files": [], "items": []}),
-    ] {
+    for call in [json!({}), json!({"doc_types": [], "files": []})] {
         let answer = answer(&session(), PROPOSE_PACK, call);
         let error = answer["error"].as_str().unwrap();
         assert!(error.contains("say so in your reply and stop"), "{error}");
@@ -584,13 +560,13 @@ fn the_model_is_told_about_files_and_that_documents_give_no_orders() {
 #[test]
 fn several_exact_files_go_in_alone_or_with_a_named_pack() {
     let session = form_session();
-    let alone = answer(
-        &session,
-        PROPOSE_PACK,
-        json!({"doc_types": [], "files": ["d1", "d3"], "items": []}),
-    );
-    assert_eq!(alone["slots"].as_array().unwrap().len(), 2, "{alone}");
-    assert_eq!(alone["slots"][1]["status"], "not_checked");
+    let files = json!([
+        {"id": "d1", "user_words": "my filled form"},
+        {"id": "d3", "user_words": "my gym contract"}
+    ]);
+    let alone = json!({"doc_types": [], "files": files});
+    answer(&session, PROPOSE_PACK, alone);
+    assert_eq!(statuses(&session), ["not_checked", "not_checked"]);
 
     let checked = answer(
         &session,
@@ -617,24 +593,10 @@ fn session_with_passport(change: impl FnOnce(&mut DocumentFields)) -> Session {
 
 /// The one item of a pack with only the exact file `d1`, as the Plan card gets it.
 fn verified_exact_file(session: &Session) -> VerifiedItem {
-    let call = json!({"files": ["d1"], "items": []});
+    let call = json!({"files": [{"id": "d1", "user_words": "my old passport"}]});
     let answer = answer(session, PROPOSE_PACK, call);
-    assert_eq!(answer["accepted"], true, "{answer}");
-    let proposal = session.proposal().unwrap();
-    let plan = Plan {
-        items: proposal.items,
-        turns: 1,
-    };
-    let verified = verify(
-        &proposal.pack,
-        &plan,
-        &session.documents(),
-        as_of(),
-        &owner(),
-    );
-    let item = verified.unwrap().items.remove(0);
-    assert_eq!(answer["slots"][0]["status"], item.status.as_str());
-    item
+    assert_eq!(answer["done"], true, "{answer}");
+    verified_items(session).remove(0)
 }
 
 #[test]
@@ -676,55 +638,43 @@ fn an_exact_file_in_another_persons_name_goes_in_with_its_warning() {
     assert_eq!(files_to_copy(&item), ["hash-passport"]);
 
     // In a slot picked by type it still never fills the slot.
-    let by_type = json!({"doc_types": ["passport"], "items": [
-        {"requirement_id": "passport", "doc_ids": ["d1"], "rationale": "a"}
-    ]});
-    let by_type = answer(&session, PROPOSE_PACK, by_type);
-    assert_eq!(by_type["slots"][0]["status"], "missing");
+    answer(&session, PROPOSE_PACK, json!({"doc_types": ["passport"]}));
+    assert_eq!(statuses(&session), ["missing"]);
 }
 
 #[test]
 fn exact_files_that_make_no_sense_are_refused_with_the_way_out() {
     let session = form_session();
-    let refused = |arguments: Value| {
-        let answer = answer(&session, PROPOSE_PACK, arguments);
+    let refused = |tool: &str, arguments: Value| {
+        let answer = answer(&session, tool, arguments);
         answer["error"].as_str().unwrap().to_string()
     };
-    let item =
-        |slot: &str, id: &str| json!({"requirement_id": slot, "doc_ids": [id], "rationale": "a"});
-    let twice = refused(json!({"files": ["d1", "d1"], "items": []}));
+    let twice = refused(CHECK_PACK, json!({"files": ["d1", "d1"]}));
     assert!(twice.contains("in files twice"), "{twice}");
-    let unknown = refused(json!({"files": ["d99"], "items": []}));
+    let file = |id: &str| json!([{"id": id, "user_words": "my filled form"}]);
+    let unknown = refused(PROPOSE_PACK, json!({"files": file("d99")}));
     assert!(unknown.contains("unknown document id `d99`"), "{unknown}");
-    let with_item = refused(json!({"files": ["d1"], "items": [item("file", "d1")]}));
-    assert!(with_item.contains("give it no item"), "{with_item}");
-    let both = refused(json!({
-        "doc_types": ["right_to_rent"], "files": ["d1"], "items": [item("right_to_rent", "d1")]
-    }));
-    assert!(both.contains("keep it in `files`"), "{both}");
-    let by_type = refused(json!({
-        "doc_types": ["right_to_rent", "other"], "files": ["d1"], "items": []
-    }));
+    let by_type = refused(
+        PROPOSE_PACK,
+        json!({"doc_types": ["right_to_rent", "other"], "files": file("d1")}),
+    );
     assert!(by_type.contains("in `files`"), "{by_type}");
     assert!(session.proposal().is_none());
 }
 
-/// Each file of `form_files`, indexed and labelled in `db`. Keep the folder alive.
-fn index_form_files(db: &IndexDb) -> tempfile::TempDir {
+/// Each file, indexed and labelled in `db`. Keep the folder alive.
+fn index_files(db: &IndexDb, files: &[(String, DocumentFields)]) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
-    for (name, _, text) in form_files() {
-        std::fs::write(dir.path().join(name), format!("{name} {text}")).unwrap();
+    for (name, _) in files {
+        std::fs::write(dir.path().join(name), format!("bytes of {name}")).unwrap();
     }
     let mut writable = db.reopen().unwrap();
     writable.reindex(&[dir.path()]).unwrap();
     for file in writable.current_files().unwrap() {
         let name = crate::index::file_name(&file.path);
-        let doc_type = form_files().iter().find(|f| f.0 == name).unwrap().1;
-        let mut fields = fields(doc_type);
-        fields.issue_date = date("2026-03-01");
-        fields.expiry_date = date("2029-01-01");
+        let (_, fields) = files.iter().find(|f| f.0 == name).unwrap();
         let classification = crate::classify::Classification {
-            fields,
+            fields: fields.clone(),
             fallback_level: 0,
             model: "m".into(),
             prompt_version: None,
@@ -737,11 +687,19 @@ fn index_form_files(db: &IndexDb) -> tempfile::TempDir {
     dir
 }
 
+/// `documents` as files, so a run loads them under the same ids and the rules can pick them.
+fn index_documents(db: &IndexDb, documents: &[PlanDoc]) -> tempfile::TempDir {
+    let files: Vec<(String, DocumentFields)> = documents
+        .iter()
+        .map(|doc| (format!("{}.pdf", doc.id), doc.fields.clone()))
+        .collect();
+    index_files(db, &files)
+}
+
 #[test]
 fn the_owners_request_for_a_filled_form_and_a_right_to_rent() {
-    let propose = json!({"doc_types": ["right_to_rent"], "files": ["d1"], "items": [
-        {"requirement_id": "right_to_rent", "doc_ids": ["d5"], "rationale": "Valid."}
-    ]});
+    let files = json!([{"id": "d1", "user_words": "my filled form"}]);
+    let propose = json!({"doc_types": ["right_to_rent"], "files": files});
     let mock = MockProvider::new(vec![
         turn(
             "",
@@ -754,7 +712,13 @@ fn the_owners_request_for_a_filled_form_and_a_right_to_rent() {
         turn("Your filled form [d1] was not checked.", Vec::new()),
     ]);
     let ((answer, files, undone), _db) = agent_run(&mock, |agent, db, context| {
-        let dir = index_form_files(db);
+        let forms = form_files().into_iter().map(|(name, doc_type, _)| {
+            let mut fields = fields(doc_type);
+            fields.issue_date = date("2026-03-01");
+            fields.expiry_date = date("2029-01-01");
+            (name.to_string(), fields)
+        });
+        let dir = index_files(db, &forms.collect::<Vec<_>>());
         let trace = TraceContext::new_run(Step::Agent);
         let question = "a pack that includes my filled form and right to rent";
         let answer = agent
@@ -848,7 +812,8 @@ fn session_with_two_passports(older_expires: &str) -> Session {
 #[test]
 fn an_exact_file_that_passes_the_checks_takes_the_slot() {
     let session = session_with_two_passports("2030-01-01");
-    let call = json!({"pack_id": "uk-visa", "files": ["d1"]});
+    let files = json!([{"id": "d1", "user_words": "my old passport"}]);
+    let call = json!({"pack_id": "uk-visa", "files": files});
     answer(&session, PROPOSE_PACK, call);
     let items = session.proposal().unwrap().items;
     assert_eq!(items[0].doc_ids, ["d1"]);
@@ -858,7 +823,8 @@ fn an_exact_file_that_passes_the_checks_takes_the_slot() {
 #[test]
 fn an_exact_file_that_fails_a_check_is_added_with_its_problem() {
     let session = session_with_two_passports("2021-04-01");
-    let call = json!({"pack_id": "uk-visa", "files": ["d1"]});
+    let files = json!([{"id": "d1", "user_words": "my old passport"}]);
+    let call = json!({"pack_id": "uk-visa", "files": files});
     let answer = answer(&session, PROPOSE_PACK, call);
     let items = session.proposal().unwrap().items;
     assert_eq!(items[0].doc_ids, ["d5"]);
@@ -883,8 +849,9 @@ fn listed_types_win_over_a_pack_the_user_did_not_name() {
 
 #[test]
 fn one_payslip_named_in_a_custom_pack_goes_in_alone() {
-    let session = session();
-    let call = json!({"doc_types": ["passport", "payslip"], "files": ["d3"]});
+    let session = session_asked(documents(), "my passport and the February payslip", &[]);
+    let files = json!([{"id": "d3", "user_words": "the February payslip"}]);
+    let call = json!({"doc_types": ["passport", "payslip"], "files": files});
     answer(&session, PROPOSE_PACK, call);
     let items = session.proposal().unwrap().items;
     assert_eq!(items[0].doc_ids, ["d1"]);
@@ -930,35 +897,13 @@ fn a_person_is_found_in_any_word_order() {
 #[test]
 fn propose_pack_keeps_the_last_valid_plan_with_hashes() {
     let session = session();
-    let refused = answer(
-        &session,
-        PROPOSE_PACK,
-        json!({"pack_id": "test", "items": [
-            {"requirement_id": "passport", "doc_ids": ["d1"], "rationale": "a"}
-        ]}),
-    );
-    assert!(
-        refused["error"].as_str().unwrap().contains("payslips"),
-        "{refused}"
-    );
+    let refused = json!({"pack_id": "test", "leave_out": ["tent"]});
+    assert!(answer(&session, PROPOSE_PACK, refused.clone())["error"].is_string());
     assert!(session.proposal().is_none());
 
-    let twice = answer(
-        &session,
-        PROPOSE_PACK,
-        json!({"pack_id": "test", "items": [
-            {"requirement_id": "passport", "doc_ids": ["d1"], "rationale": "a"},
-            {"requirement_id": "passport", "doc_ids": ["d1"], "rationale": "b"}
-        ]}),
-    );
-    assert!(twice["error"].as_str().unwrap().contains("listed twice"));
-
-    let mut plan: Value = serde_json::from_str(GOOD_PLAN).unwrap();
-    plan["pack_id"] = json!("test");
-    plan["target"] = json!("~/Documents/Visa 2027");
-    let accepted = answer(&session, PROPOSE_PACK, plan);
-    assert_eq!(accepted["accepted"], true);
-    assert_eq!(accepted["slots"][0]["status"], "ok");
+    let plan = json!({"pack_id": "test", "target": "~/Documents/Visa 2027"});
+    assert_eq!(answer(&session, PROPOSE_PACK, plan)["done"], true);
+    assert!(answer(&session, PROPOSE_PACK, refused)["error"].is_string());
     let proposal = session.proposal().unwrap();
     assert_eq!(proposal.pack.id, "test");
     assert_eq!(proposal.items[0].hashes, ["hash-passport"]);
@@ -996,8 +941,8 @@ fn classify_document_stores_and_answers_the_new_fields() {
         Provider::mock(&mock),
     );
 
-    let propose = json!({"files": ["d1"], "items": []});
-    assert_eq!(answer(&session, PROPOSE_PACK, propose)["accepted"], true);
+    let propose = json!({"files": [{"id": "d1", "user_words": "my old passport"}]});
+    assert_eq!(answer(&session, PROPOSE_PACK, propose)["done"], true);
 
     let classified = answer(&session, CLASSIFY_DOCUMENT, json!({"id": "d1"}));
 
@@ -1152,25 +1097,28 @@ fn agent_run<T>(
 
 #[test]
 fn a_pack_run_returns_the_proposed_plan_and_the_closing_text() {
-    let mut plan: Value = serde_json::from_str(GOOD_PLAN).unwrap();
-    plan["pack_id"] = json!("test");
     let mock = MockProvider::new(vec![
         turn(
             "",
             vec![call("call_a", CHECK_PACK, r#"{"pack_id": "test"}"#)],
         ),
-        turn("", vec![call("call_b", PROPOSE_PACK, &plan.to_string())]),
+        turn(
+            "",
+            vec![call("call_b", PROPOSE_PACK, r#"{"pack_id": "test"}"#)],
+        ),
         turn("All four documents pass.", Vec::new()),
     ]);
     let (result, _db) = agent_run(&mock, |agent, db, context| {
+        let _dir = index_documents(db, &documents());
         let trace = TraceContext::new_run(Step::Agent);
-        agent.build_pack_from(db, context, &pack(), documents(), &trace, &mut |_| {
+        agent.build_pack(db, context, &pack(), &trace, &mut |_| {
             ControlFlow::Continue(())
         })
     });
     let run = result.unwrap();
     assert_eq!(run.plan.turns, 3);
-    assert_eq!(run.plan.items.len(), 2);
+    assert_eq!(run.plan.items[0].doc_ids, ["d1"]);
+    assert_eq!(run.plan.items[1].doc_ids, ["d2", "d3", "d4"]);
     assert_eq!(run.text, "All four documents pass.");
 
     let first = &mock.bodies()[0];
@@ -1191,10 +1139,6 @@ fn a_pack_run_returns_the_proposed_plan_and_the_closing_text() {
 
 #[test]
 fn a_pack_with_a_missing_slot_is_proposed_without_running_to_the_turn_limit() {
-    let proposal = json!({"pack_id": "test", "items": [
-        {"requirement_id": "passport", "doc_ids": ["d1"], "rationale": "Valid passport."},
-        {"requirement_id": "payslips", "doc_ids": [], "rationale": "No payslips found."}
-    ]});
     let mock = MockProvider::new(vec![
         turn(
             "",
@@ -1202,13 +1146,14 @@ fn a_pack_with_a_missing_slot_is_proposed_without_running_to_the_turn_limit() {
         ),
         turn(
             "",
-            vec![call("call_b", PROPOSE_PACK, &proposal.to_string())],
+            vec![call("call_b", PROPOSE_PACK, r#"{"pack_id": "test"}"#)],
         ),
         turn("Your payslips are missing.", Vec::new()),
     ]);
     let (result, _db) = agent_run(&mock, |agent, db, context| {
+        let _dir = index_documents(db, &passport_only());
         let trace = TraceContext::new_run(Step::Agent);
-        agent.build_pack_from(db, context, &pack(), passport_only(), &trace, &mut |_| {
+        agent.build_pack(db, context, &pack(), &trace, &mut |_| {
             ControlFlow::Continue(())
         })
     });
@@ -1226,39 +1171,33 @@ fn a_pack_with_a_missing_slot_is_proposed_without_running_to_the_turn_limit() {
 }
 
 #[test]
-fn a_pack_run_drops_a_document_the_rules_flag_and_proposes_again() {
-    let plan = |passports: &[&str]| {
-        json!({"pack_id": "test", "items": [
-            {"requirement_id": "passport", "doc_ids": passports, "rationale": "a"},
-            {"requirement_id": "payslips", "doc_ids": ["d2", "d3", "d4"], "rationale": "b"}
-        ]})
-        .to_string()
-    };
+fn a_pack_run_drops_a_document_nobody_asked_for_and_proposes_again() {
+    let with_file = json!({
+        "pack_id": "test", "files": [{"id": "d5", "user_words": "the other passport"}]
+    });
     let mock = MockProvider::new(vec![
         turn(
             "",
-            vec![call("call_a", CHECK_PACK, r#"{"pack_id": "test"}"#)],
+            vec![call("call_a", PROPOSE_PACK, &with_file.to_string())],
         ),
-        turn("", vec![call("call_b", PROPOSE_PACK, &plan(&["d1", "d5"]))]),
-        turn("", vec![call("call_c", PROPOSE_PACK, &plan(&["d1"]))]),
+        turn(
+            "",
+            vec![call("call_b", PROPOSE_PACK, r#"{"pack_id": "test"}"#)],
+        ),
         turn("All documents pass.", Vec::new()),
     ]);
     let (result, _db) = agent_run(&mock, |agent, db, context| {
+        let _dir = index_documents(db, &with_other_persons_passport());
         let trace = TraceContext::new_run(Step::Agent);
-        agent.build_pack_from(
-            db,
-            context,
-            &pack(),
-            with_other_persons_passport(),
-            &trace,
-            &mut |_| ControlFlow::Continue(()),
-        )
+        agent.build_pack(db, context, &pack(), &trace, &mut |_| {
+            ControlFlow::Continue(())
+        })
     });
     let run = result.unwrap();
     assert_eq!(run.plan.items[0].doc_ids, ["d1"]);
-    // The first proposal's answer told the model which document failed.
-    let third = mock.bodies()[2]["messages"].to_string();
-    assert!(third.contains(r#"\"doc_id\":\"d5\""#), "{third}");
+    // The first proposal's answer told the model which document to drop.
+    let second = mock.bodies()[1]["messages"].to_string();
+    assert!(second.contains("call again without `d5`"), "{second}");
 }
 
 #[test]
@@ -1275,11 +1214,12 @@ fn a_pack_run_with_no_proposal_is_no_plan() {
 
 #[test]
 fn a_pack_run_that_calls_undo_removes_no_file() {
-    let mut plan: Value = serde_json::from_str(GOOD_PLAN).unwrap();
-    plan["pack_id"] = json!("test");
     let mock = MockProvider::new(vec![
         turn("", vec![call("call_a", UNDO_LAST_APPLY, "{}")]),
-        turn("", vec![call("call_b", PROPOSE_PACK, &plan.to_string())]),
+        turn(
+            "",
+            vec![call("call_b", PROPOSE_PACK, r#"{"pack_id": "test"}"#)],
+        ),
         turn("Done.", Vec::new()),
     ]);
     let files = tempfile::tempdir().unwrap();
@@ -1303,9 +1243,7 @@ fn a_pack_run_that_calls_undo_removes_no_file() {
 fn a_custom_pack_proposal_for_other_types_is_no_plan() {
     let packs = shipped_packs();
     let asked = packs.custom(&[DocType::Passport, DocType::Evisa]).unwrap();
-    let proposal = json!({"doc_types": ["passport"], "items": [
-        {"requirement_id": "passport", "doc_ids": ["d1"], "rationale": "a"}
-    ]});
+    let proposal = json!({"doc_types": ["passport"]});
     let mock = MockProvider::new(vec![
         turn(
             "",
@@ -1322,36 +1260,9 @@ fn a_custom_pack_proposal_for_other_types_is_no_plan() {
     assert!(matches!(result, Err(AgentError::NoPlan)), "{result:?}");
 }
 
-/// One classified passport file in `db`, so `ask` loads it as `d1`. Keep the folder
-/// alive for the run.
-fn index_one_passport(db: &IndexDb) -> tempfile::TempDir {
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("a.pdf"), "passport bytes").unwrap();
-    let mut writable = db.reopen().unwrap();
-    writable.reindex(&[dir.path()]).unwrap();
-    let hash = writable.current_files().unwrap()[0].hash.clone();
-    let mut fields = documents()[0].fields.clone();
-    fields.doc_type = DocType::Passport;
-    writable
-        .store_classification(
-            &hash,
-            &crate::classify::Classification {
-                fields,
-                fallback_level: 0,
-                model: "m".into(),
-                prompt_version: None,
-                by_hand: false,
-            },
-        )
-        .unwrap();
-    dir
-}
-
 #[test]
 fn a_pack_proposed_while_answering_comes_back_with_the_answer() {
-    let proposal = json!({"doc_types": ["passport"], "target": "~/Visa", "items": [
-        {"requirement_id": "passport", "doc_ids": ["d1"], "rationale": "The newer one."}
-    ]});
+    let proposal = json!({"doc_types": ["passport"], "target": "~/Visa"});
     let mock = MockProvider::new(vec![
         turn(
             "",
@@ -1364,7 +1275,7 @@ fn a_pack_proposed_while_answering_comes_back_with_the_answer() {
         assistant: "Which passport?".to_string(),
     }];
     let (result, _db) = agent_run(&mock, |agent, db, context| {
-        let _dir = index_one_passport(db);
+        let _dir = index_documents(db, &passport_only());
         let trace = TraceContext::new_run(Step::Agent);
         agent.ask(
             db,
@@ -1420,7 +1331,7 @@ fn a_question_is_answered_with_the_documents_it_cites() {
         ),
     ]);
     let (result, db) = agent_run(&mock, |agent, db, context| {
-        let _dir = index_one_passport(db);
+        let _dir = index_documents(db, &passport_only());
         let trace = TraceContext::new_run(Step::Agent);
         agent.ask(
             db,
@@ -1983,7 +1894,7 @@ fn passport_run(
 ) -> Answer {
     let mock = MockProvider::new(turns);
     let (result, _db) = agent_run(&mock, |agent, db, context| {
-        let _dir = index_one_passport(db);
+        let _dir = index_documents(db, &passport_only());
         let trace = TraceContext::new_run(Step::Agent);
         let question = "When does my passport expire?";
         agent.ask(db, context, &[], question, &trace, on_event)
@@ -2057,7 +1968,7 @@ fn a_date_made_up_without_looking_sends_the_model_to_the_documents() {
         turn("Your passport [d1] expires on 1 January 2030.", Vec::new()),
     ]);
     let (result, _db) = agent_run(&mock, |agent, db, context| {
-        let _dir = index_one_passport(db);
+        let _dir = index_documents(db, &passport_only());
         let trace = TraceContext::new_run(Step::Agent);
         agent.ask(db, context, &[], "and my passport?", &trace, &mut |_| {
             ControlFlow::Continue(())

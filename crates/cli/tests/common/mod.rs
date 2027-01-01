@@ -296,20 +296,15 @@ pub fn check<'a>(checks: &'a Value, name: &str) -> &'a Value {
         .unwrap_or_else(|| panic!("no check {name}"))
 }
 
-/// A mock model turn that calls `propose_pack` for `uk-visa` with these items:
-/// (requirement id, doc ids, rationale).
-pub fn propose(items: &[(&str, &[&str], &str)]) -> Value {
-    let items: Vec<Value> = items
-        .iter()
-        .map(|(id, docs, why)| json!({ "requirement_id": id, "doc_ids": docs, "rationale": why }))
-        .collect();
+/// A mock model turn that calls `propose_pack` with these arguments.
+pub fn propose(arguments: Value) -> Value {
     json!({
         "kind": "reply",
         "content": "",
         "tool_calls": [{
             "id": "call-1",
             "name": "propose_pack",
-            "arguments": json!({ "pack_id": "uk-visa", "items": items }).to_string()
+            "arguments": arguments.to_string()
         }],
         "finish_reason": "tool_calls",
         "usage": { "input_tokens": 900, "output_tokens": 80 }
@@ -326,20 +321,9 @@ pub fn done() -> Value {
     })
 }
 
-/// A plan for `uk-visa` over `basic_files`, with `passport` as given.
-pub fn visa_plan(passport: &str) -> Value {
-    propose(&[
-        ("passport", &[passport], "The passport the owner has."),
-        (
-            "right_to_work",
-            &["d5"],
-            "The eVisa shows the right to work.",
-        ),
-        ("p60", &["d3"], "P60 for the latest tax year."),
-        ("payslips", &[], "No payslips were found."),
-        ("bank_statements", &[], "No statements were found."),
-        ("proof_of_address", &[], "The only bill is in another name."),
-    ])
+/// The model's turn for `uk-visa`: the pack's id, as the rules pick the files.
+pub fn visa_plan() -> Value {
+    propose(json!({ "pack_id": "uk-visa" }))
 }
 
 impl Setup {

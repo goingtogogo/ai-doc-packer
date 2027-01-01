@@ -505,19 +505,7 @@ fn a_custom_pack_has_one_slot_per_type_with_its_default_rules() {
 #[test]
 fn a_custom_pack_is_planned_by_the_agent_too() {
     let setup = Setup::new(true);
-    let propose = json!({
-        "kind": "reply",
-        "content": "",
-        "tool_calls": [{
-            "id": "call-1",
-            "name": "propose_pack",
-            "arguments": json!({ "doc_types": ["passport"], "items": [
-                { "requirement_id": "passport", "doc_ids": ["d1"], "rationale": "Valid." }
-            ]}).to_string()
-        }],
-        "finish_reason": "tool_calls",
-        "usage": { "input_tokens": 900, "output_tokens": 80 }
-    });
+    let propose = propose(json!({ "doc_types": ["passport"] }));
     let script = setup.script(json!([propose, done()]));
     let mut args = setup.planner_args(&script);
     args[0] = "--types".to_string();
@@ -527,7 +515,10 @@ fn a_custom_pack_is_planned_by_the_agent_too() {
     let out: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(out["planned_by"], "model");
     assert_eq!(out["pack"]["id"], "custom");
-    assert_eq!(req(&out, "passport")["rationale"], "Valid.");
+    assert_eq!(
+        req(&out, "passport")["rationale"],
+        "Chosen by the pack's rules."
+    );
     assert_eq!(req(&out, "passport")["status"], "ok");
 }
 
