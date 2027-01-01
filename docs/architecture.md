@@ -13,7 +13,7 @@ flowchart TD
     Y[You ask in the chat] --> C{{"AI: what do you want?"}}
     I <--> C
     C -->|"a question"| A{{"AI: write the answer"}}
-    C -->|"a pack: its name or document types,<br/>and any exact file you asked for"| P["Code: rules pick the other files"]
+    C -->|"a pack: its name or document types,<br/>what to leave out, add or swap,<br/>any exact file you asked for"| P["Code: rules pick the other files"]
     I --> P
     P --> R["Code: rules check every file<br/>and set each status"]
     R --> N["Plan<br/>ok / problem / missing / not checked"]
@@ -25,14 +25,14 @@ Boxes with pointed sides are the AI. No arrow goes from the AI to your files.
 
 | The AI decides | The AI can't |
 |---|---|
-| What a scan or photo says | Change the result of a rule check |
+| What a scan or photo says | Set the result of a rule check. It does fill in the fields a rule reads |
 | A document's type, name and dates | Copy, move, rename or delete a file |
-| Which pack, types or exact file you mean | Undo anything: it can only offer to |
+| Which pack or types you mean, what to leave out, add or swap, and which exact file you named | Undo anything: it can only offer to |
 | The words of its answer | Get a file name or path [from a tool](../crates/core/src/agent/tests.rs) (`no_answer_holds_a_path_text_beyond_the_excerpt_or_the_owner_profile`) |
 
 ## The two AIs
 
-The user picks one in Settings. [`classify_setup`](../crates/app/src/agent_panel/run.rs) turns that
+The user picks one. [`classify_setup`](../crates/app/src/agent_panel/run.rs) turns that
 choice into a model for the chat, labels and scans. The tools and rules are the same for both.
 
 - **Cloud: DeepSeek at Nebius.** The default ([`ProviderConfig::default`](../crates/core/src/provider/config.rs)).
@@ -56,14 +56,16 @@ app says which and what to do (`a_missing_program_or_file_says_what_to_do`, in
 | Who | What they can do | Code |
 |---|---|---|
 | Indexing | Read files in the folders you added. It follows no links out of them | [`walk_until`](../crates/core/src/index.rs), tests [`walks_only_the_given_roots` and `does_not_follow_symlinks_out_of_the_root`](../crates/core/src/index/tests.rs) |
+| Reading | Open only a file that is in the index and has not changed since | [`Extractor::extract`](../crates/core/src/extract.rs), tests [`a_file_outside_the_index_is_refused` and `a_file_with_the_same_size_but_other_bytes_is_refused`](../crates/core/src/extract/tests.rs) |
 | The AI | Call the tools in one list. None of them changes a file | [`definitions`](../crates/core/src/agent/tools/definitions.rs), [`Session::run`](../crates/core/src/agent/tools.rs) |
 | You, with a plan | Copy its files, or export them as one PDF | [`apply_saved_plan` and `export_saved_plan`](../crates/app/src/apply_flow.rs) |
 | You, in the file list | Move, rename and copy inside added folders. Copy a file in from Finder | [`move_files`, `rename_file`, `copy_files`, `copy_dropped_files`](../crates/core/src/file_actions.rs) |
 | You, with a form | Save a filled copy next to the original | [`save_filled_copy`](../crates/core/src/file_actions.rs) |
+| You, with undo | Remove the copies a plan or a paste made, or put a moved file back | [`undo`](../crates/core/src/apply.rs), [`undo_action`](../crates/core/src/file_actions.rs) |
 | The app, when it starts | Remove what its own unfinished copies left behind | [`remove_unfinished_copies`](../crates/core/src/file_actions/copy.rs) |
 
 One tool does write to the index: `classify_document` labels a document again and saves the new label
-([`Session::classify`](../crates/core/src/agent/tools.rs)).
+([`Session::classify`](../crates/core/src/agent/tools.rs)). The final check then uses the new fields.
 
 ## How do originals stay safe?
 
@@ -92,8 +94,9 @@ between the rename and saving the log.
 - **The AI fills in fields, and the rules read them.** A rule gets the fields, a date and the owner's
   name: [`check_single`](../crates/core/src/rules.rs) and [`check_requirement`](../crates/core/src/rules/set.rs).
   Rules call no model and never read the clock.
-- **The rules pick the files.** The AI is asked only for the pack or the document types, plus any exact
-  file the user named: [`definitions`](../crates/core/src/agent/tools/definitions.rs). For each slot,
+- **The rules pick the files.** The AI names the pack or the document types, what to leave out, add or
+  swap, and any exact file the user asked for: [`definitions`](../crates/core/src/agent/tools/definitions.rs),
+  test [`a_plan_is_changed_only_where_the_user_asked`](../crates/core/src/agent/tests.rs). For each slot,
   [`filled_slot`](../crates/core/src/agent/tools.rs) calls the rules' own [`pick`](../crates/core/src/picker.rs).
   An older form of the call, where the AI fills the slots, still works but is no longer offered to it.
 - **The finished plan is checked again.** [`verify`](../crates/core/src/verify.rs) runs every rule and
@@ -101,7 +104,10 @@ between the rename and saving the log.
   [`an_expired_passport_is_a_problem_whatever_the_model_says`](../crates/core/src/verify/tests.rs).
 - **An exact file is the user's choice, so it goes in even if a check fails,** with the warning:
   [`an_expired_passport_goes_in_with_its_warning_only_as_an_exact_file`](../crates/core/src/agent/tests.rs).
-  A type with no rules is `not checked`, never `ok`: `an_exact_file_goes_in_as_that_file_only_and_not_checked`.
+  The AI must quote the user's own words for it, or the file is refused:
+  [`asked_files` and `user_said`](../crates/core/src/agent/tools.rs), test
+  `an_exact_file_needs_words_the_user_wrote`. Code can't know that the AI took the right file, so the plan
+  asks the user to check. A type with no rules is `not checked`, never `ok`: `an_exact_file_goes_in_as_that_file_only_and_not_checked`.
 
 **A status informs, it does not block.** Apply also copies a plan with problems
 ([`a_plan_that_is_not_all_ok_is_copied_with_a_note`](../crates/app/src/apply_flow.rs)), and the pack's
@@ -117,7 +123,7 @@ document and a second copy.
 | What fails | What happens | Code or test |
 |---|---|---|
 | Labelling | A retry (not for a cut-off reply), then a second model, then a guess from keywords and the file name. With Qwen, the second model is Qwen again | [`run_chain`](../crates/core/src/classify/chain.rs), [`ProviderConfig::local`](../crates/core/src/provider/config.rs) |
-| Reading a scan | No retry. The file gets no label, and nothing is saved, so a later run can try again | [`a_provider_error_is_traced_and_not_cached`](../crates/core/src/extract/tests.rs) |
+| Reading a scan | No retry. The file gets no label, and nothing is saved, so a later run can try again | [`classify_files`](../crates/app/src/classify_step.rs), [`a_provider_error_is_traced_and_not_cached`](../crates/core/src/extract/tests.rs) |
 | The chat, on a ready pack (`Request::Pack`) | The rules pick the files without the AI, and the plan says so. `docpack pack` does the same | [`a_failed_agent_run_on_a_pack_falls_back_to_the_rules_with_a_warning`](../crates/app/src/pipeline/tests.rs), [`run_agent`](../crates/cli/src/pack_cmd/mod.rs) |
 | The chat, on a typed message (`Request::Question`) | An error and no plan, also if the message asked for a pack | [`a_failed_question_is_an_error_with_no_fallback`, `typed_text_always_goes_to_the_agent_as_a_question`](../crates/app/src/pipeline/tests.rs) |
 | Qwen can't start | An error. Nothing goes to Nebius instead | [`ClassifySetup::provider`](../crates/app/src/classify_step.rs) |
@@ -142,8 +148,8 @@ is stored like any label, so the app does not ask the AI again by itself
   [`a_type_set_by_hand_wins_over_a_new_model_answer`](../crates/core/src/classify/chain/tests.rs).
 - **A wrong name or date is the weak spot.** The rules trust the fields, so a misread expiry date can
   pass. If code finds dates in the text, it asks the AI to choose from those
-  ([`classification_schema`](../crates/core/src/classify/chain.rs)), but it does not check the reply
-  against them. The user can correct only the type: [`set_user_type`](../crates/core/src/db/classifications.rs).
+  ([`classification_schema`](../crates/core/src/classify/chain.rs)), but [`parse_fields`](../crates/core/src/classify/chain.rs) does not check
+  the reply against them. The user can correct only the type: [`set_user_type`](../crates/core/src/db/classifications.rs).
 
 ## How does undo work?
 
@@ -165,9 +171,9 @@ is stored like any label, so the app does not ask the AI again by itself
   [`undo_never_touches_a_filled_copy`](../crates/core/src/file_actions/tests/filled_copy.rs).
 - **Only the user starts an undo.** The AI can offer one, and nothing is removed until the user confirms:
   [`undo_last_apply_only_proposes_and_removes_nothing`](../crates/core/src/agent/tests.rs).
-- **After a restart,** ⌘Z no longer knows the last Apply ([`last_apply`](../crates/app/src/agent_panel.rs)
+- **After a restart,** the app's own undo no longer knows the last Apply ([`last_apply`](../crates/app/src/agent_panel.rs)
   is for this session). The log is on disk, so the chat can still offer it
   ([`latest_apply`](../crates/core/src/db/operations.rs)), and so can [`docpack undo`](cli.md).
 
-One known gap: an edit in the instant between the last check and the delete is lost
+A known gap: an edit in the instant between the last check and the delete is lost
 ([ADR 0004](decisions/0004-copy-not-move.md)).
