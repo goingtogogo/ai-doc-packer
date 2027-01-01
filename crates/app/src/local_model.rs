@@ -21,6 +21,9 @@ const MODEL_DIR_ENV: &str = "AIDM_LOCAL_MODEL_DIR";
 
 const NO_PROGRAM: &str = "The AI on this Mac needs the program llama.cpp. To install it, run this in Terminal: brew install llama.cpp";
 
+/// Always this commit, as in the README: the app uses no other version.
+const MODEL_PAGE: &str = "https://huggingface.co/lmstudio-community/Qwen3.5-4B-GGUF/tree/f9f88ac3e234be915e23811a6d28ea287bdb927e";
+
 /// Where Homebrew puts it. An app opened from Finder does not get the Terminal's `PATH`.
 const PROGRAMS: [&str; 2] = [
     "/opt/homebrew/bin/llama-server",
@@ -87,8 +90,9 @@ impl LocalModel {
         let mut slot = self.server.lock().unwrap_or_else(PoisonError::into_inner);
         *slot = None;
         let files = [&parts.program, &parts.model, &parts.vision].map(ModelFile::clone);
-        qwen_files::remove(&files, &parts.folders).map_err(|_| {
-            anyhow!("The AI's files could not be deleted. Restart the app and try again")
+        qwen_files::remove(&files, &parts.folders).map_err(|err| match err {
+            ModelFileError::NotOwnFolder => anyhow!(parts.link_text()),
+            _ => anyhow!("The AI's files could not be deleted. Restart the app and try again"),
         })
     }
 }
@@ -116,6 +120,8 @@ struct Parts {
 /// Checked and ready to start.
 struct ModelFiles {
     program: PathBuf,
+    /// Our own download, not Homebrew's.
+    is_downloaded: bool,
     model: PathBuf,
     vision: PathBuf,
 }
@@ -134,18 +140,22 @@ impl Parts {
 
     /// Takes about 11 seconds if the user's files were never checked, or have changed.
     fn find(&self, stop: &AtomicBool) -> anyhow::Result<ModelFiles> {
-        let program = match self.homebrew_program() {
+        let homebrew = self.homebrew_program();
+        let is_downloaded = homebrew.is_none();
+        let program = match homebrew {
             Some(program) => Place::Here(program),
-            None => find_program(&self.program, &self.folders, stop).map_err(cannot_start)?,
+            None => find_program(&self.program, &self.folders, stop)
+                .map_err(|err| self.cannot_start(err))?,
         };
         let Place::Here(program) = program else {
             bail!(NO_PROGRAM);
         };
-        let model = qwen_files::find(&self.model, &self.folders, stop).map_err(cannot_start)?;
-        let vision = qwen_files::find(&self.vision, &self.folders, stop).map_err(cannot_start)?;
+        let model = self.find_file(&self.model, stop)?;
+        let vision = self.find_file(&self.vision, stop)?;
         match (model, vision) {
             (Place::Here(model), Place::Here(vision)) => Ok(ModelFiles {
                 program,
+                is_downloaded,
                 model,
                 vision,
             }),
@@ -155,13 +165,25 @@ impl Parts {
         }
     }
 
+    fn find_file(&self, file: &ModelFile, stop: &AtomicBool) -> anyhow::Result<Place> {
+        qwen_files::find(file, &self.folders, stop).map_err(|err| match err {
+            ModelFileError::Unreadable => anyhow!(self.unreadable_text(file)),
+            err => self.cannot_start(err),
+        })
+    }
+
     fn missing(&self) -> Option<String> {
         if self.homebrew_program().is_none() && !has_program(&self.program, &self.folders) {
             return Some(NO_PROGRAM.to_string());
         }
-        let mut missing = vec![&self.model, &self.vision];
-        missing
-            .retain(|file| matches!(find_known(file, &self.folders), Some(Place::Missing { .. })));
+        let mut missing = Vec::new();
+        for file in [&self.model, &self.vision] {
+            match find_known(file, &self.folders) {
+                Ok(Some(Place::Missing { .. })) => missing.push(file),
+                Ok(_) => {}
+                Err(_) => return Some(self.unreadable_text(file)),
+            }
+        }
         (!missing.is_empty()).then(|| self.files_text(&missing))
     }
 
@@ -177,26 +199,44 @@ impl Parts {
         let dir_text = dir.display();
         if missing.iter().any(|file| dir.join(&file.name).exists()) {
             return format!(
-                "The AI's files in {dir_text} are not the ones this app needs. Put {names} from huggingface.co/lmstudio-community/Qwen3.5-4B-GGUF there"
+                "The AI's files in {dir_text} are not the ones this app needs. Put {names} from {MODEL_PAGE} there"
             );
         }
-        format!("The AI's files are not on this Mac yet. Put {names} in {dir_text}")
+        format!(
+            "The AI's files are not on this Mac yet. Put {names} from {MODEL_PAGE} in {dir_text}"
+        )
     }
-}
 
-fn cannot_start(err: ModelFileError) -> anyhow::Error {
-    match err {
-        ModelFileError::Stopped => anyhow!("Stopped while the AI was starting"),
-        ModelFileError::DiskFull => anyhow!(
-            "The AI on this Mac can't start: the disk is full. Free up some space and try again"
-        ),
-        // Homebrew's program comes first, so this helps also if the archive stays broken.
-        ModelFileError::Damaged | ModelFileError::BadArchive => anyhow!(
-            "The downloaded program llama.cpp can't be used. To install it another way, run this in Terminal: brew install llama.cpp"
-        ),
-        _ => anyhow!(
-            "The AI on this Mac can't start: the app can't open its files. Restart the app and try again"
-        ),
+    fn unreadable_text(&self, file: &ModelFile) -> String {
+        format!(
+            "The app can't read {} in {}. Allow reading it in Finder (File > Get Info), or put a new copy there from {MODEL_PAGE}",
+            file.name,
+            self.folders.user.display()
+        )
+    }
+
+    fn link_text(&self) -> String {
+        format!(
+            "A link joins the app's folder {} with another folder. Delete only the link and try again",
+            self.folders.downloads.display()
+        )
+    }
+
+    fn cannot_start(&self, err: ModelFileError) -> anyhow::Error {
+        match err {
+            ModelFileError::NotOwnFolder => anyhow!(self.link_text()),
+            ModelFileError::Stopped => anyhow!("Stopped while the AI was starting"),
+            ModelFileError::DiskFull => anyhow!(
+                "The AI on this Mac can't start: the disk is full. Free up some space and try again"
+            ),
+            // Homebrew's program comes first, so this helps also if the archive stays broken.
+            ModelFileError::Damaged | ModelFileError::BadArchive => anyhow!(
+                "The downloaded program llama.cpp can't be used. To install it another way, run this in Terminal: brew install llama.cpp"
+            ),
+            _ => anyhow!(
+                "The AI on this Mac can't start: the app can't open its files. Restart the app and try again"
+            ),
+        }
     }
 }
 
@@ -240,11 +280,16 @@ impl Server {
             base_url: format!("http://127.0.0.1:{port}/v1"),
             key,
         };
-        server.wait_until_ready(port, stop)?;
+        server.wait_until_ready(port, files.is_downloaded, stop)?;
         Ok(server)
     }
 
-    fn wait_until_ready(&self, port: u16, stop: &AtomicBool) -> anyhow::Result<()> {
+    fn wait_until_ready(
+        &self,
+        port: u16,
+        is_downloaded: bool,
+        stop: &AtomicBool,
+    ) -> anyhow::Result<()> {
         let health = format!("http://127.0.0.1:{port}/health");
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(2)))
@@ -257,8 +302,14 @@ impl Server {
                 bail!("Stopped while the AI was starting");
             }
             if !self.is_running() {
+                // Homebrew's is made for this Mac, and comes first once it is there.
+                let other_way = if is_downloaded {
+                    ". If that doesn't help, run this in Terminal: brew install llama.cpp"
+                } else {
+                    ""
+                };
                 bail!(
-                    "The AI on this Mac stopped while it was starting. Close some apps and try again"
+                    "The AI on this Mac stopped while it was starting. Close some apps and try again{other_way}"
                 );
             }
             // It answers with an error until the model is loaded.
@@ -355,6 +406,7 @@ mod tests {
     fn files(program: &str) -> ModelFiles {
         ModelFiles {
             program: PathBuf::from(program),
+            is_downloaded: false,
             model: PathBuf::from("model.gguf"),
             vision: PathBuf::from("vision.gguf"),
         }
@@ -405,6 +457,23 @@ mod tests {
             .err()
             .unwrap();
         assert!(err.to_string().contains("stopped while it was starting"));
+        assert!(!err.to_string().contains("brew"));
+    }
+
+    #[test]
+    fn a_downloaded_program_that_stops_by_itself_has_another_way() {
+        let downloaded = ModelFiles {
+            is_downloaded: true,
+            ..files("/usr/bin/false")
+        };
+        let err = Server::start(&downloaded, &AtomicBool::new(false));
+        let text = err.err().unwrap().to_string();
+        assert!(text.contains("brew install llama.cpp"), "{text}");
+    }
+
+    #[test]
+    fn the_address_is_the_one_in_the_readme() {
+        assert!(include_str!("../../../README.md").contains(MODEL_PAGE));
     }
 
     #[test]
@@ -555,7 +624,9 @@ while (my $client = $server->accept) {
         let homebrew = made_up.dir.path().join("homebrew");
         fs::write(&homebrew, "").unwrap();
 
-        assert_eq!(made_up.find().unwrap().program, homebrew);
+        let found = made_up.find().unwrap();
+        assert_eq!(found.program, homebrew);
+        assert!(!found.is_downloaded);
         // Ours is not even unpacked.
         let unpacked = made_up.parts.folders.downloads.join("llama-b10964");
         assert!(!unpacked.exists());
@@ -577,7 +648,7 @@ while (my $client = $server->accept) {
         // The other file is checked by the run, so Settings knows it from here on.
         let text = message();
         assert!(text.contains("not on this Mac yet"), "{text}");
-        assert!(text.contains("Put vision.gguf in"), "{text}");
+        assert!(text.contains("Put vision.gguf from https"), "{text}");
 
         fs::remove_file(folders.user.join("model.gguf")).unwrap();
         let text = message();
@@ -592,7 +663,7 @@ while (my $client = $server->accept) {
     #[test]
     fn a_changed_file_is_not_used() {
         let made_up = MadeUp::new();
-        assert!(made_up.find().is_ok());
+        assert!(made_up.find().unwrap().is_downloaded);
         fs::write(made_up.parts.folders.user.join("model.gguf"), "other").unwrap();
 
         // Settings doesn't read the file, so it can't know before a run has.
@@ -605,17 +676,44 @@ while (my $client = $server->accept) {
     }
 
     #[test]
+    fn a_file_that_cannot_be_read_says_so() {
+        let made_up = MadeUp::new();
+        let vision = made_up.parts.folders.user.join("vision.gguf");
+        fs::set_permissions(&vision, fs::Permissions::from_mode(0o000)).unwrap();
+
+        let text = made_up.find().err().unwrap().to_string();
+
+        assert!(text.contains("can't read vision.gguf"), "{text}");
+        assert_eq!(made_up.parts.missing(), Some(text));
+    }
+
+    #[test]
+    fn a_link_in_the_way_of_removing_says_what_to_do() {
+        let made_up = MadeUp::new();
+        let downloads = &made_up.parts.folders.downloads;
+        fs::remove_dir_all(downloads).unwrap();
+        std::os::unix::fs::symlink(&made_up.parts.folders.user, downloads).unwrap();
+
+        let removed = LocalModel::default().remove_downloads_of(&made_up.parts);
+
+        let text = removed.err().unwrap().to_string();
+        assert!(text.contains("Delete only the link"), "{text}");
+        assert!(made_up.parts.folders.user.join("model.gguf").exists());
+    }
+
+    #[test]
     fn a_problem_with_the_files_is_said_in_plain_words() {
+        let parts = MadeUp::new().parts;
         let denied = std::io::Error::from_raw_os_error(13);
         for (err, next_step) in [
             (ModelFileError::Damaged, "brew install llama.cpp"),
             (ModelFileError::BadArchive, "brew install llama.cpp"),
             (ModelFileError::DiskFull, "Free up some space"),
-            (ModelFileError::NotOwnFolder, "Restart the app"),
+            (ModelFileError::NotOwnFolder, "Delete only the link"),
             (ModelFileError::Io(denied), "Restart the app"),
         ] {
             let internal = err.to_string();
-            let text = cannot_start(err).to_string();
+            let text = parts.cannot_start(err).to_string();
             assert!(text.contains(next_step), "{text}");
             assert!(!text.contains("os error"), "{text}");
             // Core's own words are for logs. "the disk is full" is plain enough for both.
