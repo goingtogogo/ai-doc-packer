@@ -100,7 +100,7 @@ prompt or model always takes effect.
 |---|---|
 | `--db <path>` | Index database file, as for `docpack index`. It must exist: run `docpack index` first, or the command fails with exit `1`. |
 | `--config <path>` | Provider config (`provider.toml`). Default: `provider.toml` in the app data folder. A missing file means the built-in defaults. |
-| `--provider mock\|live` | Who answers the model calls. Required unless `--replay` is given; there is no default, so a forgotten flag never starts paid calls. `live` reads the API key from Keychain and **costs money**: tests and CI never use it. |
+| `--provider mock\|live` | Who answers the model calls. Required unless `--replay` is given; there is no default, so a forgotten flag never starts paid calls. `live` sends the documents to the provider without asking first, reads the API key from Keychain and **costs money**: tests and CI never use it. |
 | `--mock-script <path>` | With `--provider mock` (required there): scripted replies as JSON (format: `MockProvider::from_json`): either one array used by every model call in order, or an object with one array per role, `{"classify": [...], "agent": [...]}`, so classify calls never use up the agent's replies. |
 | `--key-from-stdin` | With `--provider live`: read the API key from standard input instead of Keychain. Cannot be combined with `--replay` or `--mock-script` (exit `2`). |
 | `--record <dir>` | Save every model reply as a cassette in `<dir>`. An existing cassette is never overwritten. |
@@ -386,8 +386,9 @@ The `rejected_because` codes:
 ## `docpack ask "<question>" --owner <name> --provider mock|live | --replay <dir> [options] [--json]`
 
 Asks the chat agent one question about the indexed documents, e.g. "When does my
-passport expire?". It uses the same tools as `docpack pack` in at most 10 turns, and changes
-no files. If the model proposes undoing the last apply (`undo_last_apply` only proposes),
+passport expire?". It uses the same tools as `docpack pack` in at most 10 turns (10 more if an
+answer with a wrong date is sent back), and changes no files. If the model proposes undoing the
+last apply (`undo_last_apply` only proposes),
 `undo` names it and nothing is removed: the user runs `docpack undo <operation_id>` to do it. Every flag means what it does for `docpack pack` (`--as-of`, `--owner`,
 `--owner-alias`, `--packs-dir`, `--db`, and the provider flags); there is no
 `--no-planner`, and no fallback: a failed run exits `1` with its own fixed message,
@@ -417,7 +418,7 @@ per cited document.
 | `as_of` | string | The date the answer was judged against. |
 | `answer` | string | The model's answer. It cites documents as `[d1]`; it is not checked by the rules. |
 | `documents` | array | The documents the answer cites, once each, in the order it names them. An id that is not a document is left out. `id` is only stable within one run; `path` is the preferred copy, as in `docpack apply`. |
-| `turns` | integer | Model turns the answer took, 1 to 10. |
+| `turns` | integer | Model turns the answer took: at most 10, or 20 if an answer with a wrong date was sent back. |
 | `pack` | object or null | A pack the model proposed: `{ "pack_id", "files" }`, where `files` are paths. Nothing is copied. |
 | `undo` | object or null | An undo the model proposed and nobody ran: `{ "operation_id", "files" }`, where `files` counts the apply's copies not yet undone. `null` when none was proposed. |
 

@@ -1195,7 +1195,7 @@ fn verified_json(item: &VerifiedItem, doc_ids: &[String]) -> Value {
     })
 }
 
-/// The six tools as rig tools, each answering through `session`. A call runs on rig's
+/// The seven tools as rig tools, each answering through `session`. A call runs on rig's
 /// blocking pool: `classify_document` makes model calls of its own, which block.
 pub(crate) fn rig_tools(session: &Arc<Session>) -> Vec<DynamicTool> {
     definitions()

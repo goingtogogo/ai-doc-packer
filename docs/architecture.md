@@ -104,10 +104,12 @@ between the rename and saving the log.
   [`an_expired_passport_is_a_problem_whatever_the_model_says`](../crates/core/src/verify/tests.rs).
 - **An exact file is the user's choice, so it goes in even if a check fails,** with the warning:
   [`an_expired_passport_goes_in_with_its_warning_only_as_an_exact_file`](../crates/core/src/agent/tests.rs).
-  The AI must quote the user's own words for it, or the file is refused:
+  The AI is asked to quote the user's own words for it, and a wrong quote is refused:
   [`asked_files` and `user_said`](../crates/core/src/agent/tools.rs), test
-  `an_exact_file_needs_words_the_user_wrote`. Code can't know that the AI took the right file, so the plan
-  asks the user to check. A type with no rules is `not checked`, never `ok`: `an_exact_file_goes_in_as_that_file_only_and_not_checked`.
+  `an_exact_file_needs_words_the_user_wrote`. An id alone, the older form in
+  [`AskedFile`](../crates/core/src/agent/tools/args.rs), still gets in
+  without that check. Code can't know that the AI took the right file, so the plan asks the user to
+  check. A type with no rules is `not checked`, never `ok`: `an_exact_file_goes_in_as_that_file_only_and_not_checked`.
 
 **A status informs, it does not block.** Apply also copies a plan with problems
 ([`a_plan_that_is_not_all_ok_is_copied_with_a_note`](../crates/app/src/apply_flow.rs)), and the pack's
@@ -135,7 +137,8 @@ A keyword guess has a type but no name or dates
 missing expiry date is `unknown`, which is not a pass
 ([`a_missing_expiry_date_is_an_unknown_warning_not_a_pass`](../crates/core/src/verify/tests.rs)). The guess
 is stored like any label, so the app does not ask the AI again by itself
-([`unclassified_files`](../crates/app/src/classify_step.rs)).
+([`unclassified_files`](../crates/app/src/classify_step.rs)). Issue
+[#209](https://github.com/goingtogogo/ai-doc-packer/issues/209) is about this gap.
 
 ### It is wrong
 
@@ -148,8 +151,10 @@ is stored like any label, so the app does not ask the AI again by itself
   [`a_type_set_by_hand_wins_over_a_new_model_answer`](../crates/core/src/classify/chain/tests.rs).
 - **A wrong name or date is the weak spot.** The rules trust the fields, so a misread expiry date can
   pass. If code finds dates in the text, it asks the AI to choose from those
-  ([`classification_schema`](../crates/core/src/classify/chain.rs)), but [`parse_fields`](../crates/core/src/classify/chain.rs) does not check
-  the reply against them. The user can correct only the type: [`set_user_type`](../crates/core/src/db/classifications.rs).
+  ([`classification_schema`](../crates/core/src/classify/chain.rs)), but
+  [`parse_fields`](../crates/core/src/classify/chain.rs) does not check the reply against them (issue
+  [#208](https://github.com/goingtogogo/ai-doc-packer/issues/208)). The user can correct only the type:
+  [`set_user_type`](../crates/core/src/db/classifications.rs).
 
 ## How does undo work?
 

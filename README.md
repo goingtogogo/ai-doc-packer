@@ -15,7 +15,7 @@ valid? recent enough? in your name?) and shows a plan you can change before anyt
 
 Under the hood: all logic is in a Rust [`core`](crates/core/src), and the app is a thin
 [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui) layer on top. The chat is
-one AI agent on [rig](https://github.com/0xPlaygrounds/rig) working through six
+one AI agent on [rig](https://github.com/0xPlaygrounds/rig) working through seven
 [tools](crates/core/src/agent/tools.rs). Labels come back as structured output checked against
 a [schema, with fallbacks](crates/core/src/classify/chain.rs), and the checks are plain
 [rules](crates/core/src/rules.rs) the model can't overrule. Tests never call a live model: they
