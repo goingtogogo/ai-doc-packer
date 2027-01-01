@@ -143,6 +143,9 @@ pub enum ModelFileError {
     AlreadyRunning,
     #[error("a link joins the app's folder for Qwen with another folder")]
     NotOwnFolder,
+    /// The user has a file with this name, and the app can't read it.
+    #[error("a file of the user can't be read")]
+    Unreadable,
     /// Nothing of it is used or kept unpacked.
     #[error("the archive with the program is not as expected")]
     BadArchive,
@@ -172,33 +175,45 @@ pub fn find(
     folders: &ModelFolders,
     stop: &AtomicBool,
 ) -> Result<Place, ModelFileError> {
-    if let Some(place) = find_known(file, folders) {
+    if let Some(place) = find_known(file, folders)? {
         return Ok(place);
     }
     let users = folders.user.join(&file.name);
     match checked::read(&users, folders, stop) {
         Ok(sha256) if sha256 == file.sha256 => Ok(Place::Here(users)),
+        Ok(_) => Ok(missing(file, folders)),
         Err(ModelFileError::Stopped) => Err(ModelFileError::Stopped),
-        // Another file, or one we can't read: the app needs its own download.
-        Ok(_) | Err(_) => Ok(missing(file, folders)),
+        // Deleted just now.
+        Err(ModelFileError::Io(err)) if is_missing(&err) => Ok(missing(file, folders)),
+        Err(_) => Err(ModelFileError::Unreadable),
     }
 }
 
 /// Like [`find`], but quick, so the UI thread may ask. `None` if the user has a file of the
 /// right size that [`find`] still has to check.
-pub fn find_known(file: &ModelFile, folders: &ModelFolders) -> Option<Place> {
+pub fn find_known(
+    file: &ModelFile,
+    folders: &ModelFolders,
+) -> Result<Option<Place>, ModelFileError> {
     let downloaded = folders.downloaded(file);
     // No checksum here: a download gets this name only after its checksum matched.
     if folders.check_downloads().is_ok() && plain_size(&downloaded) == Some(file.size) {
-        return Some(Place::Here(downloaded));
+        return Ok(Some(Place::Here(downloaded)));
     }
     let users = folders.user.join(&file.name);
-    let has_right_size =
-        fs::metadata(&users).is_ok_and(|found| found.is_file() && found.len() == file.size);
-    if has_right_size && checked::remembered(&users, folders)? == file.sha256 {
-        return Some(Place::Here(users));
+    match fs::metadata(&users) {
+        Ok(found) if found.is_file() && found.len() == file.size => {}
+        Ok(_) => return Ok(Some(missing(file, folders))),
+        Err(err) if is_missing(&err) => return Ok(Some(missing(file, folders))),
+        Err(_) => return Err(ModelFileError::Unreadable),
     }
-    Some(missing(file, folders))
+    // Only opened: that is quick, and shows a missing permission.
+    File::open(&users).map_err(|_| ModelFileError::Unreadable)?;
+    Ok(match checked::remembered(&users, folders) {
+        Some(sha256) if sha256 == file.sha256 => Some(Place::Here(users)),
+        Some(_) => Some(missing(file, folders)),
+        None => None,
+    })
 }
 
 fn missing(file: &ModelFile, folders: &ModelFolders) -> Place {
@@ -312,8 +327,11 @@ fn sha256_of(path: &Path, stop: &AtomicBool) -> Result<String, ModelFileError> {
         }
         hasher.update(&buffer[..count]);
     }
-    let digest = hasher.finalize();
-    Ok(digest.iter().map(|byte| format!("{byte:02x}")).collect())
+    Ok(to_hex(&hasher.finalize()))
+}
+
+fn to_hex(digest: &[u8]) -> String {
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 fn is_missing(err: &io::Error) -> bool {

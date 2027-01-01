@@ -5,7 +5,7 @@ use std::time::SystemTime;
 use super::*;
 
 fn known(setup: &Setup) -> Option<Place> {
-    find_known(&model_file(NO_SERVER), &setup.folders)
+    find_known(&model_file(NO_SERVER), &setup.folders).unwrap()
 }
 
 fn date(path: &Path) -> SystemTime {
@@ -72,7 +72,7 @@ fn both_files_are_remembered() {
     }
 
     assert!(matches!(known(&setup), Some(Place::Here(_))));
-    let vision = find_known(&other, &setup.folders);
+    let vision = find_known(&other, &setup.folders).unwrap();
     assert!(matches!(vision, Some(Place::Here(_))));
 }
 
@@ -97,6 +97,26 @@ fn a_broken_list_only_means_reading_again() {
     assert_eq!(known(&setup), None);
     setup.find();
     assert_eq!(known(&setup), Some(Place::Here(setup.users())));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_that_cannot_be_read_is_not_missing() {
+    let setup = Setup::new();
+    fs::write(setup.users(), CONTENT).unwrap();
+    // Also if it was checked before: taking the permission away does not change its date.
+    setup.find();
+    forbid_reading(&setup.users());
+    let file = model_file(NO_SERVER);
+
+    let known = find_known(&file, &setup.folders);
+    let found = find(&file, &setup.folders, &GO_ON);
+
+    assert!(matches!(known, Err(ModelFileError::Unreadable)));
+    assert!(matches!(found, Err(ModelFileError::Unreadable)));
+    // The app's own download is enough, whatever the user's file is.
+    fs::write(setup.downloaded(), CONTENT).unwrap();
+    assert_eq!(setup.find(), Place::Here(setup.downloaded()));
 }
 
 #[cfg(unix)]

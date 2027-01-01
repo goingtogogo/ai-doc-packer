@@ -7,10 +7,11 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 use flate2::read::GzDecoder;
+use sha2::{Digest as _, Sha256};
 use walkdir::WalkDir;
 
 use super::{
-    ModelFile, ModelFileError, ModelFolders, Place, find, find_known, is_tested_file, plain_size,
+    ModelFile, ModelFileError, ModelFolders, Place, find, find_known, missing, plain_size, to_hex,
 };
 
 /// The one folder in the archive. It stays whole: the program needs the files next to it.
@@ -50,16 +51,21 @@ pub fn find_program(
     if let Some(program) = unpacked_program(folders) {
         return Ok(Place::Here(program));
     }
-    match find(archive, folders, stop)? {
-        Place::Here(path) => Ok(Place::Here(unpack(archive, &path, folders, stop)?)),
-        missing => Ok(missing),
+    match find(archive, folders, stop) {
+        Ok(Place::Here(path)) => Ok(Place::Here(unpack(archive, &path, folders)?)),
+        // Nobody is asked to put an archive in their own folder, so this is no problem to report.
+        Err(ModelFileError::Unreadable) => Ok(missing(archive, folders)),
+        other => other,
     }
 }
 
 /// Whether [`find_program`] would find it. Quick, so the UI thread may ask.
 pub fn has_program(archive: &ModelFile, folders: &ModelFolders) -> bool {
     unpacked_program(folders).is_some()
-        || !matches!(find_known(archive, folders), Some(Place::Missing { .. }))
+        || matches!(
+            find_known(archive, folders),
+            Ok(None | Some(Place::Here(_)))
+        )
 }
 
 fn unpacked_program(folders: &ModelFolders) -> Option<PathBuf> {
@@ -85,26 +91,33 @@ fn unpack(
     archive: &ModelFile,
     path: &Path,
     folders: &ModelFolders,
-    stop: &AtomicBool,
 ) -> Result<PathBuf, ModelFileError> {
     folders.create_downloads()?;
-    let source = File::open(path)?;
+    unpack_open(File::open(path)?, archive, path, folders)
+}
+
+/// `source` is the open archive. `path` is never opened again: another file may be there by now.
+pub(super) fn unpack_open(
+    source: File,
+    archive: &ModelFile,
+    path: &Path,
+    folders: &ModelFolders,
+) -> Result<PathBuf, ModelFileError> {
     // Two at once would delete each other's half. The second one waits, and finds it done.
     source.lock()?;
     if let Some(program) = unpacked_program(folders) {
         return Ok(program);
     }
-    // Again, just before its content becomes a program that runs.
-    if !is_tested_file(archive, path, stop)? {
+    let Some(content) = read_tested(&source, archive)? else {
         // Only the app's own copy. The next download then starts from zero.
         if path == folders.downloaded(archive) {
             fs::remove_file(path)?;
         }
         return Err(ModelFileError::Damaged);
-    }
+    };
     remove_unpacked(folders)?;
     let half = folders.half_unpacked();
-    let unpacked = unpack_into(&half, source)
+    let unpacked = unpack_into(&half, &content)
         .and_then(|()| Ok(fs::rename(half.join(FOLDER), folders.unpacked())?));
     // Empty by now, or not complete. If it can't be deleted, the next unpacking tries again.
     let _ = remove_folder(&half);
@@ -112,9 +125,20 @@ fn unpack(
     Ok(folders.unpacked().join(PROGRAM))
 }
 
-fn unpack_into(half: &Path, source: File) -> Result<(), ModelFileError> {
+/// The content of `source` if it is the tested archive. Checked in memory, so what is unpacked
+/// is exactly what was checked.
+pub(super) fn read_tested(source: impl Read, archive: &ModelFile) -> io::Result<Option<Vec<u8>>> {
+    let mut content = Vec::new();
+    // One byte more than expected is enough to know that it is another file.
+    source.take(archive.size + 1).read_to_end(&mut content)?;
+    let is_tested =
+        content.len() as u64 == archive.size && to_hex(&Sha256::digest(&content)) == archive.sha256;
+    Ok(is_tested.then_some(content))
+}
+
+fn unpack_into(half: &Path, content: &[u8]) -> Result<(), ModelFileError> {
     fs::create_dir(half)?;
-    let mut archive = tar::Archive::new(GzDecoder::new(source));
+    let mut archive = tar::Archive::new(GzDecoder::new(content));
     for entry in archive.entries().map_err(without_path)? {
         let mut entry = entry.map_err(without_path)?;
         let is_written = is_expected(&entry).map_err(without_path)?

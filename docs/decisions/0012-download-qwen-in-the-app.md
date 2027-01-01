@@ -39,6 +39,8 @@ Someone who picks "On this Mac" should not need Terminal. Qwen needs three thing
   It has the same source as the Homebrew version the app was tested with. The checksum is checked
   before unpacking, and the unpacked folder stays whole, as the program needs the files next to it.
   A newer build comes only with an app update, after we test it.
+- **The checksum covers the archive, not the unpacked program afterwards.** A program running as the
+  same user could change it, as it could change Homebrew's copy or the app itself.
 - **Homebrew's `llama-server` is used if it is there,** as today, so nothing is downloaded twice. The
   app can't check it against our checksum, and it can be newer than the version we tested.
 - **Licence:** [MIT](https://github.com/ggml-org/llama.cpp/blob/b10964/LICENSE). We may ship or download

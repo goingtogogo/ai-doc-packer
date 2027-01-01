@@ -81,6 +81,12 @@ fn model_file(url: &str) -> ModelFile {
     }
 }
 
+#[cfg(unix)]
+fn forbid_reading(path: &Path) {
+    use std::os::unix::fs::PermissionsExt as _;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o000)).unwrap();
+}
+
 fn reply(head: &str, body: &[u8]) -> Vec<u8> {
     let mut reply = format!("HTTP/1.1 {head}\r\nconnection: close\r\n\r\n").into_bytes();
     reply.extend_from_slice(body);

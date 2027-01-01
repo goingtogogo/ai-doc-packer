@@ -163,6 +163,50 @@ fn an_archive_with_another_checksum_is_not_unpacked_but_deleted() {
     assert!(!setup.folders.unpacked().exists());
 }
 
+/// The file opened first is a wrong one. Then the tested one takes its name.
+#[test]
+fn a_file_swapped_after_it_was_opened_is_not_used() {
+    let (setup, archive) = with_archive(&good_archive());
+    let path = setup.folders.downloaded(&archive);
+    let good = fs::read(&path).unwrap();
+    let mut other = good.clone();
+    *other.last_mut().unwrap() ^= 1;
+    fs::write(&path, &other).unwrap();
+    let opened = File::open(&path).unwrap();
+    fs::remove_file(&path).unwrap();
+    fs::write(&path, &good).unwrap();
+
+    let outcome = program::unpack_open(opened, &archive, &path, &setup.folders);
+
+    assert!(matches!(outcome, Err(ModelFileError::Damaged)));
+    assert!(!setup.folders.unpacked().exists());
+}
+
+#[test]
+fn no_more_than_one_byte_too_many_is_read() {
+    let (_setup, archive) = with_archive(b"short");
+    let mut endless = io::repeat(b'a').take(1000);
+
+    let content = program::read_tested(&mut endless, &archive).unwrap();
+
+    assert_eq!(content, None);
+    assert_eq!(endless.limit(), 1000 - (archive.size + 1));
+}
+
+#[cfg(unix)]
+#[test]
+fn an_archive_of_the_user_that_cannot_be_read_is_missing() {
+    let (setup, archive) = with_archive(&good_archive());
+    let users = setup.folders.user.join(&archive.name);
+    fs::rename(setup.folders.downloaded(&archive), &users).unwrap();
+    forbid_reading(&users);
+
+    let place = find_it(&setup, &archive).unwrap();
+
+    assert!(matches!(place, Place::Missing { .. }));
+    assert!(!has_program(&archive, &setup.folders));
+}
+
 #[test]
 fn an_archive_of_the_user_stays() {
     let (setup, archive) = with_archive(&good_archive());
