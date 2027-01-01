@@ -32,7 +32,10 @@ gpui_kit::assets::icon_assets!(
         KeyRound,
         LayoutPanelLeft,
         MessageCircle,
-        Sparkles
+        Sparkles,
+        ScanSearch,
+        ShieldCheck,
+        Box
     ]
 );
 
@@ -48,18 +51,35 @@ const GRAIN_BYTES: &[u8] = include_bytes!("../assets/grain.png");
 pub const APP_ICON: &str = "app/icon.svg";
 const APP_ICON_BYTES: &[u8] = include_bytes!("../assets/icon.svg");
 
+/// The onboarding's drawing (`assets/README.md`). The papers have one colour each, so GPUI can
+/// turn them; the folder keeps its own colours.
+pub const FOLDER_BACK: &str = "app/folder-back.svg";
+pub const FOLDER_FRONT: &str = "app/folder-front.svg";
+pub const PAPER: &str = "app/paper.svg";
+pub const PAPER_LINES: &str = "app/paper-lines.svg";
+pub const PAPER_SHADOW: &str = "app/paper-shadow.svg";
+
+/// The app's own files, by the names above.
+fn own_file(path: &str) -> Option<&'static [u8]> {
+    Some(match path {
+        BACKGROUND => BACKGROUND_BYTES,
+        GRAIN => GRAIN_BYTES,
+        APP_ICON => APP_ICON_BYTES,
+        FOLDER_BACK => include_bytes!("../assets/folder-back.svg"),
+        FOLDER_FRONT => include_bytes!("../assets/folder-front.svg"),
+        PAPER => include_bytes!("../assets/paper.svg"),
+        PAPER_LINES => include_bytes!("../assets/paper-lines.svg"),
+        PAPER_SHADOW => include_bytes!("../assets/paper-shadow.svg"),
+        _ => return None,
+    })
+}
+
 pub struct AppAssets;
 
 impl AssetSource for AppAssets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
-        if path == BACKGROUND {
-            return Ok(Some(Cow::Borrowed(BACKGROUND_BYTES)));
-        }
-        if path == GRAIN {
-            return Ok(Some(Cow::Borrowed(GRAIN_BYTES)));
-        }
-        if path == APP_ICON {
-            return Ok(Some(Cow::Borrowed(APP_ICON_BYTES)));
+        if let Some(bytes) = own_file(path) {
+            return Ok(Some(Cow::Borrowed(bytes)));
         }
         if let Some(bytes) = ExtraIcons.load(path)? {
             return Ok(Some(bytes));
@@ -99,12 +119,24 @@ mod tests {
             IconName::Palette,
             IconName::KeyRound,
             IconName::Sparkles,
+            IconName::ScanSearch,
+            IconName::ShieldCheck,
+            IconName::Box,
         ] {
             assert!(AppAssets.load(&name.path()).unwrap().is_some(), "{name:?}");
         }
-        assert!(AppAssets.load(BACKGROUND).unwrap().is_some());
-        assert!(AppAssets.load(GRAIN).unwrap().is_some());
-        assert!(AppAssets.load(APP_ICON).unwrap().is_some());
+        for path in [
+            BACKGROUND,
+            GRAIN,
+            APP_ICON,
+            FOLDER_BACK,
+            FOLDER_FRONT,
+            PAPER,
+            PAPER_LINES,
+            PAPER_SHADOW,
+        ] {
+            assert!(AppAssets.load(path).unwrap().is_some(), "{path}");
+        }
         assert!(
             AppAssets
                 .load(&IconName::FileText.path())

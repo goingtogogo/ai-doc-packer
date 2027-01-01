@@ -16,6 +16,12 @@ art). The window scales it to cover. `grain.png` is a 256 px tile of random dark
 light specks from the same kind of script, repeated over the window.
 `layout.background_colour` and `layout.background_grain` set how strong each is.
 
+# Onboarding drawing
+
+Drawn for this app: `folder-back.svg` and `folder-front.svg`, with their own soft lavender and
+peach, and a sheet of paper in three layers (`paper-shadow.svg`, `paper.svg`, `paper-lines.svg`).
+GPUI can only turn a picture of one colour, so each layer gets its colour from the design tokens.
+
 # App icon
 
 `icon.svg` was drawn for this app: a frosted-glass open folder (the shape of Lucide's
