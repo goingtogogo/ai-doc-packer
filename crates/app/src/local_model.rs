@@ -9,14 +9,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context as _, bail};
+use anyhow::{Context as _, anyhow, bail};
 use doc_packer_core::provider::{ApiKey, Provider};
+use doc_packer_core::qwen_files::{
+    self, ModelFile, ModelFileError, ModelFolders, Place, find_known, find_program, has_program,
+};
 
-/// Overrides the folder with Qwen's two files.
+/// Overrides the folder where the user put Qwen's two files.
+#[cfg(not(test))]
 const MODEL_DIR_ENV: &str = "AIDM_LOCAL_MODEL_DIR";
-const MODEL_FILE: &str = "Qwen3.5-4B-Q4_K_M.gguf";
-/// The part that reads pictures.
-const VISION_FILE: &str = "mmproj-Qwen3.5-4B-BF16.gguf";
+
+const NO_PROGRAM: &str = "The AI on this Mac needs the program llama.cpp. To install it, run this in Terminal: brew install llama.cpp";
 
 /// Where Homebrew puts it. An app opened from Finder does not get the Terminal's `PATH`.
 const PROGRAMS: [&str; 2] = [
@@ -24,7 +27,8 @@ const PROGRAMS: [&str; 2] = [
     "/usr/local/bin/llama-server",
 ];
 
-/// Loading takes about 10 seconds on an M1 with 8 GB.
+/// Loading takes about 10 seconds on an M1 with 8 GB. The first start of a downloaded program
+/// took 20 more (docs/spikes/downloaded-llama-server.md).
 const START_LIMIT: Duration = Duration::from_secs(120);
 const START_POLL: Duration = Duration::from_millis(200);
 
@@ -51,6 +55,10 @@ impl LocalModel {
     /// Qwen, started first if it is not running. Blocks while it loads, so call it on a
     /// background thread. `stop` is the run's Stop button.
     pub fn provider(&self, stop: &AtomicBool) -> anyhow::Result<Provider> {
+        self.provider_from(&Parts::of_this_mac()?, stop)
+    }
+
+    fn provider_from(&self, parts: &Parts, stop: &AtomicBool) -> anyhow::Result<Provider> {
         let mut slot = self.server.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(server) = slot.as_ref()
             && server.is_running()
@@ -59,7 +67,7 @@ impl LocalModel {
         }
         // The old one goes first: two would not fit in 8 GB of memory.
         *slot = None;
-        let server = Server::start(&ModelFiles::find()?, stop)?;
+        let server = Server::start(&parts.find(stop)?, stop)?;
         Ok(slot.insert(server).provider())
     }
 
@@ -67,58 +75,139 @@ impl LocalModel {
     pub fn stop(&self) {
         *self.server.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
+
+    /// Stops Qwen and deletes what the app downloaded for it. Stop the download first.
+    #[allow(dead_code, reason = "for the Remove button, #200")]
+    pub fn remove_downloads(&self) -> anyhow::Result<()> {
+        self.remove_downloads_of(&Parts::of_this_mac()?)
+    }
+
+    fn remove_downloads_of(&self, parts: &Parts) -> anyhow::Result<()> {
+        // Held to the end, so no run starts Qwen from files that are being deleted.
+        let mut slot = self.server.lock().unwrap_or_else(PoisonError::into_inner);
+        *slot = None;
+        let files = [&parts.program, &parts.model, &parts.vision].map(ModelFile::clone);
+        qwen_files::remove(&files, &parts.folders)
+            .map_err(|err| anyhow!("Could not remove the AI from this Mac: {err}"))
+    }
 }
 
-/// What is missing on this Mac for Qwen, in words for Settings; `None` if nothing is.
+/// What is missing on this Mac for Qwen, in words for Settings; `None` if nothing is. Quick, as
+/// Settings asks each time it is drawn: a file never checked before counts as here.
 pub fn what_is_missing() -> Option<String> {
-    ModelFiles::find().err().map(|err| err.to_string())
+    match Parts::of_this_mac() {
+        Ok(parts) => parts.missing(),
+        Err(err) => Some(err.to_string()),
+    }
 }
 
+/// What Qwen needs, and where it can be.
+struct Parts {
+    homebrew: Vec<PathBuf>,
+    /// The archive with our own `llama-server`.
+    program: ModelFile,
+    model: ModelFile,
+    /// The part that reads pictures.
+    vision: ModelFile,
+    folders: ModelFolders,
+}
+
+/// Checked and ready to start.
 struct ModelFiles {
     program: PathBuf,
     model: PathBuf,
     vision: PathBuf,
 }
 
-impl ModelFiles {
-    fn find() -> anyhow::Result<ModelFiles> {
-        ModelFiles::find_in(PROGRAMS.map(PathBuf::from).as_slice(), &model_dir()?)
+impl Parts {
+    fn of_this_mac() -> anyhow::Result<Parts> {
+        let [model, vision] = qwen_files::qwen_files();
+        Ok(Parts {
+            homebrew: PROGRAMS.map(PathBuf::from).to_vec(),
+            program: qwen_files::llama_server(),
+            model,
+            vision,
+            folders: model_folders()?,
+        })
     }
 
-    fn find_in(programs: &[PathBuf], dir: &Path) -> anyhow::Result<ModelFiles> {
-        let Some(program) = programs.iter().find(|path| path.is_file()) else {
-            bail!(
-                "The AI on this Mac needs the program llama.cpp. To install it, run this in Terminal: brew install llama.cpp"
-            );
+    /// Takes about 11 seconds if the user's files were never checked, or have changed.
+    fn find(&self, stop: &AtomicBool) -> anyhow::Result<ModelFiles> {
+        let program = match self.homebrew_program() {
+            Some(program) => Place::Here(program),
+            None => find_program(&self.program, &self.folders, stop).map_err(cannot_start)?,
         };
-        let files = ModelFiles {
-            program: program.clone(),
-            model: dir.join(MODEL_FILE),
-            vision: dir.join(VISION_FILE),
+        let Place::Here(program) = program else {
+            bail!(NO_PROGRAM);
         };
-        if !files.model.is_file() || !files.vision.is_file() {
-            bail!(
-                "The AI's files are not on this Mac yet. Put {MODEL_FILE} and {VISION_FILE} in {}",
-                dir.display()
+        let model = qwen_files::find(&self.model, &self.folders, stop).map_err(cannot_start)?;
+        let vision = qwen_files::find(&self.vision, &self.folders, stop).map_err(cannot_start)?;
+        match (model, vision) {
+            (Place::Here(model), Place::Here(vision)) => Ok(ModelFiles {
+                program,
+                model,
+                vision,
+            }),
+            (Place::Here(_), _) => bail!(self.files_text(&[&self.vision])),
+            (_, Place::Here(_)) => bail!(self.files_text(&[&self.model])),
+            _ => bail!(self.files_text(&[&self.model, &self.vision])),
+        }
+    }
+
+    fn missing(&self) -> Option<String> {
+        if self.homebrew_program().is_none() && !has_program(&self.program, &self.folders) {
+            return Some(NO_PROGRAM.to_string());
+        }
+        let mut missing = vec![&self.model, &self.vision];
+        missing
+            .retain(|file| matches!(find_known(file, &self.folders), Some(Place::Missing { .. })));
+        (!missing.is_empty()).then(|| self.files_text(&missing))
+    }
+
+    fn homebrew_program(&self) -> Option<PathBuf> {
+        self.homebrew.iter().find(|path| path.is_file()).cloned()
+    }
+
+    /// What to do about `missing`: files that are not there, or are not the tested ones.
+    fn files_text(&self, missing: &[&ModelFile]) -> String {
+        let dir = &self.folders.user;
+        let names: Vec<&str> = missing.iter().map(|file| file.name.as_str()).collect();
+        let names = names.join(" and ");
+        let dir_text = dir.display();
+        if missing.iter().any(|file| dir.join(&file.name).exists()) {
+            return format!(
+                "The AI's files in {dir_text} are not the ones this app needs. Put {names} from huggingface.co/lmstudio-community/Qwen3.5-4B-GGUF there"
             );
         }
-        Ok(files)
+        format!("The AI's files are not on this Mac yet. Put {names} in {dir_text}")
+    }
+}
+
+fn cannot_start(err: ModelFileError) -> anyhow::Error {
+    match err {
+        ModelFileError::Stopped => anyhow!("Stopped while the AI was starting"),
+        ModelFileError::DiskFull => anyhow!(
+            "The AI on this Mac can't start: the disk is full. Free up some space and try again"
+        ),
+        err => anyhow!("The AI on this Mac can't start: {err}"),
     }
 }
 
 #[cfg(not(test))]
-fn model_dir() -> anyhow::Result<PathBuf> {
-    if let Some(dir) = std::env::var_os(MODEL_DIR_ENV) {
-        return Ok(PathBuf::from(dir));
-    }
+fn model_folders() -> anyhow::Result<ModelFolders> {
     let home = dirs::home_dir().context("cannot find your home folder")?;
-    Ok(home.join("models/Qwen3.5-4B-GGUF"))
+    let mut folders = ModelFolders::new(&crate::settings::app_dir()?, &home);
+    if let Some(dir) = std::env::var_os(MODEL_DIR_ENV) {
+        folders.user = PathBuf::from(dir);
+    }
+    Ok(folders)
 }
 
-/// No test may start the real Qwen: it would take the computer's memory.
+/// No test may touch the real files, or start the real Qwen: it would take the computer's memory.
 #[cfg(test)]
-fn model_dir() -> anyhow::Result<PathBuf> {
-    Ok(PathBuf::from("/no-such-folder").join(MODEL_DIR_ENV))
+fn model_folders() -> anyhow::Result<ModelFolders> {
+    let nowhere = Path::new("/no-such-folder");
+    Ok(ModelFolders::new(nowhere, nowhere))
 }
 
 struct Server {
@@ -253,6 +342,7 @@ mod tests {
     use doc_packer_core::provider::{ChatRequest, Message, ProviderError};
     use std::fs;
     use std::ops::ControlFlow;
+    use std::os::unix::fs::PermissionsExt as _;
     use tempfile::TempDir;
 
     fn files(program: &str) -> ModelFiles {
@@ -318,22 +408,200 @@ mod tests {
         assert!(err.to_string().contains("Stopped"));
     }
 
+    /// Answers like `llama-server`, but slowly the first time, and writes down its process and key.
+    const MADE_UP_PROGRAM: &str = r#"#!/usr/bin/perl
+use IO::Socket::INET;
+my %given = @ARGV[0 .. $#ARGV - 1];
+open(my $input, '<', $given{'--api-key-file'}) or die;
+my $key = <$input>;
+open(my $log, '>>', $given{'--model'} . '.log') or die;
+print $log "$$ $key";
+close $log;
+sleep 1;
+my $server = IO::Socket::INET->new(
+    LocalAddr => $given{'--host'}, LocalPort => $given{'--port'}, Listen => 5) or die;
+while (my $client = $server->accept) {
+    while (<$client>) { last if $_ eq "\r\n"; }
+    print $client "HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+}
+"#;
+
+    /// All of it made up and tiny, in a folder with a space, as in "Application Support".
+    struct MadeUp {
+        dir: TempDir,
+        parts: Parts,
+    }
+
+    impl MadeUp {
+        /// The program is downloaded but not unpacked. The user has the model's two files.
+        fn new() -> MadeUp {
+            let dir = TempDir::new().unwrap();
+            let folders = ModelFolders::new(&dir.path().join("App Support"), dir.path());
+            fs::create_dir_all(&folders.downloads).unwrap();
+            fs::create_dir_all(&folders.user).unwrap();
+
+            let unpacked = dir.path().join("llama-b10964");
+            fs::create_dir(&unpacked).unwrap();
+            fs::write(unpacked.join("LICENSE"), "made up").unwrap();
+            let program = unpacked.join("llama-server");
+            fs::write(&program, MADE_UP_PROGRAM).unwrap();
+            fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+            let packed = Command::new("/usr/bin/tar")
+                // Without macOS's extra files, which the real archive doesn't have either.
+                .env("COPYFILE_DISABLE", "1")
+                .arg("-czf")
+                .arg(folders.downloads.join("program.tar.gz"))
+                .arg("-C")
+                .arg(dir.path())
+                .arg("llama-b10964")
+                .status()
+                .unwrap();
+            assert!(packed.success());
+
+            fs::write(folders.user.join("model.gguf"), "model").unwrap();
+            fs::write(folders.user.join("vision.gguf"), "vision").unwrap();
+            let parts = Parts {
+                homebrew: vec![dir.path().join("homebrew")],
+                program: model_file(&folders.downloads.join("program.tar.gz")),
+                model: model_file(&folders.user.join("model.gguf")),
+                vision: model_file(&folders.user.join("vision.gguf")),
+                folders,
+            };
+            MadeUp { dir, parts }
+        }
+
+        fn find(&self) -> anyhow::Result<ModelFiles> {
+            self.parts.find(&AtomicBool::new(false))
+        }
+
+        /// The process and the key of each start, oldest first.
+        fn starts(&self) -> Vec<(String, String)> {
+            let log = fs::read_to_string(self.parts.folders.user.join("model.gguf.log")).unwrap();
+            log.lines()
+                .map(|line| line.split_once(' ').unwrap())
+                .map(|(pid, key)| (pid.to_string(), key.to_string()))
+                .collect()
+        }
+    }
+
+    /// `path` as a file the app could download, with the checksum it has now.
+    fn model_file(path: &Path) -> ModelFile {
+        let sum = Command::new("/usr/bin/shasum")
+            .args(["-a", "256"])
+            .arg(path)
+            .output()
+            .unwrap();
+        ModelFile {
+            name: path.file_name().unwrap().to_str().unwrap().to_string(),
+            url: "http://127.0.0.1:1/".to_string(),
+            size: fs::metadata(path).unwrap().len(),
+            sha256: String::from_utf8(sum.stdout).unwrap()[..64].to_string(),
+        }
+    }
+
+    #[test]
+    fn a_downloaded_program_is_unpacked_started_and_stopped() {
+        let made_up = MadeUp::new();
+        let model = LocalModel::default();
+        let stop = AtomicBool::new(false);
+
+        model.provider_from(&made_up.parts, &stop).unwrap();
+        let (first, first_key) = made_up.starts().remove(0);
+        assert!(is_alive(&first));
+        // Still running, so it is not started again.
+        model.provider_from(&made_up.parts, &stop).unwrap();
+        assert_eq!(made_up.starts().len(), 1);
+
+        model.stop();
+        assert!(!is_alive(&first));
+
+        model.provider_from(&made_up.parts, &stop).unwrap();
+        let (second, second_key) = made_up.starts().remove(1);
+        assert_ne!(first_key, second_key);
+
+        // What the app does when it ends.
+        drop(model);
+        assert!(!is_alive(&second));
+    }
+
+    #[test]
+    fn remove_stops_qwen_and_leaves_the_users_files() {
+        let made_up = MadeUp::new();
+        let model = LocalModel::default();
+        let stop = AtomicBool::new(false);
+        model.provider_from(&made_up.parts, &stop).unwrap();
+        let (pid, _) = made_up.starts().remove(0);
+
+        model.remove_downloads_of(&made_up.parts).unwrap();
+
+        assert!(!is_alive(&pid));
+        let message = made_up.parts.missing().unwrap();
+        assert!(message.contains("brew install llama.cpp"), "{message}");
+        assert!(made_up.parts.folders.user.join("model.gguf").exists());
+        assert!(made_up.parts.folders.user.join("vision.gguf").exists());
+        assert!(model.provider_from(&made_up.parts, &stop).is_err());
+    }
+
+    #[test]
+    fn homebrews_program_comes_first() {
+        let made_up = MadeUp::new();
+        let homebrew = made_up.dir.path().join("homebrew");
+        fs::write(&homebrew, "").unwrap();
+
+        assert_eq!(made_up.find().unwrap().program, homebrew);
+        // Ours is not even unpacked.
+        let unpacked = made_up.parts.folders.downloads.join("llama-b10964");
+        assert!(!unpacked.exists());
+    }
+
     #[test]
     fn a_missing_program_or_file_says_what_to_do() {
-        let dir = TempDir::new().unwrap();
-        let program = dir.path().join("llama-server");
-        let find = || ModelFiles::find_in(std::slice::from_ref(&program), dir.path());
+        let made_up = MadeUp::new();
+        let folders = &made_up.parts.folders;
+        assert_eq!(made_up.parts.missing(), None);
+        let message = || {
+            let message = made_up.parts.missing().unwrap();
+            // A run says the same as Settings.
+            assert_eq!(made_up.find().err().unwrap().to_string(), message);
+            message
+        };
 
-        let message = find().err().unwrap().to_string();
-        assert!(message.contains("brew install llama.cpp"), "{message}");
+        fs::remove_file(folders.user.join("vision.gguf")).unwrap();
+        // The other file is checked by the run, so Settings knows it from here on.
+        let text = message();
+        assert!(text.contains("not on this Mac yet"), "{text}");
+        assert!(text.contains("Put vision.gguf in"), "{text}");
 
-        fs::write(&program, "").unwrap();
-        fs::write(dir.path().join(MODEL_FILE), "").unwrap();
-        let message = find().err().unwrap().to_string();
-        assert!(message.contains(VISION_FILE), "{message}");
+        fs::remove_file(folders.user.join("model.gguf")).unwrap();
+        let text = message();
+        assert!(text.contains("model.gguf and vision.gguf"), "{text}");
 
-        fs::write(dir.path().join(VISION_FILE), "").unwrap();
-        assert!(find().is_ok());
+        fs::remove_dir_all(folders.downloads.join("llama-b10964")).unwrap();
+        fs::remove_file(folders.downloads.join("program.tar.gz")).unwrap();
+        let text = message();
+        assert!(text.contains("brew install llama.cpp"), "{text}");
+    }
+
+    #[test]
+    fn a_changed_file_is_not_used() {
+        let made_up = MadeUp::new();
+        assert!(made_up.find().is_ok());
+        fs::write(made_up.parts.folders.user.join("model.gguf"), "other").unwrap();
+
+        // Settings doesn't read the file, so it can't know before a run has.
+        assert_eq!(made_up.parts.missing(), None);
+        let text = made_up.find().err().unwrap().to_string();
+
+        assert!(text.contains("not the ones this app needs"), "{text}");
+        assert!(text.contains("model.gguf from"), "{text}");
+        assert_eq!(made_up.parts.missing(), Some(text));
+    }
+
+    #[test]
+    fn the_stop_button_ends_the_check_of_the_files() {
+        let made_up = MadeUp::new();
+        let err = made_up.parts.find(&AtomicBool::new(true)).err().unwrap();
+        assert!(err.to_string().contains("Stopped"), "{err}");
     }
 
     /// What another program of this user can read about a running one.

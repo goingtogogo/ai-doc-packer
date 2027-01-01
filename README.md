@@ -77,7 +77,9 @@ Then choose the AI in Settings (⌘,):
 
 - **Cloud** (DeepSeek at Nebius): paste an API key.
 - **On this Mac** (Qwen): run `brew install llama.cpp`, and put `Qwen3.5-4B-Q4_K_M.gguf` and
-  `mmproj-Qwen3.5-4B-BF16.gguf` (3.4 GB together) in `~/models/Qwen3.5-4B-GGUF`.
+  `mmproj-Qwen3.5-4B-BF16.gguf` (3.4 GB together) in `~/models/Qwen3.5-4B-GGUF`. Take them from
+  [this page](https://huggingface.co/lmstudio-community/Qwen3.5-4B-GGUF/tree/f9f88ac3e234be915e23811a6d28ea287bdb927e):
+  the app uses no other version.
 
 ## Please note
 
