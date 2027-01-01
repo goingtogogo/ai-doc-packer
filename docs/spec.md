@@ -145,6 +145,15 @@ Principles: minimal chrome, keyboard-first, instant. No branding work in MVP bey
 
 - **Single window:** the file list, with a preview column and the chat to its right when they
   are open. The list and the preview take the space of a closed chat.
+- **Onboarding:** with no folder added, the window shows only this, step by step: the folder, then
+  the name on the documents (saved as the owner name; it can be left empty, and the chat asks
+  later). One drawing runs through the steps, and its papers move between them, unless macOS is set
+  to reduce motion. "Step 1 of 3" is at the bottom; from step 2 an arrow goes back, and a folder
+  chosen then replaces the first one. Choosing the AI will be step 3; until then step 2 opens the
+  documents. Someone who quits half-way goes on at the first step not done (`onboarding` in
+  `app.toml`), a saved name skips step 2, and someone who has a folder never sees it. Nothing is
+  labelled or sent before the last step, so the question before sending comes right after it. Only
+  Full Screen and, in step 1, `⌘O` work meanwhile. Removing the last folder brings step 1 back.
 - **File list:** virtualised; columns name, detected type, key date (issue/expiry/period),
   confidence dot, folder. Type-to-filter.
 - **Preview column** ([`specs/preview.md`](specs/preview.md)): closed at start. `Space` opens or
