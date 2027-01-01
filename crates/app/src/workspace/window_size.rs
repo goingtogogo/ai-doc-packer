@@ -5,11 +5,11 @@ use std::time::Duration;
 
 use gpui_kit::Context;
 use objc2::MainThreadMarker;
-use objc2::rc::Retained;
-use objc2_app_kit::{NSApplication, NSWindow, NSWindowStyleMask};
+use objc2_app_kit::NSWindowStyleMask;
 use objc2_foundation::NSRect;
 
 use super::Workspace;
+use crate::app_window::app_window;
 use crate::theme::tokens;
 
 /// The left edge and the width of a window or a screen.
@@ -51,7 +51,7 @@ impl Workspace {
     pub(super) fn fit_window_to_columns(&mut self, cx: &mut Context<Self>) {
         // In its own task: macOS calls GPUI back while it resizes, which fails inside an update.
         cx.spawn(async move |this, cx| {
-            let Some(window) = main_window() else {
+            let Some(window) = MainThreadMarker::new().and_then(app_window) else {
                 return;
             };
             let frame = this.update(cx, |workspace, cx| {
@@ -77,10 +77,6 @@ impl Workspace {
         })
         .detach();
     }
-}
-
-fn main_window() -> Option<Retained<NSWindow>> {
-    NSApplication::sharedApplication(MainThreadMarker::new()?).mainWindow()
 }
 
 /// What the window's size depends on.

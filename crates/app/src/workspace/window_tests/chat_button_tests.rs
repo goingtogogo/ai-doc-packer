@@ -1,8 +1,9 @@
 //! The chat opens and closes with a button, and opens by itself when it has something the
 //! user must see.
 
+use super::form_tests::NAME;
 use super::*;
-use crate::pipeline::Event;
+use crate::pipeline::{Event, RunEnd};
 
 /// What hides the chat before each check.
 #[derive(Debug, Clone, Copy)]
@@ -326,4 +327,221 @@ fn settings_gives_the_place_back_as_it_was(cx: &mut TestAppContext) {
     window.press("cmd-,");
     window.click("toggle-chat");
     assert!(window.chat_shows() && !window.settings_open());
+}
+
+impl TestWindow {
+    fn type_in_settings(&mut self, text_box: &'static str, text: &str) {
+        self.press("cmd-,");
+        self.click_middle(text_box);
+        self.cx.update(|window, cx| window.input(text, cx));
+        self.cx.run_until_parked();
+    }
+
+    fn is_typing_in_settings(&mut self) -> bool {
+        self.cx.update(|window, cx| {
+            let settings = self.workspace.read(cx).settings.read(cx);
+            settings.is_typing(window, cx)
+        })
+    }
+
+    fn typed_owner(&mut self) -> String {
+        self.cx.update(|_, cx| {
+            let settings = self.workspace.read(cx).settings.read(cx);
+            settings.typed_owner(cx)
+        })
+    }
+
+    fn run_fails(&mut self) {
+        self.with_panel(|panel, cx| panel.pretend_failed_run(cx));
+    }
+
+    fn save_owner(&mut self, name: &str) {
+        self.cx.update(|_, cx| {
+            let library = self.workspace.read(cx).library.clone();
+            library.update(cx, |library, cx| library.save_owner(name.into(), cx));
+        });
+        self.cx.run_until_parked();
+    }
+}
+
+#[gpui_kit::test]
+fn a_form_box_keeps_the_keyboard_when_the_chat_opens_by_itself(cx: &mut TestAppContext) {
+    let mut window = TestWindow::with_form(cx, WIDE);
+    window.click("expand-preview");
+    window.click_middle(NAME);
+    window.type_text("Jor");
+    window.run_fails();
+    assert!(window.chat_shows() && !window.is_expanded());
+
+    // Space and Enter would do something else in the list.
+    window.type_text("dan S");
+    assert!(window.preview_has_keyboard() && !window.list_has_keyboard());
+    assert!(window.is_open() && !window.cx.has_pending_prompt());
+}
+
+/// Settings covers the chat, and the user types somewhere else.
+#[gpui_kit::test]
+fn the_search_box_keeps_the_keyboard_when_the_chat_opens_by_itself(cx: &mut TestAppContext) {
+    let mut window = TestWindow::open(cx, WIDE);
+    window.press("cmd-,");
+    window.press("/");
+    window.type_text("a");
+    window.run_fails();
+    assert!(window.chat_shows());
+    window.type_text(".pdf");
+    assert_eq!(window.search_text(), "a.pdf");
+}
+
+#[gpui_kit::test]
+fn the_chat_waits_while_the_user_types_in_settings(cx: &mut TestAppContext) {
+    let mut window = TestWindow::open(cx, WIDE);
+    for text_box in ["owner-name", "api-key"] {
+        window.type_in_settings(text_box, "Jordan");
+        window.run_fails();
+        assert!(
+            window.settings_open() && window.is_typing_in_settings(),
+            "{text_box}"
+        );
+        window.press("cmd-,");
+        assert!(window.chat_shows(), "{text_box}");
+        window.click("toggle-chat");
+    }
+}
+
+/// Labelling waits for this answer, so it shows as soon as nothing typed is at risk.
+#[gpui_kit::test]
+fn the_question_before_sending_shows_once_the_name_is_saved(cx: &mut TestAppContext) {
+    let mut window = TestWindow::open(cx, WIDE);
+    window.type_in_settings("owner-name", "Jordan");
+    window.with_panel(|panel, cx| {
+        panel.consent().ask();
+        cx.notify();
+    });
+    assert!(window.settings_open());
+    window.click("save-settings");
+    assert!(window.chat_shows());
+}
+
+#[gpui_kit::test]
+fn a_name_not_saved_yet_is_kept_while_settings_is_closed(cx: &mut TestAppContext) {
+    let mut window = TestWindow::open(cx, WIDE);
+    window.type_in_settings("owner-name", "Jordan");
+    window.click("toggle-chat");
+    assert!(window.chat_shows() && !window.settings_open());
+    window.press("cmd-,");
+    assert_eq!(window.typed_owner(), "Jordan");
+
+    // A name saved in the chat since then is newer.
+    window.press("cmd-,");
+    window.save_owner("Priya Sample");
+    window.press("cmd-,");
+    assert_eq!(window.typed_owner(), "Priya Sample");
+}
+
+#[gpui_kit::test]
+fn the_plan_is_on_screen_behind_the_folder_dialog(cx: &mut TestAppContext) {
+    let mut window = TestWindow::open(cx, WIDE);
+    window.with_panel(|panel, cx| panel.answer_with_plan(cx));
+    for hidden in HIDDEN {
+        window.hide_chat(hidden);
+        window.press("cmd-enter");
+        assert!(window.cx.did_prompt_for_paths(), "{hidden:?}");
+        assert!(window.chat_shows(), "{hidden:?}");
+        window.cx.simulate_path_prompt_response(|_| None);
+        window.cx.run_until_parked();
+    }
+}
+
+/// Nobody has to send a message first to learn that none can run.
+#[gpui_kit::test]
+fn the_chat_is_open_at_start_with_a_setup_error(cx: &mut TestAppContext) {
+    let mut window = TestWindow::open(cx, WIDE);
+    let library = window
+        .cx
+        .update(|_, cx| window.workspace.read(cx).library.clone());
+    for (has_error, opens) in [(false, false), (true, true)] {
+        let shows = window.cx.update(|window, cx| {
+            let panel = cx.new(|cx| AgentPanel::new(window, cx));
+            if has_error {
+                panel.update(cx, |panel, _| panel.pretend_setup_error());
+            }
+            let started = Instant::now();
+            let workspace =
+                cx.new(|cx| Workspace::with_panel(started, library.clone(), panel, window, cx));
+            workspace.update(cx, |workspace, cx| workspace.chat_shows(cx))
+        });
+        assert_eq!(shows, opens);
+    }
+}
+
+impl TestWindow {
+    fn dot_shows(&mut self) -> bool {
+        self.cx.update(|window, cx| {
+            window.render_frame(cx);
+            self.workspace
+                .update(cx, |workspace, cx| workspace.has_unseen_answer(cx))
+        })
+    }
+
+    fn run_answers(&mut self) {
+        self.with_panel(|panel, cx| panel.answer_with_plan(cx));
+    }
+}
+
+#[gpui_kit::test]
+fn a_dot_says_an_answer_came_until_the_chat_opens(cx: &mut TestAppContext) {
+    let mut window = TestWindow::open(cx, WIDE);
+    for hidden in HIDDEN {
+        window.hide_chat(hidden);
+        assert!(!window.dot_shows(), "{hidden:?}: nothing came yet");
+        window.run_answers();
+        assert!(!window.chat_shows(), "{hidden:?}: an answer opens nothing");
+        assert!(window.dot_shows(), "{hidden:?}");
+        window.press("cmd-k");
+        assert!(window.chat_shows() && !window.dot_shows(), "{hidden:?}");
+        window.click("toggle-chat");
+        assert!(!window.dot_shows(), "{hidden:?}: it was seen");
+    }
+}
+
+#[gpui_kit::test]
+fn the_dot_is_drawn_on_the_button(cx: &mut TestAppContext) {
+    let mut window = TestWindow::open(cx, WIDE);
+    window.run_answers();
+    let dot = window.bounds("answer-dot");
+    let button = window.button().bounds();
+    assert!(button.contains(&dot.origin) && button.contains(&dot.bottom_right()));
+    // It does not stand in the way of a click.
+    window.click_middle("answer-dot");
+    assert!(window.chat_shows());
+}
+
+#[gpui_kit::test]
+fn no_dot_for_what_was_seen_stopped_or_removed(cx: &mut TestAppContext) {
+    let mut window = TestWindow::open_with_chat(cx, WIDE);
+    window.run_answers();
+    window.click("toggle-chat");
+    assert!(!window.dot_shows(), "the chat was open");
+
+    window.with_panel(|panel, cx| panel.pretend_run_end(RunEnd::Stopped, cx));
+    assert!(!window.dot_shows(), "the user stopped it");
+
+    window.run_answers();
+    assert!(window.dot_shows());
+    window.with_panel(|panel, cx| panel.clear(cx));
+    assert!(!window.dot_shows(), "New chat removed it");
+
+    window.run_fails();
+    assert!(window.chat_shows() && !window.dot_shows());
+}
+
+/// The failed run does not open the chat there, so the dot has to say it.
+#[gpui_kit::test]
+fn a_dot_says_a_run_failed_while_the_user_types_in_settings(cx: &mut TestAppContext) {
+    let mut window = TestWindow::open(cx, WIDE);
+    window.type_in_settings("owner-name", "Jordan");
+    window.run_fails();
+    assert!(window.settings_open() && window.dot_shows());
+    window.press("cmd-,");
+    assert!(window.chat_shows() && !window.dot_shows());
 }

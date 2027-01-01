@@ -55,6 +55,8 @@ pub struct Workspace {
     panel: Entity<AgentPanel>,
     /// Stays as it is while Settings has the chat's place.
     chat_open: bool,
+    /// A run ended, and the chat has not been on screen since.
+    answer_unseen: bool,
     settings: Entity<SettingsView>,
     settings_open: bool,
     /// When `main` started; taken once to report the time to the first frame.
@@ -109,6 +111,17 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let panel = cx.new(|cx| AgentPanel::new(window, cx));
+        Self::with_panel(started, library, panel, window, cx)
+    }
+
+    fn with_panel(
+        started: Instant,
+        library: Entity<Library>,
+        panel: Entity<AgentPanel>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let saved = library.read(cx).settings();
         let appearance = cx
             .global::<Appearance>()
@@ -116,7 +129,6 @@ impl Workspace {
         cx.set_global(appearance);
         let file_list = cx.new(|cx| FileList::new(library.clone(), window, cx));
         let preview = cx.new(|cx| Preview::new(window, cx));
-        let panel = cx.new(|cx| AgentPanel::new(window, cx));
         let settings = cx.new(|cx| SettingsView::new(library.clone(), window, cx));
         let subscriptions = vec![
             cx.subscribe_in(&panel, window, Self::on_panel_event),
@@ -172,6 +184,7 @@ impl Workspace {
             widened: None,
             panel,
             chat_open,
+            answer_unseen: false,
             settings,
             settings_open: false,
             started: Some(started),
@@ -209,6 +222,7 @@ impl Workspace {
             }
             // The run classified files: show their types in the list.
             PanelEvent::RunFinished => {
+                self.answer_unseen = true;
                 self.library.update(cx, |library, cx| library.load_rows(cx));
                 // It may have indexed new files that need a yes first: let the footer ask.
                 let _ = self.changed.try_send(());
@@ -230,7 +244,7 @@ impl Workspace {
                 self.request_file_op(FileOp::Undo(*operation), cx)
             }
             PanelEvent::OpenFile(path) => self.open_from_chat(path, window, cx),
-            PanelEvent::NeedsUser => self.open_chat(window, cx),
+            PanelEvent::NeedsUser => self.chat_needs_user(window, cx),
         }
     }
 
@@ -381,16 +395,31 @@ impl Workspace {
         self.chat_open && !self.settings_open && !self.preview.read(cx).is_expanded()
     }
 
+    fn has_unseen_answer(&self, cx: &Context<Self>) -> bool {
+        self.answer_unseen && !self.chat_shows(cx) && self.panel.read(cx).has_answer()
+    }
+
     /// Brings the chat on screen, whatever hides it.
     fn open_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.chat_shows(cx) {
             return;
         }
         self.leave_expanded(window, cx);
-        self.close_settings(window, cx);
+        // The keyboard stays where it is; if Settings had it, the list gets it.
+        self.settings_open = false;
         self.chat_open = true;
         self.fit_window_to_columns(cx);
         cx.notify();
+    }
+
+    /// The chat opens by itself. Not while the user types in Settings, which would go with the
+    /// text box: the chat then shows when Settings closes.
+    fn chat_needs_user(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings_open && self.settings.read(cx).is_typing(window, cx) {
+            self.chat_open = true;
+        } else {
+            self.open_chat(window, cx);
+        }
     }
 
     /// The top bar's chat button. Closing only hides the chat: what was said and a run stay.
@@ -480,13 +509,15 @@ impl Workspace {
     }
 
     /// True if the document filled the window until now. The list gets the keyboard, as a
-    /// button in the preview may have had it.
+    /// button in the preview may have had it, but not from a text box in the document.
     fn leave_expanded(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let expanded = self.preview.read(cx).is_expanded();
         if expanded {
             self.preview
                 .update(cx, |preview, cx| preview.set_expanded(false, cx));
-            self.file_list.update(cx, |list, cx| list.focus(window, cx));
+            if !self.preview.read(cx).is_typing(window, cx) {
+                self.file_list.update(cx, |list, cx| list.focus(window, cx));
+            }
             cx.notify();
         }
         expanded
@@ -495,7 +526,7 @@ impl Workspace {
     /// The first-run notice waits for an answer in the chat.
     fn uncover_notice(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.panel.read(cx).notice_waiting() {
-            self.open_chat(window, cx);
+            self.chat_needs_user(window, cx);
         }
     }
 

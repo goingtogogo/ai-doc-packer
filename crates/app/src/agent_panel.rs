@@ -240,6 +240,25 @@ impl AgentPanel {
         cx.notify();
     }
 
+    /// An answer with a plan for Apply.
+    #[cfg(test)]
+    pub fn answer_with_plan(&mut self, cx: &mut Context<Self>) {
+        let reply = Reply {
+            text: String::new(),
+            card: Some(PlanCard {
+                plan_id: 1,
+                pack: self.packs[0].clone(),
+                as_of: "2027-01-01".parse().unwrap(),
+                items: Vec::new(),
+                warning: None,
+            }),
+            links: Vec::new(),
+            undo: None,
+            plan: None,
+        };
+        self.pretend_run_end(crate::pipeline::RunEnd::Replied(Box::new(reply)), cx);
+    }
+
     /// As if one question was asked and answered.
     #[cfg(test)]
     pub fn pretend_exchange(&mut self) {
@@ -269,6 +288,11 @@ impl AgentPanel {
     /// A model call waits for the user's answer to the first-run notice.
     pub fn notice_waiting(&self) -> bool {
         self.consent.is_waiting()
+    }
+
+    /// The last run ended with an answer or an error, and New chat has not removed it.
+    pub fn has_answer(&self) -> bool {
+        matches!(self.ending, Some(Ending::Replied(_) | Ending::Failed(_)))
     }
 
     /// The packs or the backend could not be set up, which only the chat says.

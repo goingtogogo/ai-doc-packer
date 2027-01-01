@@ -260,6 +260,11 @@ impl AgentPanel {
         cx.notify();
     }
 
+    #[cfg(test)]
+    pub fn pretend_run_end(&mut self, end: RunEnd, cx: &mut Context<Self>) {
+        self.finish(Ok(end), cx);
+    }
+
     /// As if a run had just ended with an error.
     #[cfg(test)]
     pub fn pretend_failed_run(&mut self, cx: &mut Context<Self>) {

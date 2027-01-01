@@ -5,6 +5,7 @@
 extern crate gpui_kit as gpui;
 
 mod agent_panel;
+mod app_window;
 mod apply_flow;
 mod assets;
 mod backend;

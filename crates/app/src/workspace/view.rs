@@ -2,12 +2,12 @@
 //! window-wide key actions.
 
 use gpui_kit::component::breadcrumb::Breadcrumb;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::resizable::resize_handle;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, IconName, Selectable as _, Sizable as _, TitleBar, h_flex, v_flex,
+    ActiveTheme as _, Icon, IconName, Sizable as _, TitleBar, h_flex, v_flex,
 };
 use gpui_kit::{
     App, AppContext as _, Axis, Context, Div, DragMoveEvent, Empty, Entity, FontWeight,
@@ -47,6 +47,9 @@ impl Render for Workspace {
             });
         }
 
+        if self.chat_shows(cx) {
+            self.answer_unseen = false;
+        }
         let right = if self.settings_open {
             self.settings.clone().into_any_element()
         } else {
@@ -130,7 +133,8 @@ impl Render for Workspace {
                 if this.preview.read(cx).is_filling_in(window, cx) {
                     return;
                 }
-                this.leave_expanded(window, cx);
+                // The plan is on screen before the folder dialog opens over it.
+                this.open_chat(window, cx);
                 this.request_file_op(FileOp::Save(PlanOutput::Copies), cx)
             }))
             .on_action(cx.listener(|this, _: &UndoApply, window, cx| {
@@ -355,23 +359,45 @@ impl Workspace {
         bar.child(div().relative().size_full().child(row))
     }
 
-    /// White with a border, like the search box, while the chat is on screen.
-    fn render_chat_button(&self, cx: &mut Context<Self>) -> Button {
+    /// White with a border, like the search box, while the chat is on screen. The dot says an
+    /// answer came while it was not.
+    fn render_chat_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let shows = self.chat_shows(cx);
-        Button::new("toggle-chat")
-            .ghost()
+        let colors = &tokens().colors;
+        let white = color(&colors.background);
+        let mut look = ButtonCustomVariant::new(cx)
+            .hover(white.opacity(0.55))
+            .active(color(&colors.tree_line));
+        if shows {
+            look = look
+                .color(color(&colors.border))
+                .foreground(color(&colors.accent))
+                .hover(white);
+        }
+        // Not `.selected`: the kit then shows no change while the mouse is down.
+        let button = Button::new("toggle-chat")
+            .custom(look)
             .icon(AssetIcon::MessageCircle)
             .accessibility_label("Chat")
             .tooltip("Chat")
-            .selected(shows)
             .toggled(shows)
-            .when(shows, |button| {
-                button
-                    .bg(color(&tokens().colors.background))
-                    .border_1()
-                    .border_color(cx.theme().border)
+            .when(shows, |button| button.bg(white).border_1())
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_chat(window, cx)));
+        div()
+            .relative()
+            .child(button)
+            .when(self.has_unseen_answer(cx), |this| {
+                this.child(
+                    div()
+                        .debug_selector(|| "answer-dot".into())
+                        .absolute()
+                        .top(px(4.0))
+                        .right(px(4.0))
+                        .size(px(7.0))
+                        .rounded_full()
+                        .bg(color(&colors.accent)),
+                )
             })
-            .on_click(cx.listener(|this, _, window, cx| this.toggle_chat(window, cx)))
     }
 }
 

@@ -158,7 +158,11 @@ Principles: minimal chrome, keyboard-first, instant. No branding work in MVP bey
   `⌘K`, New chat and Add to Chat open it. Closing it keeps the conversation and a running answer.
   It opens by itself for what the user must see: the question before documents are sent to the
   provider (which can't be closed unanswered), the name question, a setup error, a failed run, and
-  the result of Apply, Export or Undo. Settings takes its place while open.
+  the result of Apply, Export or Undo. It never takes the keyboard from a text being typed; in
+  Settings it waits until Settings closes (the question before sending, until the text is saved).
+  `⌘↩` opens it too, so the plan is on screen behind the folder dialog. Settings takes its place
+  while open. An answer that comes while the chat is not on screen does not open it: a dot on the
+  button says so until the chat shows or New chat removes it.
   One conversation per app session (nothing kept after quit); streaming markdown; each tool call
   shown as a step; Plan card with per-item status and Apply / Export as PDF / Undo;
   answers link to files; Open next to one shows it in the preview column.
