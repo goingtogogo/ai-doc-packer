@@ -301,7 +301,7 @@ change: documents are labelled up front, so search and answers are fast.
    consecutive months, person name match, no duplicate files). Failures become Plan card warnings;
    the model cannot override them.
    - **Copies:** a scan, photo or re-saved copy of a file already in the slot is left out of
-     Apply; the file with a text layer is kept, whichever the model listed first.
+     Apply; the file with a text layer is kept, whichever comes first.
    - **As-of date:** every rule is evaluated against an explicit `as_of` date (app: today;
      CLI: `--as-of YYYY-MM-DD`, default today). Eval cases pin it so results never drift.
    - **Owner:** `name_matches_owner` compares against an **owner profile** (name + aliases);

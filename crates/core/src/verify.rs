@@ -76,7 +76,7 @@ pub struct Warning {
 pub struct VerifiedItem {
     pub requirement_id: String,
     pub status: ItemStatus,
-    /// The proposed files' hashes, in the model's order. Empty for a slot left empty.
+    /// The proposed files' hashes, in the plan's order. Empty for a slot left empty.
     pub hashes: Vec<String>,
     /// The model's reason for its choice. `None` when the plan had no item for this
     /// requirement at all.
@@ -400,7 +400,7 @@ fn is_owner_file(results: &[RuleResult]) -> bool {
     right_type && !other_person
 }
 
-/// The hashes of `item` that go into the pack, in the model's order.
+/// The hashes of `item` that go into the pack, in the plan's order.
 pub fn files_to_copy(item: &VerifiedItem) -> Vec<String> {
     item.hashes
         .iter()

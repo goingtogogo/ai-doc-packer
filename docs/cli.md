@@ -331,14 +331,16 @@ A requirement:
 |---|---|---|
 | `id`, `label` | string | As in the pack. |
 | `optional` | boolean | As in the pack. |
-| `status` | string | `ok`: every check passes, or an optional slot with no chosen file (none found, or all rejected). `problem`: files were found, but a check fails or is `unknown`. `missing`: a required slot with no file of an accepted type, or only files rejected as `other_person` (the owner has none). |
+| `status` | string | `ok`: every check passes, or an optional slot with no chosen file (none found, or all rejected). `problem`: files were found, but a check fails or is `unknown`. `missing`: a required slot with no file of an accepted type, or only files rejected as `other_person` (the owner has none). With the agent, also when every file failed its checks. |
 | `checks` | array | Checks on the chosen files as a set: `count`, `no_duplicate_files`, then the pack's multi-document rules in pack order. An empty optional slot has only the first two. |
 | `chosen` | array | The picked files, in path order. |
 | `rejected` | array | Files of an accepted type that were left out, in path order. |
 | `rationale` | string or null | With the agent, one fixed sentence on why the files are there, such as "Chosen by the pack's rules." `null` from the rules-only picker. |
 
 With the agent, `chosen` lists the files of the plan that Apply copies, `status` comes from
-verify, and `checks` lists every check on them. `rejected` lists every other file of an
+verify, and `checks` lists every check on them. Verify also compares `most_recent` with
+the owner's files that are not in the plan: if one is newer, or has no issue date, that
+check shows `fail` or `unknown`. `rejected` lists every other file of an
 accepted type, each with the first code that fits: `duplicate` (a copy of a chosen file),
 `other_person`, `failed_check`, else `not_chosen`.
 
@@ -374,7 +376,7 @@ The `rejected_because` codes:
 | `outside_window` | `covers_last_months`: the file's period ends before the N-month window. |
 | `not_latest_tax_year` | `latest_tax_year`: another file is for the latest complete tax year. |
 | `not_newest` | `most_recent`: another file was issued later. |
-| `not_chosen` | Agent only: it is not in the plan, though it passes its own checks. |
+| `not_chosen` | Agent only: it is not in the plan, though none of its own checks fails. |
 
 ## `docpack ask "<question>" --owner <name> --provider mock|live | --replay <dir> [options] [--json]`
 

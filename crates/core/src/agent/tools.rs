@@ -401,7 +401,7 @@ impl Session {
                 Some(packs) => packs.custom(types).map_err(|e| match e {
                     PackError::NeedsExactFile { doc_type } => error(format!(
                         "leave `{doc_type}` out of doc_types: any such file would fit. Put the \
-                         ids of the exact documents the user asked for in `files`"
+                         exact documents the user asked for in `files`"
                     )),
                     e => error(e.to_string()),
                 }),
@@ -1017,7 +1017,7 @@ fn rule_json(result: &RuleResult) -> Value {
     })
 }
 
-/// `doc_ids`: the item's ids in the model's order. A warning about one file names its id,
+/// `doc_ids`: the item's ids, in the plan's order. A warning about one file names its id,
 /// so the model can drop that document instead of guessing from a position.
 fn verified_json(item: &VerifiedItem, doc_ids: &[String]) -> Value {
     let warnings: Vec<Value> = item
