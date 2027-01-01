@@ -314,6 +314,34 @@ fn stop_works_while_the_server_is_silent() {
 }
 
 #[test]
+fn a_download_stopped_in_the_middle_continues_there() {
+    let setup = Setup::new();
+    let (url, requests) = serve(vec![
+        reply("200 OK\r\ncontent-length: 10", b"0123"),
+        reply(
+            "206 Partial Content\r\ncontent-range: bytes 4-9/10\r\ncontent-length: 6",
+            b"456789",
+        ),
+    ]);
+    let stop = AtomicBool::new(false);
+
+    let err = download(&model_file(&url), &setup.folders, &stop, &mut |bytes| {
+        stop.store(bytes == 4, Ordering::Relaxed);
+    })
+    .unwrap_err();
+
+    assert!(matches!(err, ModelFileError::Stopped));
+    assert_eq!(fs::read(setup.part()).unwrap(), b"0123");
+    assert_eq!(setup.find(), Place::Missing { bytes_left: 6 });
+
+    setup.download(&url).unwrap();
+
+    setup.assert_downloaded();
+    requests.recv().unwrap();
+    assert!(requests.recv().unwrap().contains("range: bytes=4-"));
+}
+
+#[test]
 fn a_stop_after_the_last_byte_leaves_only_the_check() {
     let setup = Setup::new();
     let (url, _requests) = serve(vec![reply("200 OK\r\ncontent-length: 10", CONTENT)]);
