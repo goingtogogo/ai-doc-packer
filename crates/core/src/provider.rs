@@ -19,7 +19,7 @@ mod transport;
 
 pub use cassette::{CassetteError, CassetteKey, RecordingProvider, ReplayDefaults, ReplayProvider};
 pub use client::{AfterCall, BeforeSend, ErrorProbe, Provider, StopCheck};
-pub(crate) use client::{chat_response, map_error, tokens_for};
+pub(crate) use client::{chat_response, map_error, run_to_end, tokens_for, unless};
 pub use config::{ConfigError, ModelRole, ProviderConfig, RoleConfig};
 pub use key::{ApiKey, KeyError, KeySource, KeychainKeySource};
 pub use mock::{MockProvider, MockRole, MockStep};
